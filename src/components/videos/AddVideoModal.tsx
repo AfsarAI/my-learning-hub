@@ -1,9 +1,10 @@
-import { Loader2, Sparkles } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { CheckCircle2, Loader2, RefreshCw, Sparkles } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
 import { useLearning } from '../../context/LearningContext';
-import { fetchVideoMetadata } from '../../services/youtubeApiService';
+import { fetchVideoMetadata, type FetchedVideoMetadata } from '../../services/youtubeApiService';
 import type { Video } from '../../types';
+import { formatPublishedRelative, formatViewCount } from '../../utils/format';
 import { extractVideoId, getVideoThumbnailUrl } from '../../utils/youtubeUrlParser';
 import { Modal } from '../common/Modal';
 
@@ -27,8 +28,10 @@ export function AddVideoModal({
   const [description, setDescription] = useState('');
   const [isFavorite, setIsFavorite] = useState(false);
   const [isWatchLater, setIsWatchLater] = useState(false);
+  const [fetchedMeta, setFetchedMeta] = useState<FetchedVideoMetadata | null>(null);
   const [error, setError] = useState('');
   const [fetching, setFetching] = useState(false);
+  const lastAutoFetchedIdRef = useRef<string>('');
 
   useEffect(() => {
     if (!isOpen) return;
@@ -39,6 +42,23 @@ export function AddVideoModal({
       setDescription(editingVideo.description);
       setIsFavorite(editingVideo.isFavorite);
       setIsWatchLater(editingVideo.isWatchLater);
+      setFetchedMeta(
+        editingVideo.channelTitle || editingVideo.durationFormatted
+          ? {
+              videoId: editingVideo.videoId,
+              title: editingVideo.title,
+              description: editingVideo.description,
+              channelTitle: editingVideo.channelTitle || '',
+              channelId: editingVideo.channelId,
+              thumbnailUrl: getVideoThumbnailUrl(editingVideo.videoId),
+              durationSeconds: editingVideo.durationSeconds ?? 0,
+              durationFormatted: editingVideo.durationFormatted ?? '',
+              viewCount: editingVideo.viewCount,
+              publishedAt: editingVideo.publishedAt,
+            }
+          : null
+      );
+      lastAutoFetchedIdRef.current = editingVideo.videoId;
     } else {
       setUrlInput('');
       setTitle('');
@@ -46,12 +66,46 @@ export function AddVideoModal({
       setDescription('');
       setIsFavorite(false);
       setIsWatchLater(false);
+      setFetchedMeta(null);
+      lastAutoFetchedIdRef.current = '';
     }
     setError('');
     setFetching(false);
   }, [isOpen, editingVideo, defaultCategoryId, sortedCategories]);
 
   const extractedId = extractVideoId(urlInput);
+
+  const lookupVideoMeta = async (videoId: string, overwriteTitle = false) => {
+    if (!resolvedApi.apiKey) return;
+    setFetching(true);
+    try {
+      const meta = await fetchVideoMetadata(videoId, resolvedApi.apiKey);
+      if (!meta) return;
+      lastAutoFetchedIdRef.current = videoId;
+      setFetchedMeta(meta);
+      setTitle((prev) => (overwriteTitle || !prev.trim() ? meta.title : prev));
+      if (overwriteTitle) {
+        toast.success('Synced video details from YouTube');
+      }
+    } catch {
+      // Non-blocking: allow manual save even if lookup fails
+    } finally {
+      setFetching(false);
+    }
+  };
+
+  // Auto-fetch official video metadata when pasting any YouTube URL
+  useEffect(() => {
+    if (!isOpen || editingVideo || !resolvedApi.apiKey) return;
+    if (!extractedId || extractedId === lastAutoFetchedIdRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      void lookupVideoMeta(extractedId, false);
+    }, 350);
+
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [extractedId, isOpen, editingVideo, resolvedApi.apiKey]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -65,10 +119,28 @@ export function AddVideoModal({
       return;
     }
 
+    let meta = fetchedMeta && fetchedMeta.videoId === videoId ? fetchedMeta : null;
+    if (!meta && resolvedApi.apiKey && !editingVideo) {
+      setFetching(true);
+      try {
+        meta = await fetchVideoMetadata(videoId, resolvedApi.apiKey);
+      } catch {
+        // Non-blocking
+      } finally {
+        setFetching(false);
+      }
+    }
+
     if (editingVideo) {
       updateVideo(editingVideo.id, {
         videoId,
-        title: title.trim() || `Video (${videoId})`,
+        title: title.trim() || meta?.title || `Video (${videoId})`,
+        channelTitle: meta?.channelTitle || editingVideo.channelTitle,
+        channelId: meta?.channelId || editingVideo.channelId,
+        durationSeconds: meta?.durationSeconds ?? editingVideo.durationSeconds,
+        durationFormatted: meta?.durationFormatted || editingVideo.durationFormatted,
+        viewCount: meta?.viewCount ?? editingVideo.viewCount,
+        publishedAt: meta?.publishedAt || editingVideo.publishedAt,
         categoryId,
         description,
         isFavorite,
@@ -79,24 +151,15 @@ export function AddVideoModal({
       return;
     }
 
-    let meta: Awaited<ReturnType<typeof fetchVideoMetadata>> = null;
-    if (resolvedApi.apiKey) {
-      setFetching(true);
-      try {
-        meta = await fetchVideoMetadata(videoId, resolvedApi.apiKey);
-      } catch {
-        // Non-blocking: allow manual save
-      } finally {
-        setFetching(false);
-      }
-    }
-
     const result = addVideo({
       videoId,
       title: title.trim() || meta?.title || `Video (${videoId})`,
       channelTitle: meta?.channelTitle,
+      channelId: meta?.channelId,
       durationSeconds: meta?.durationSeconds,
       durationFormatted: meta?.durationFormatted,
+      viewCount: meta?.viewCount,
+      publishedAt: meta?.publishedAt,
       categoryId,
       description,
       isFavorite,
@@ -124,18 +187,36 @@ export function AddVideoModal({
           <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
             Video URL or ID *
           </label>
-          <input
-            type="text"
-            value={urlInput}
-            onChange={(e) => {
-              setUrlInput(e.target.value);
-              if (error) setError('');
-            }}
-            placeholder="https://www.youtube.com/watch?v=... or https://youtu.be/..."
-            autoFocus
-            disabled={fetching}
-            className="input-field w-full rounded-lg px-3 py-2 text-sm"
-          />
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={urlInput}
+              onChange={(e) => {
+                setUrlInput(e.target.value);
+                if (error) setError('');
+              }}
+              placeholder="https://www.youtube.com/watch?v=... or https://youtu.be/..."
+              autoFocus
+              disabled={fetching}
+              className="input-field flex-1 rounded-lg px-3 py-2 text-sm"
+            />
+            {resolvedApi.apiKey && extractedId && (
+              <button
+                type="button"
+                disabled={fetching}
+                onClick={() => void lookupVideoMeta(extractedId, true)}
+                className="btn-secondary inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium cursor-pointer disabled:opacity-60"
+                title="Sync official title, duration & stats from YouTube"
+              >
+                {fetching ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-rose-500" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                <span>Sync</span>
+              </button>
+            )}
+          </div>
           {urlInput.trim() && (
             <p className={`mt-1.5 font-mono-stats text-xs ${extractedId ? 'text-emerald-500' : 'text-amber-500'}`}>
               {extractedId
@@ -147,7 +228,7 @@ export function AddVideoModal({
 
         {extractedId && (
           <div
-            className="overflow-hidden rounded-lg border aspect-video max-h-40 w-full"
+            className="relative overflow-hidden rounded-xl border aspect-video max-h-44 w-full"
             style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
           >
             <img
@@ -155,12 +236,43 @@ export function AddVideoModal({
               alt="Video thumbnail preview"
               className="h-full w-full object-cover"
             />
+            {fetchedMeta?.durationFormatted && (
+              <span className="font-mono-stats absolute right-2 bottom-2 rounded-md bg-black/85 px-1.5 py-0.5 text-[11px] font-medium text-white">
+                {fetchedMeta.durationFormatted}
+              </span>
+            )}
+          </div>
+        )}
+
+        {fetchedMeta && (
+          <div
+            className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11px]"
+            style={{
+              backgroundColor: 'var(--bg-canvas)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <span className="flex items-center gap-1.5 truncate">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+              <span className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
+                {fetchedMeta.channelTitle || 'YouTube'}
+              </span>
+            </span>
+            <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>
+              {[
+                fetchedMeta.viewCount !== undefined ? formatViewCount(fetchedMeta.viewCount) : null,
+                fetchedMeta.publishedAt ? formatPublishedRelative(fetchedMeta.publishedAt) : null,
+              ]
+                .filter(Boolean)
+                .join(' • ')}
+            </span>
           </div>
         )}
 
         <div>
           <label className="mb-1.5 flex items-center justify-between text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-            <span>Video Title {resolvedApi.apiKey && !editingVideo ? '(optional override)' : '(optional)'}</span>
+            <span>Video Title {resolvedApi.apiKey && !editingVideo ? '(auto-filled or override)' : '(optional)'}</span>
             {resolvedApi.apiKey && !editingVideo && (
               <span className="inline-flex items-center gap-1 text-[11px] text-emerald-500">
                 <Sparkles className="h-3 w-3" />
@@ -175,7 +287,7 @@ export function AddVideoModal({
             disabled={fetching}
             placeholder={
               resolvedApi.apiKey && !editingVideo
-                ? 'Leave blank to fetch official title & duration'
+                ? 'Auto-filled on URL paste or enter custom title...'
                 : 'e.g., Dynamic Programming Explained'
             }
             className="input-field w-full rounded-lg px-3 py-2 text-sm"

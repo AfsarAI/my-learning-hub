@@ -8,6 +8,7 @@ import { LearningProvider, useLearning } from './context/LearningContext';
 import { AuthPage } from './pages/AuthPage';
 import { CategoriesPage } from './pages/CategoriesPage';
 import { CategoryPage } from './pages/CategoryPage';
+import { ChannelPage } from './pages/ChannelPage';
 import { ChannelsPage } from './pages/ChannelsPage';
 import { Dashboard } from './pages/Dashboard';
 import { FavoritesPage } from './pages/FavoritesPage';
@@ -37,6 +38,8 @@ function ProtectedWorkspace() {
         <Route path="/playlists" element={<PlaylistsPage />} />
         <Route path="/videos" element={<SavedVideosPage />} />
         <Route path="/channels" element={<ChannelsPage />} />
+        <Route path="/channel/external/:channelId" element={<ChannelPage />} />
+        <Route path="/channel/:id" element={<ChannelPage />} />
         <Route path="/watch-later" element={<WatchLaterPage />} />
         <Route path="/recent" element={<RecentPage />} />
         <Route path="/favorites" element={<FavoritesPage />} />

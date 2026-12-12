@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Award, CheckCircle2, Flame } from 'lucide-react';
+import { Award, CheckCircle2, Flame, Sparkles } from 'lucide-react';
 import { useLearning } from '../../context/LearningContext';
 import { buildStudyHeatmap, calculateStreakStats, type HeatmapCell } from '../../utils/streaks';
 
@@ -54,14 +54,22 @@ export function StudyStreaksCard() {
           </div>
         </div>
 
-        <span
-          className="min-h-[20px] font-mono text-[11px]"
-          style={{ color: 'var(--text-muted)' }}
-        >
-          {hoveredCell
-            ? `${hoveredCell.label}: ${hoveredCell.opened} opened, ${hoveredCell.completed} completed`
-            : `${stats.activeDays} active day${stats.activeDays === 1 ? '' : 's'} recorded`}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          {stats.currentStreak >= 7 && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 py-0.5 text-[11px] font-semibold text-amber-500">
+              <Sparkles className="h-3 w-3" />
+              {stats.currentStreak}-Day Streak Milestone
+            </span>
+          )}
+          <span
+            className="min-h-[20px] font-mono text-[11px]"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            {hoveredCell
+              ? `${hoveredCell.label}: ${hoveredCell.opened} opened, ${hoveredCell.completed} completed`
+              : `${stats.activeDays} active day${stats.activeDays === 1 ? '' : 's'} recorded`}
+          </span>
+        </div>
       </div>
 
       <div className="flex flex-col gap-5 xl:flex-row xl:items-center xl:justify-between">

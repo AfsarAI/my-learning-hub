@@ -1,6 +1,10 @@
 import type { YouTubeSearchResult, YouTubeSearchType } from '../types';
 import { getCachedSearchResults, setCachedSearchResults } from './storageService';
-import { formatYouTubeApiError } from './youtubeApiService';
+import {
+  fetchChannelsBatchStats,
+  fetchVideosBatchMetadata,
+  formatYouTubeApiError,
+} from './youtubeApiService';
 
 interface YouTubeApiSearchItem {
   id?: {
@@ -13,6 +17,7 @@ interface YouTubeApiSearchItem {
     title?: string;
     description?: string;
     channelTitle?: string;
+    channelId?: string;
     publishedAt?: string;
     thumbnails?: {
       high?: { url?: string };
@@ -148,12 +153,55 @@ export async function searchYouTubeApi({
       title: decodeHtmlEntities(snippet.title ?? 'Untitled'),
       description: decodeHtmlEntities(snippet.description ?? ''),
       channelTitle: decodeHtmlEntities(snippet.channelTitle ?? ''),
+      channelId: itemType === 'channel' ? id : snippet.channelId,
       thumbnailUrl,
       publishedAt: snippet.publishedAt ?? '',
       url,
     });
   }
 
-  await setCachedSearchResults(trimmedQuery, type, results, cacheScope);
-  return { results, fromCache: false };
+  // Enrich returned video IDs (1 unit batch) and channel IDs (1 unit batch)
+  // so search cards immediately render duration pills, view counts, subscriber stats, and Shorts filtering.
+  const videoIds = results.filter((r) => r.type === 'video').map((r) => r.id);
+  const channelIds = results.filter((r) => r.type === 'channel').map((r) => r.id);
+
+  const [videoMetaMap, channelMetaMap] = await Promise.all([
+    videoIds.length > 0
+      ? fetchVideosBatchMetadata(videoIds, trimmedKey, signal).catch(() => new Map())
+      : Promise.resolve(new Map()),
+    channelIds.length > 0
+      ? fetchChannelsBatchStats(channelIds, trimmedKey, signal).catch(() => new Map())
+      : Promise.resolve(new Map()),
+  ]);
+
+  const enrichedResults: YouTubeSearchResult[] = results.map((r) => {
+    if (r.type === 'video') {
+      const meta = videoMetaMap.get(r.id);
+      if (!meta) return r;
+      return {
+        ...r,
+        title: meta.title || r.title,
+        channelTitle: meta.channelTitle || r.channelTitle,
+        channelId: meta.channelId || r.channelId,
+        durationSeconds: meta.durationSeconds,
+        durationFormatted: meta.durationFormatted,
+        viewCount: meta.viewCount,
+      };
+    }
+    if (r.type === 'channel') {
+      const ch = channelMetaMap.get(r.id);
+      if (!ch) return r;
+      return {
+        ...r,
+        title: ch.title || r.title,
+        thumbnailUrl: ch.avatarUrl || r.thumbnailUrl,
+        subscriberCount: ch.subscriberCount,
+        videoCount: ch.videoCount,
+      };
+    }
+    return r;
+  });
+
+  await setCachedSearchResults(trimmedQuery, type, enrichedResults, cacheScope);
+  return { results: enrichedResults, fromCache: false };
 }

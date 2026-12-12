@@ -1,6 +1,12 @@
 import { del, get, set } from 'idb-keyval';
 import type { RememberedAccount } from '../services/googleAuthService';
-import type { LearningHubData, ThemeMode } from '../types';
+import type {
+  ChannelDetails,
+  ChannelFeedPlaylist,
+  ChannelFeedVideo,
+  LearningHubData,
+  ThemeMode,
+} from '../types';
 import { validateImportedData } from '../utils/validation';
 
 const UI_PREFS_KEY = 'my_learning_hub_ui_prefs';
@@ -56,6 +62,7 @@ export async function clearUserWorkspaceFromIdb(userSub: string): Promise<void> 
   try {
     await del(workspaceKey(userSub));
     await del(driveMetaKey(userSub));
+    await clearAllUserChannelCaches(userSub);
   } catch {
     // Ignore cleanup errors
   }
@@ -144,6 +151,7 @@ export function clearGuestWorkspace(): void {
     window.sessionStorage.removeItem(GUEST_SESSION_KEY);
     window.sessionStorage.removeItem(GUEST_ACTIVE_KEY);
     window.sessionStorage.removeItem(GUEST_TOUR_KEY);
+    guestChannelMemoryCache.clear();
   } catch {
     // Ignore sessionStorage errors
   }
@@ -268,5 +276,231 @@ export function clearActiveUserProfile(): void {
     window.localStorage.removeItem(ACTIVE_PROFILE_KEY);
   } catch {
     // Ignore errors
+  }
+}
+
+// =========================================================================
+// Per-User IndexedDB Cache for Channel Explorer Feeds (ZERO Drive bloat)
+// =========================================================================
+
+export const CHANNEL_LATEST_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours (6-12h window)
+export const CHANNEL_PLAYLISTS_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
+export const CHANNEL_POPULAR_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+export const CHANNEL_PROFILE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+
+export interface CachedChannelVideosEntry {
+  channelId: string;
+  videos: ChannelFeedVideo[];
+  nextPageToken?: string;
+  cachedAt: string;
+}
+
+export interface CachedChannelPlaylistsEntry {
+  channelId: string;
+  playlists: ChannelFeedPlaylist[];
+  nextPageToken?: string;
+  cachedAt: string;
+}
+
+export interface CachedChannelProfileEntry {
+  channelId: string;
+  details: ChannelDetails;
+  cachedAt: string;
+}
+
+const guestChannelMemoryCache = new Map<string, unknown>();
+
+function channelCacheIndexKey(userSub: string): string {
+  return `channel_cache_keys_${userSub}`;
+}
+
+export function channelFeedKey(userSub: string, channelId: string): string {
+  return `channel_feed_${userSub}_${channelId}`;
+}
+
+export function channelPlaylistsKey(userSub: string, channelId: string): string {
+  return `channel_playlists_${userSub}_${channelId}`;
+}
+
+export function channelPopularKey(userSub: string, channelId: string): string {
+  return `channel_popular_${userSub}_${channelId}`;
+}
+
+export function channelProfileKey(userSub: string, channelId: string): string {
+  return `channel_profile_${userSub}_${channelId}`;
+}
+
+async function trackUserChannelCacheKey(userSub: string, key: string): Promise<void> {
+  try {
+    const existing = await get<string[]>(channelCacheIndexKey(userSub));
+    if (Array.isArray(existing)) {
+      if (!existing.includes(key)) {
+        await set(channelCacheIndexKey(userSub), [...existing, key]);
+      }
+    } else {
+      await set(channelCacheIndexKey(userSub), [key]);
+    }
+  } catch {
+    // Ignore IDB errors
+  }
+}
+
+async function readChannelCacheEntry<T extends { cachedAt: string }>(
+  userSub: string,
+  key: string,
+  ttlMs: number
+): Promise<T | null> {
+  try {
+    const raw =
+      userSub === 'guest'
+        ? (guestChannelMemoryCache.get(key) as T | undefined)
+        : await get<T>(key);
+    if (!raw || typeof raw !== 'object' || typeof raw.cachedAt !== 'string') {
+      return null;
+    }
+    const age = Date.now() - new Date(raw.cachedAt).getTime();
+    if (Number.isNaN(age) || age > ttlMs) {
+      return null;
+    }
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+async function writeChannelCacheEntry<T extends { cachedAt: string }>(
+  userSub: string,
+  key: string,
+  value: T
+): Promise<void> {
+  if (userSub === 'guest') {
+    guestChannelMemoryCache.set(key, value);
+    return;
+  }
+  try {
+    await set(key, value);
+    await trackUserChannelCacheKey(userSub, key);
+  } catch {
+    // Ignore IDB quota errors
+  }
+}
+
+export async function getCachedChannelFeed(
+  userSub: string,
+  channelId: string
+): Promise<CachedChannelVideosEntry | null> {
+  return readChannelCacheEntry<CachedChannelVideosEntry>(
+    userSub,
+    channelFeedKey(userSub, channelId),
+    CHANNEL_LATEST_TTL_MS
+  );
+}
+
+export async function setCachedChannelFeed(
+  userSub: string,
+  channelId: string,
+  videos: ChannelFeedVideo[],
+  nextPageToken?: string
+): Promise<CachedChannelVideosEntry> {
+  const entry: CachedChannelVideosEntry = {
+    channelId,
+    videos,
+    nextPageToken,
+    cachedAt: new Date().toISOString(),
+  };
+  await writeChannelCacheEntry(userSub, channelFeedKey(userSub, channelId), entry);
+  return entry;
+}
+
+export async function getCachedChannelPlaylists(
+  userSub: string,
+  channelId: string
+): Promise<CachedChannelPlaylistsEntry | null> {
+  return readChannelCacheEntry<CachedChannelPlaylistsEntry>(
+    userSub,
+    channelPlaylistsKey(userSub, channelId),
+    CHANNEL_PLAYLISTS_TTL_MS
+  );
+}
+
+export async function setCachedChannelPlaylists(
+  userSub: string,
+  channelId: string,
+  playlists: ChannelFeedPlaylist[],
+  nextPageToken?: string
+): Promise<CachedChannelPlaylistsEntry> {
+  const entry: CachedChannelPlaylistsEntry = {
+    channelId,
+    playlists,
+    nextPageToken,
+    cachedAt: new Date().toISOString(),
+  };
+  await writeChannelCacheEntry(userSub, channelPlaylistsKey(userSub, channelId), entry);
+  return entry;
+}
+
+export async function getCachedChannelPopular(
+  userSub: string,
+  channelId: string
+): Promise<CachedChannelVideosEntry | null> {
+  return readChannelCacheEntry<CachedChannelVideosEntry>(
+    userSub,
+    channelPopularKey(userSub, channelId),
+    CHANNEL_POPULAR_TTL_MS
+  );
+}
+
+export async function setCachedChannelPopular(
+  userSub: string,
+  channelId: string,
+  videos: ChannelFeedVideo[]
+): Promise<CachedChannelVideosEntry> {
+  const entry: CachedChannelVideosEntry = {
+    channelId,
+    videos,
+    cachedAt: new Date().toISOString(),
+  };
+  await writeChannelCacheEntry(userSub, channelPopularKey(userSub, channelId), entry);
+  return entry;
+}
+
+export async function getCachedChannelProfile(
+  userSub: string,
+  channelId: string
+): Promise<CachedChannelProfileEntry | null> {
+  return readChannelCacheEntry<CachedChannelProfileEntry>(
+    userSub,
+    channelProfileKey(userSub, channelId),
+    CHANNEL_PROFILE_TTL_MS
+  );
+}
+
+export async function setCachedChannelProfile(
+  userSub: string,
+  channelId: string,
+  details: ChannelDetails
+): Promise<CachedChannelProfileEntry> {
+  const entry: CachedChannelProfileEntry = {
+    channelId,
+    details,
+    cachedAt: new Date().toISOString(),
+  };
+  await writeChannelCacheEntry(userSub, channelProfileKey(userSub, channelId), entry);
+  return entry;
+}
+
+export async function clearAllUserChannelCaches(userSub: string): Promise<void> {
+  if (userSub === 'guest') {
+    guestChannelMemoryCache.clear();
+    return;
+  }
+  try {
+    const keys = await get<string[]>(channelCacheIndexKey(userSub));
+    if (Array.isArray(keys)) {
+      await Promise.all(keys.map((k) => del(k)));
+    }
+    await del(channelCacheIndexKey(userSub));
+  } catch {
+    // Ignore cleanup errors
   }
 }

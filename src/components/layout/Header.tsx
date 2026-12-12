@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ChevronDown,
   Compass,
@@ -8,14 +9,17 @@ import {
   LogOut,
   Menu,
   Moon,
+  Play,
+  PlaySquare,
   Plus,
   Search,
   Settings,
   Sun,
   Tv,
   User,
+  X,
 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useLearning } from '../../context/LearningContext';
 import { FocusTimerPill } from '../common/FocusTimerPill';
@@ -44,19 +48,29 @@ export function Header({
     openTour,
   } = useLearning();
   const navigate = useNavigate();
+
+  const [headerSearch, setHeaderSearch] = useState('');
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+
+  const addMenuRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!accountMenuOpen) return;
+    if (!accountMenuOpen && !addMenuOpen) return;
     const handleClickOutside = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (accountMenuOpen && menuRef.current && !menuRef.current.contains(target)) {
         setAccountMenuOpen(false);
+      }
+      if (addMenuOpen && addMenuRef.current && !addMenuRef.current.contains(target)) {
+        setAddMenuOpen(false);
       }
     };
     const handleEsc = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setAccountMenuOpen(false);
+        setAddMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -65,7 +79,7 @@ export function Header({
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [accountMenuOpen]);
+  }, [accountMenuOpen, addMenuOpen]);
 
   const isDark =
     data.settings.theme === 'dark' ||
@@ -77,15 +91,26 @@ export function Header({
     updateSettings({ theme: isDark ? 'light' : 'dark' });
   };
 
+  const handleHeaderSearchSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const q = headerSearch.trim();
+    if (!q) {
+      setCommandPaletteOpen(true);
+      return;
+    }
+    navigate(`/search?q=${encodeURIComponent(q)}&mode=youtube`);
+  };
+
   return (
     <header
-      className="sticky top-0 z-30 flex h-15 items-center justify-between gap-3 px-4 backdrop-blur-md sm:px-6 lg:px-8"
+      className="sticky top-0 z-30 flex h-15 items-center justify-between gap-2 sm:gap-4 px-3.5 backdrop-blur-md sm:px-6 lg:px-8"
       style={{
-        backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 82%, transparent)',
+        backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 84%, transparent)',
         borderBottom: '1px solid var(--border-subtle)',
       }}
     >
-      <div className="flex items-center gap-2.5 min-w-0">
+      {/* Left: Mobile Drawer + Brand */}
+      <div className="flex items-center gap-2 shrink-0">
         <button
           type="button"
           data-tour="mobile-menu-trigger"
@@ -95,67 +120,202 @@ export function Header({
         >
           <Menu className="h-4 w-4" />
         </button>
-        <span
-          className="hidden min-[380px]:inline shrink-0 whitespace-nowrap text-xs sm:text-sm font-semibold tracking-tight lg:hidden"
-          style={{ color: 'var(--text-primary)' }}
-        >
-          My Learning Hub
-        </span>
 
-        {/* Command Palette Trigger */}
-        <button
-          type="button"
-          onClick={() => setCommandPaletteOpen(true)}
-          className="btn-secondary hidden sm:inline-flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-xs cursor-pointer"
-          title="Open Command Palette (Ctrl+K)"
+        <Link
+          to="/"
+          className="flex items-center gap-2 lg:hidden"
+          aria-label="My Learning Hub Home"
         >
-          <Search className="h-3.5 w-3.5 opacity-70" />
-          <span style={{ color: 'var(--text-muted)' }}>Quick search...</span>
-          <kbd
-            className="font-mono-stats rounded border px-1.5 py-0.5 text-[10px]"
-            style={{
-              borderColor: 'var(--border-subtle)',
-              color: 'var(--text-muted)',
-              backgroundColor: 'var(--bg-canvas)',
-            }}
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-rose-600 text-white shadow-xs">
+            <Play className="h-3 w-3 fill-current ml-0.5" />
+          </div>
+          <span
+            className="hidden min-[400px]:inline whitespace-nowrap text-xs sm:text-sm font-semibold tracking-tight"
+            style={{ color: 'var(--text-primary)' }}
           >
-            Ctrl K
-          </kbd>
-        </button>
+            My Learning Hub
+          </span>
+        </Link>
 
-        <div data-tour="sync-settings" className="hidden md:flex items-center">
+        <div data-tour="sync-settings" className="hidden xl:flex items-center">
           <SyncStatusPill />
         </div>
       </div>
 
-      <div className="flex items-center gap-2 shrink-0">
+      {/* Center: YouTube-Style Centered Search Bar */}
+      <form
+        onSubmit={handleHeaderSearchSubmit}
+        className="hidden sm:flex flex-1 max-w-xl items-center mx-auto"
+        role="search"
+        aria-label="Search library or YouTube"
+      >
+        <div
+          className="flex w-full items-center rounded-full border transition-all focus-within:border-[var(--border-strong)] focus-within:shadow-sm"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
+          }}
+        >
+          <Search
+            className="ml-3.5 h-3.5 w-3.5 shrink-0 opacity-65"
+            style={{ color: 'var(--text-muted)' }}
+          />
+          <input
+            id="header-search-input"
+            name="headerSearch"
+            aria-label="Search your library or YouTube"
+            type="text"
+            value={headerSearch}
+            onChange={(e) => setHeaderSearch(e.target.value)}
+            placeholder="Search your library or YouTube..."
+            className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 text-xs sm:text-[13px] focus:outline-none"
+            style={{ color: 'var(--text-primary)' }}
+          />
+          {headerSearch && (
+            <button
+              type="button"
+              onClick={() => setHeaderSearch('')}
+              aria-label="Clear search"
+              className="mr-1 rounded-full p-1 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setCommandPaletteOpen(true)}
+            title="Open Command Palette (Ctrl+K)"
+            className="font-mono-stats hidden md:inline-flex items-center rounded-full border px-2 py-0.5 mr-1 text-[10px] hover:opacity-80 cursor-pointer"
+            style={{
+              borderColor: 'var(--border-subtle)',
+              backgroundColor: 'var(--bg-canvas)',
+              color: 'var(--text-muted)',
+            }}
+          >
+            Ctrl K
+          </button>
+          <button
+            type="submit"
+            title="Search YouTube"
+            aria-label="Submit search"
+            className="flex h-8 w-10 items-center justify-center rounded-r-full border-l transition-colors hover:bg-black/5 dark:hover:bg-white/6 cursor-pointer"
+            style={{
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <Search className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </form>
+
+      {/* Right: Compact Action Controls */}
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        {/* Mobile Quick Search Trigger */}
+        <button
+          type="button"
+          onClick={() => setCommandPaletteOpen(true)}
+          aria-label="Search library or YouTube"
+          className="btn-secondary rounded-lg p-2 sm:hidden cursor-pointer"
+        >
+          <Search className="h-4 w-4" />
+        </button>
+
+        {/* Sync Pill on md-lg */}
+        <div className="hidden md:flex xl:hidden items-center">
+          <SyncStatusPill />
+        </div>
+
+        {/* + Add Menu (Video / Playlist / Channel) */}
+        <div ref={addMenuRef} className="relative">
+          <button
+            type="button"
+            onClick={() => setAddMenuOpen((prev) => !prev)}
+            aria-expanded={addMenuOpen}
+            aria-haspopup="menu"
+            className="btn-primary inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Add</span>
+            <ChevronDown className="h-3 w-3 opacity-70" />
+          </button>
+
+          <AnimatePresence>
+            {addMenuOpen && (
+              <motion.div
+                initial={{ opacity: 0, y: 6, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 4, scale: 0.97 }}
+                transition={{ duration: 0.14 }}
+                role="menu"
+                className="surface-card absolute right-0 mt-2 w-52 rounded-xl p-1.5 shadow-2xl z-50 space-y-0.5"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    onOpenAddPlaylist();
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/8 cursor-pointer"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  <ListVideo className="h-4 w-4 text-rose-500 shrink-0" />
+                  <div>
+                    <p className="font-semibold">Add Playlist</p>
+                    <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      Sync full course queue
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    onOpenAddVideo();
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/8 cursor-pointer"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  <PlaySquare className="h-4 w-4 text-emerald-500 shrink-0" />
+                  <div>
+                    <p className="font-semibold">Add Video</p>
+                    <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      Single lecture or tutorial
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    onOpenAddChannel();
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/8 cursor-pointer"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  <Tv className="h-4 w-4 text-amber-500 shrink-0" />
+                  <div>
+                    <p className="font-semibold">Add Channel</p>
+                    <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      Explore creator in-app
+                    </p>
+                  </div>
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
         <div className="hidden md:block">
           <FocusTimerPill />
         </div>
-        <button
-          type="button"
-          onClick={onOpenAddChannel}
-          className="btn-secondary hidden items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium xl:inline-flex cursor-pointer"
-        >
-          <Tv className="h-3.5 w-3.5" />
-          Add Channel
-        </button>
-        <button
-          type="button"
-          onClick={onOpenAddVideo}
-          className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Add </span>Video
-        </button>
-        <button
-          type="button"
-          onClick={onOpenAddPlaylist}
-          className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer"
-        >
-          <ListVideo className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Add </span>Playlist
-        </button>
+
         <button
           type="button"
           onClick={toggleTheme}
@@ -165,6 +325,7 @@ export function Header({
         >
           {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
         </button>
+
         {/* Account & Session Menu */}
         <div ref={menuRef} className="relative">
           <button
@@ -173,7 +334,7 @@ export function Header({
             onClick={() => setAccountMenuOpen((prev) => !prev)}
             aria-label="Account and session menu"
             aria-expanded={accountMenuOpen}
-            className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium cursor-pointer"
+            className="btn-secondary inline-flex items-center gap-1.5 rounded-full px-2 py-1.5 text-xs font-medium cursor-pointer"
           >
             {user?.picture ? (
               <img
@@ -184,7 +345,7 @@ export function Header({
             ) : (
               <User className="h-3.5 w-3.5 opacity-80" />
             )}
-            <span className="hidden xl:inline max-w-[96px] truncate">
+            <span className="hidden xl:inline max-w-[90px] truncate">
               {authMode === 'guest' ? 'Guest' : firstName}
             </span>
             <ChevronDown className="h-3 w-3 opacity-60" />

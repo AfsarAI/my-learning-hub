@@ -1,5 +1,7 @@
-import { PlaySquare, Plus } from 'lucide-react';
+import { PlaySquare, Plus, RefreshCw } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { toast } from 'sonner';
+import { CategoryChipsBar } from '../components/common/CategoryChipsBar';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { EmptyState } from '../components/common/EmptyState';
 import { SearchInput } from '../components/common/SearchInput';
@@ -12,11 +14,13 @@ export function SavedVideosPage() {
   const {
     data,
     sortedCategories,
+    resolvedApi,
     getCategoryById,
     deleteVideo,
     toggleVideoFavorite,
     toggleVideoWatchLater,
     toggleVideoCompleted,
+    syncMissingVideosMetadata,
   } = useLearning();
 
   const [query, setQuery] = useState('');
@@ -25,6 +29,15 @@ export function SavedVideosPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingVideo, setEditingVideo] = useState<Video | null>(null);
   const [deletingVideo, setDeletingVideo] = useState<Video | null>(null);
+  const [syncingAll, setSyncingAll] = useState(false);
+
+  const missingMetadataCount = useMemo(
+    () =>
+      data.videos.filter(
+        (v) => !v.durationFormatted || !v.channelTitle || !v.channelId || v.viewCount === undefined
+      ).length,
+    [data.videos]
+  );
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -49,6 +62,17 @@ export function SavedVideosPage() {
     });
   }, [data.videos, query, selectedCategory, sortBy]);
 
+  const handleSyncAll = async () => {
+    setSyncingAll(true);
+    try {
+      await syncMissingVideosMetadata();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to sync video metadata.');
+    } finally {
+      setSyncingAll(false);
+    }
+  };
+
   return (
     <div className="space-y-6 pb-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -57,52 +81,66 @@ export function SavedVideosPage() {
             Saved Videos
           </h1>
           <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
-            <span className="font-mono-stats">{data.videos.length}</span> individual educational video{data.videos.length === 1 ? '' : 's'} saved locally.
+            <span className="font-mono-stats">{data.videos.length}</span> individual educational video{data.videos.length === 1 ? '' : 's'} organized in your workspace.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setEditingVideo(null);
-            setModalOpen(true);
-          }}
-          className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold cursor-pointer"
-        >
-          <Plus className="h-4 w-4" />
-          Add Video
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {resolvedApi.apiKey && missingMetadataCount > 0 && (
+            <button
+              type="button"
+              disabled={syncingAll}
+              onClick={() => void handleSyncAll()}
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncingAll ? 'animate-spin text-emerald-500' : ''}`} />
+              {syncingAll ? 'Syncing...' : `Sync Metadata (${missingMetadataCount})`}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setEditingVideo(null);
+              setModalOpen(true);
+            }}
+            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold cursor-pointer"
+          >
+            <Plus className="h-4 w-4" />
+            Add Video
+          </button>
+        </div>
       </div>
 
-      <div className="flex flex-col sm:flex-row gap-2.5">
-        <SearchInput
-          value={query}
-          onChange={setQuery}
-          placeholder="Search saved videos..."
-          className="flex-1"
-        />
-        <select
-          value={selectedCategory}
-          onChange={(e) => setSelectedCategory(e.target.value)}
-          className="input-field rounded-lg px-3 py-2 text-sm sm:w-48"
-        >
-          <option value="all">All categories</option>
-          {sortedCategories.map((cat) => (
-            <option key={cat.id} value={cat.id}>
-              {cat.name}
-            </option>
-          ))}
-        </select>
-        <select
-          value={sortBy}
-          onChange={(e) => setSortBy(e.target.value as SortOption)}
-          className="input-field rounded-lg px-3 py-2 text-sm sm:w-44"
-        >
-          <option value="recentAdded">Recently added</option>
-          <option value="recentAccessed">Recently opened</option>
-          <option value="title">Title (A–Z)</option>
-        </select>
-      </div>
+      {data.videos.length > 0 && (
+        <div className="space-y-3">
+          <CategoryChipsBar
+            categories={sortedCategories}
+            selectedCategoryId={selectedCategory}
+            onSelect={setSelectedCategory}
+            allCount={data.videos.length}
+            getCount={(catId) => data.videos.filter((v) => v.categoryId === catId).length}
+            layoutId="videos-cat-chip"
+          />
+
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <SearchInput
+              value={query}
+              onChange={setQuery}
+              placeholder="Search saved videos by title, channel, or notes..."
+              className="flex-1"
+            />
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as SortOption)}
+              className="input-field rounded-lg px-3 py-2 text-sm sm:w-44"
+            >
+              <option value="recentAdded">Recently added</option>
+              <option value="recentAccessed">Recently opened</option>
+              <option value="title">Title (A–Z)</option>
+            </select>
+          </div>
+        </div>
+      )}
 
       {filtered.length === 0 ? (
         <EmptyState
@@ -111,7 +149,7 @@ export function SavedVideosPage() {
           description={
             data.videos.length === 0
               ? 'Save individual YouTube videos, Shorts, or lectures using their URL.'
-              : 'Try adjusting your search query or category filter.'
+              : 'Try adjusting your search query or category chip filter.'
           }
           action={
             data.videos.length === 0 ? (

@@ -87,13 +87,109 @@ export function extractPlaylistId(input: string): string | null {
   }
 }
 
-export function normalizeChannelUrl(input: string): string | null {
+const YOUTUBE_CHANNEL_ID_REGEX = /^UC[a-zA-Z0-9_-]{22}$/;
+const CHANNEL_SUBTABS = new Set(['featured', 'videos', 'shorts', 'streams', 'playlists', 'community', 'channels', 'about', 'releases', 'podcasts', 'store']);
+
+export interface ParsedChannelIdentifier {
+  type: 'id' | 'handle' | 'username' | 'custom';
+  value: string;
+  normalizedUrl: string;
+}
+
+export function parseChannelIdentifier(input: string): ParsedChannelIdentifier | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
 
-  if (trimmed.startsWith('@') && trimmed.length > 1) {
-    return `https://www.youtube.com/${trimmed}`;
+  if (YOUTUBE_CHANNEL_ID_REGEX.test(trimmed)) {
+    return {
+      type: 'id',
+      value: trimmed,
+      normalizedUrl: `https://www.youtube.com/channel/${trimmed}`,
+    };
   }
+
+  if (trimmed.startsWith('@') && trimmed.length > 1 && !trimmed.includes('/')) {
+    const cleanHandle = trimmed.replace(/\/+$/, '');
+    return {
+      type: 'handle',
+      value: cleanHandle,
+      normalizedUrl: `https://www.youtube.com/${cleanHandle}`,
+    };
+  }
+
+  let normalized = trimmed;
+  if (!/^https?:\/\//i.test(normalized)) {
+    normalized = `https://${normalized}`;
+  }
+
+  try {
+    const url = new URL(normalized);
+    const hostname = url.hostname.replace(/^www\./, '').toLowerCase();
+    if (hostname !== 'youtube.com' && hostname !== 'm.youtube.com') {
+      return null;
+    }
+
+    const segments = url.pathname.split('/').filter(Boolean);
+    if (segments.length === 0) return null;
+
+    if (segments[0].startsWith('@') && segments[0].length > 1) {
+      const handle = segments[0];
+      return {
+        type: 'handle',
+        value: handle,
+        normalizedUrl: `https://www.youtube.com/${handle}`,
+      };
+    }
+
+    if (segments[0] === 'channel' && segments[1] && YOUTUBE_CHANNEL_ID_REGEX.test(segments[1])) {
+      return {
+        type: 'id',
+        value: segments[1],
+        normalizedUrl: `https://www.youtube.com/channel/${segments[1]}`,
+      };
+    }
+
+    if (segments[0] === 'c' && segments[1]) {
+      return {
+        type: 'custom',
+        value: segments[1],
+        normalizedUrl: `https://www.youtube.com/c/${segments[1]}`,
+      };
+    }
+
+    if (segments[0] === 'user' && segments[1]) {
+      return {
+        type: 'username',
+        value: segments[1],
+        normalizedUrl: `https://www.youtube.com/user/${segments[1]}`,
+      };
+    }
+
+    // Legacy vanity path youtube.com/SomeChannelName(/videos)
+    const first = segments[0];
+    if (!['watch', 'playlist', 'shorts', 'results', 'feed', 'embed', 'live', 'clip'].includes(first.toLowerCase())) {
+      const second = segments[1]?.toLowerCase();
+      if (!second || CHANNEL_SUBTABS.has(second)) {
+        return {
+          type: 'custom',
+          value: first,
+          normalizedUrl: `https://www.youtube.com/${first}`,
+        };
+      }
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeChannelUrl(input: string): string | null {
+  const parsed = parseChannelIdentifier(input);
+  if (parsed) return parsed.normalizedUrl;
+
+  const trimmed = input.trim();
+  if (!trimmed) return null;
 
   let normalized = trimmed;
   if (!/^https?:\/\//i.test(normalized)) {
@@ -109,10 +205,14 @@ export function normalizeChannelUrl(input: string): string | null {
     if (!url.pathname || url.pathname === '/') {
       return null;
     }
-    return `https://www.youtube.com${url.pathname}`;
+    return `https://www.youtube.com${url.pathname.replace(/\/+$/, '')}`;
   } catch {
     return null;
   }
+}
+
+export function getYouTubeChannelUrl(channelId: string): string {
+  return `https://www.youtube.com/channel/${encodeURIComponent(channelId)}`;
 }
 
 export function getVideoThumbnailUrl(videoId: string, quality: 'mqdefault' | 'hqdefault' | 'maxresdefault' = 'hqdefault'): string {

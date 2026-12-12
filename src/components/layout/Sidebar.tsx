@@ -5,7 +5,7 @@ import {
   FolderOpen,
   Heart,
   History,
-  LayoutDashboard,
+  Home,
   ListVideo,
   LogIn,
   LogOut,
@@ -31,17 +31,19 @@ interface SidebarProps {
   onOpenAddCategory: () => void;
 }
 
-const PRIMARY_NAV = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
-  { to: '/categories', label: 'All Categories', icon: FolderOpen },
+const WORKSPACE_NAV = [
+  { to: '/', label: 'Home', icon: Home, end: true },
+  { to: '/channels', label: 'My Channels', icon: Tv },
   { to: '/playlists', label: 'My Playlists', icon: ListVideo },
   { to: '/videos', label: 'Saved Videos', icon: PlaySquare },
-  { to: '/channels', label: 'My Channels', icon: Tv },
+  { to: '/search', label: 'Search YouTube', icon: Search },
+];
+
+const LIBRARY_NAV = [
   { to: '/watch-later', label: 'Watch Later', icon: Clock },
   { to: '/recent', label: 'Recently Watched', icon: History },
   { to: '/favorites', label: 'Favorites', icon: Heart },
-  { to: '/search', label: 'Search YouTube', icon: Search },
-  { to: '/settings', label: 'Settings', icon: Settings },
+  { to: '/categories', label: 'All Categories', icon: FolderOpen },
 ];
 
 export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: SidebarProps) {
@@ -65,6 +67,62 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
   const toggleCollapsed = () => {
     updateSettings({ sidebarCollapsed: !collapsed });
   };
+
+  const renderNavSection = (
+    title: string,
+    items: { to: string; label: string; icon: typeof Home; end?: boolean }[],
+    isCollapsed: boolean,
+    isMobile: boolean
+  ) => (
+    <div className="space-y-1">
+      {!isCollapsed && (
+        <p
+          className="px-2.5 pb-1 text-[10px] font-semibold tracking-wider uppercase"
+          style={{ color: 'var(--text-muted)' }}
+        >
+          {title}
+        </p>
+      )}
+      <div className="space-y-0.5">
+        {items.map((item) => {
+          const Icon = item.icon;
+          return (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.end}
+              onClick={isMobile ? onCloseMobile : undefined}
+              title={isCollapsed ? item.label : undefined}
+              className={({ isActive }) =>
+                `relative flex items-center rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
+                  isCollapsed ? 'justify-center' : 'gap-2.5'
+                } ${
+                  isActive
+                    ? 'bg-zinc-900/8 text-zinc-950 dark:bg-white/10 dark:text-zinc-50'
+                    : 'hover:bg-zinc-900/4 dark:hover:bg-white/5'
+                }`
+              }
+              style={({ isActive }) => (isActive ? undefined : { color: 'var(--text-secondary)' })}
+            >
+              {({ isActive }) => (
+                <>
+                  {isActive && !isCollapsed && (
+                    <span className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-rose-500" />
+                  )}
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${
+                      isActive ? 'text-rose-500' : 'opacity-80'
+                    }`}
+                  />
+                  {!isCollapsed && <span className="truncate">{item.label}</span>}
+                </>
+              )}
+            </NavLink>
+          );
+        })}
+      </div>
+    </div>
+  );
 
   const renderSidebarContent = (isMobile: boolean) => {
     const isCollapsed = isMobile ? false : collapsed;
@@ -94,8 +152,8 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
                 >
                   My Learning Hub
                 </p>
-                <p className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  Focused study workspace
+                <p className="truncate text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                  Distraction-free YouTube
                 </p>
               </div>
             )}
@@ -127,10 +185,10 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
           )}
         </div>
 
-        {/* Scrollable nav */}
-        <div className="flex-1 overflow-y-auto px-2.5 py-3">
+        {/* Scrollable YouTube-Familiar Left Navigation Rail */}
+        <div className="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-3">
           {isCollapsed && !isMobile && (
-            <div className="mb-2 flex justify-center">
+            <div className="flex justify-center">
               <button
                 type="button"
                 onClick={toggleCollapsed}
@@ -146,56 +204,28 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
 
           <nav
             data-tour={!isMobile ? 'sidebar-nav' : undefined}
-            className="space-y-0.5"
+            className="space-y-3"
             aria-label="Main navigation"
           >
-            {PRIMARY_NAV.map((item) => {
-              const Icon = item.icon;
-              return (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.end}
-                  onClick={isMobile ? onCloseMobile : undefined}
-                  title={isCollapsed ? item.label : undefined}
-                  className={({ isActive }) =>
-                    `flex items-center rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors ${
-                      isCollapsed ? 'justify-center' : 'gap-2.5'
-                    } ${
-                      isActive
-                        ? 'bg-zinc-900/8 text-zinc-950 dark:bg-white/10 dark:text-zinc-50'
-                        : 'hover:bg-zinc-900/4 dark:hover:bg-white/5'
-                    }`
-                  }
-                  style={({ isActive }) => (isActive ? undefined : { color: 'var(--text-secondary)' })}
-                >
-                  {({ isActive }) => (
-                    <>
-                      <Icon
-                        className={`h-4 w-4 shrink-0 ${
-                          isActive ? 'text-rose-500' : 'opacity-80'
-                        }`}
-                      />
-                      {!isCollapsed && <span className="truncate">{item.label}</span>}
-                    </>
-                  )}
-                </NavLink>
-              );
-            })}
+            {renderNavSection('Workspace', WORKSPACE_NAV, isCollapsed, isMobile)}
+
+            <div className="pt-2.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+              {renderNavSection('Library', LIBRARY_NAV, isCollapsed, isMobile)}
+            </div>
           </nav>
 
-          {/* Custom categories section */}
+          {/* My Learning Categories */}
           <div
-            className="mt-5 pt-4"
+            className="pt-2.5"
             style={{ borderTop: '1px solid var(--border-subtle)' }}
           >
             {!isCollapsed && (
-              <div className="mb-2 flex items-center justify-between px-2.5">
+              <div className="mb-1.5 flex items-center justify-between px-2.5">
                 <span
-                  className="text-[11px] font-semibold tracking-wider uppercase"
+                  className="text-[10px] font-semibold tracking-wider uppercase"
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  Categories
+                  My Learning Categories
                 </span>
                 <button
                   type="button"
@@ -256,6 +286,32 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
                 </p>
               )}
             </div>
+          </div>
+
+          {/* Settings shortcut inside rail */}
+          <div className="pt-2.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            <NavLink
+              to="/settings"
+              onClick={isMobile ? onCloseMobile : undefined}
+              title={isCollapsed ? 'Settings' : undefined}
+              className={({ isActive }) =>
+                `flex items-center rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
+                  isCollapsed ? 'justify-center' : 'gap-2.5'
+                } ${
+                  isActive
+                    ? 'bg-zinc-900/8 text-zinc-950 dark:bg-white/10 dark:text-zinc-50'
+                    : 'hover:bg-zinc-900/4 dark:hover:bg-white/5'
+                }`
+              }
+              style={({ isActive }) => (isActive ? undefined : { color: 'var(--text-secondary)' })}
+            >
+              {({ isActive }) => (
+                <>
+                  <Settings className={`h-4 w-4 shrink-0 ${isActive ? 'text-rose-500' : 'opacity-80'}`} />
+                  {!isCollapsed && <span>Settings</span>}
+                </>
+              )}
+            </NavLink>
           </div>
         </div>
 

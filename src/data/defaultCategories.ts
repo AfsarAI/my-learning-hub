@@ -1,6 +1,6 @@
 import type { Category, Settings } from '../types';
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'dark',
@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS: Settings = {
   playerPreferences: {
     autoplay: false,
     showRelatedFromCategory: true,
+    ambientMode: true,
   },
   onboarding: {
     completedTour: false,

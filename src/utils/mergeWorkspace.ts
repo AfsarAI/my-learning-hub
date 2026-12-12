@@ -96,6 +96,12 @@ export function mergeWorkspaces(
     } else {
       videosByExternalId.set(localVid.videoId, {
         ...existing,
+        channelTitle: existing.channelTitle || localVid.channelTitle,
+        channelId: existing.channelId || localVid.channelId,
+        durationSeconds: existing.durationSeconds ?? localVid.durationSeconds,
+        durationFormatted: existing.durationFormatted || localVid.durationFormatted,
+        viewCount: existing.viewCount ?? localVid.viewCount,
+        publishedAt: existing.publishedAt || localVid.publishedAt,
         completed: Boolean(existing.completed || localVid.completed),
         isFavorite: existing.isFavorite || localVid.isFavorite,
         isWatchLater: existing.isWatchLater || localVid.isWatchLater,
@@ -103,17 +109,40 @@ export function mergeWorkspaces(
     }
   }
 
-  // 4. Merge channels by normalized URL
+  // 4. Merge channels by channelId or normalized URL
   const channelsByUrl = new Map<string, Channel>();
+  const channelsByExternalId = new Map<string, string>();
   for (const ch of cloud.channels) {
-    channelsByUrl.set(ch.channelUrl.toLowerCase(), ch);
+    const key = ch.channelUrl.toLowerCase();
+    channelsByUrl.set(key, ch);
+    if (ch.channelId) {
+      channelsByExternalId.set(ch.channelId, key);
+    }
   }
   for (const localCh of local.channels) {
-    const key = localCh.channelUrl.toLowerCase();
-    if (!channelsByUrl.has(key)) {
-      channelsByUrl.set(key, {
+    const urlKey = localCh.channelUrl.toLowerCase();
+    const matchedUrlKey =
+      (localCh.channelId ? channelsByExternalId.get(localCh.channelId) : undefined) ?? urlKey;
+    const existing = channelsByUrl.get(matchedUrlKey);
+    if (!existing) {
+      channelsByUrl.set(urlKey, {
         ...localCh,
         categoryId: mapCatId(localCh.categoryId),
+      });
+      if (localCh.channelId) {
+        channelsByExternalId.set(localCh.channelId, urlKey);
+      }
+    } else {
+      channelsByUrl.set(matchedUrlKey, {
+        ...existing,
+        channelId: existing.channelId || localCh.channelId,
+        handle: existing.handle || localCh.handle,
+        avatarUrl: existing.avatarUrl || localCh.avatarUrl,
+        bannerUrl: existing.bannerUrl || localCh.bannerUrl,
+        subscriberCount: existing.subscriberCount ?? localCh.subscriberCount,
+        videoCount: existing.videoCount ?? localCh.videoCount,
+        uploadsPlaylistId: existing.uploadsPlaylistId || localCh.uploadsPlaylistId,
+        lastMetadataSyncAt: existing.lastMetadataSyncAt || localCh.lastMetadataSyncAt,
       });
     }
   }

@@ -85,8 +85,11 @@ export interface Video {
   title: string;
   videoId: string;
   channelTitle?: string;
+  channelId?: string;
   durationSeconds?: number;
   durationFormatted?: string;
+  viewCount?: number;
+  publishedAt?: string;
   completed?: boolean;
   categoryId: string;
   description: string;
@@ -101,6 +104,14 @@ export interface Channel {
   id: string;
   name: string;
   channelUrl: string;
+  channelId?: string;
+  handle?: string;
+  avatarUrl?: string;
+  bannerUrl?: string;
+  subscriberCount?: number;
+  videoCount?: number;
+  uploadsPlaylistId?: string;
+  lastMetadataSyncAt?: string;
   categoryId: string;
   description: string;
   createdAt: string;
@@ -120,6 +131,7 @@ export interface VideoNote {
 export interface PlayerPreferences {
   autoplay: boolean;
   showRelatedFromCategory: boolean;
+  ambientMode: boolean;
 }
 
 export interface OnboardingPreferences {
@@ -171,9 +183,53 @@ export interface YouTubeSearchResult {
   title: string;
   description: string;
   channelTitle: string;
+  channelId?: string;
   thumbnailUrl: string;
   publishedAt: string;
   url: string;
+  durationSeconds?: number;
+  durationFormatted?: string;
+  viewCount?: number;
+  subscriberCount?: number;
+  videoCount?: number;
+}
+
+export interface ChannelDetails {
+  channelId: string;
+  title: string;
+  handle?: string;
+  customUrl?: string;
+  description: string;
+  avatarUrl: string;
+  bannerUrl?: string;
+  subscriberCount?: number;
+  videoCount?: number;
+  viewCount?: number;
+  uploadsPlaylistId?: string;
+}
+
+export interface ChannelFeedVideo {
+  videoId: string;
+  title: string;
+  channelTitle: string;
+  channelId: string;
+  thumbnailUrl: string;
+  publishedAt: string;
+  durationSeconds: number;
+  durationFormatted: string;
+  viewCount?: number;
+  description?: string;
+}
+
+export interface ChannelFeedPlaylist {
+  playlistId: string;
+  title: string;
+  channelTitle: string;
+  channelId: string;
+  thumbnailUrl: string;
+  itemCount: number;
+  description?: string;
+  publishedAt?: string;
 }
 
 export interface RecentItem {

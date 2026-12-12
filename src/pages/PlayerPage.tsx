@@ -20,6 +20,8 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
+  Tv,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -30,6 +32,7 @@ import { YouTubePlayer } from '../components/player/YouTubePlayer';
 import { useLearning } from '../context/LearningContext';
 import { fetchPlaylistWithItems, fetchVideoMetadata } from '../services/youtubeApiService';
 import type { PlaylistItem } from '../types';
+import { formatPublishedRelative, formatViewCount } from '../utils/format';
 import {
   getVideoThumbnailUrl,
   getYouTubePlaylistUrl,
@@ -39,8 +42,15 @@ import {
 interface ExternalLocationState {
   title?: string;
   channelTitle?: string;
+  channelId?: string;
   thumbnailUrl?: string;
   description?: string;
+  durationSeconds?: number;
+  durationFormatted?: string;
+  viewCount?: number;
+  publishedAt?: string;
+  fromChannelPath?: string;
+  fromChannelName?: string;
 }
 
 export function PlayerPage() {
@@ -57,6 +67,7 @@ export function PlayerPage() {
     commandPaletteOpen,
     shortcutsOpen,
     getCategoryById,
+    findSavedChannel,
     markVideoAccessed,
     markPlaylistAccessed,
     toggleVideoFavorite,
@@ -68,6 +79,7 @@ export function PlayerPage() {
     saveVideoNote,
     addVideo,
     addPlaylist,
+    updateSettings,
   } = useLearning();
 
   // Support both saved routes (`/watch/video/:id`, `/watch/playlist/:id`)
@@ -82,11 +94,14 @@ export function PlayerPage() {
 
   const locationState = (location.state as ExternalLocationState | null) ?? null;
 
-  // External preview state (for unsaved Play Now from Search)
+  // External preview state (for unsaved Play Now from Search / Channel)
   const [extTitle, setExtTitle] = useState(locationState?.title ?? '');
   const [extChannel, setExtChannel] = useState(locationState?.channelTitle ?? '');
-  const [extDuration, setExtDuration] = useState('');
-  const [extDurationSec, setExtDurationSec] = useState(0);
+  const [extChannelId, setExtChannelId] = useState(locationState?.channelId ?? '');
+  const [extDuration, setExtDuration] = useState(locationState?.durationFormatted ?? '');
+  const [extDurationSec, setExtDurationSec] = useState(locationState?.durationSeconds ?? 0);
+  const [extViewCount, setExtViewCount] = useState<number | undefined>(locationState?.viewCount);
+  const [extPublishedAt, setExtPublishedAt] = useState<string | undefined>(locationState?.publishedAt);
   const [extItems, setExtItems] = useState<PlaylistItem[]>([]);
   const [extThumb, setExtThumb] = useState(locationState?.thumbnailUrl ?? '');
   const [extLoading, setExtLoading] = useState(false);
@@ -128,8 +143,11 @@ export function PlayerPage() {
           if (cancelled || !meta) return;
           setExtTitle(meta.title);
           setExtChannel(meta.channelTitle);
+          if (meta.channelId) setExtChannelId(meta.channelId);
           setExtDuration(meta.durationFormatted);
           setExtDurationSec(meta.durationSeconds);
+          if (meta.viewCount !== undefined) setExtViewCount(meta.viewCount);
+          if (meta.publishedAt) setExtPublishedAt(meta.publishedAt);
         })
         .catch(() => {})
         .finally(() => {
@@ -363,8 +381,11 @@ export function PlayerPage() {
         videoId: id,
         title: extTitle || `Video (${id})`,
         channelTitle: extChannel || undefined,
+        channelId: extChannelId || undefined,
         durationSeconds: extDurationSec || undefined,
         durationFormatted: extDuration || undefined,
+        viewCount: extViewCount,
+        publishedAt: extPublishedAt,
         categoryId: targetCat,
         description: locationState?.description ?? '',
       });
@@ -425,7 +446,10 @@ export function PlayerPage() {
   let embedId = id;
   let playerTitle = '';
   let playerChannel = '';
+  let playerChannelId = '';
   let playerDuration = '';
+  let playerViewCount: number | undefined;
+  let playerPublishedAt: string | undefined;
   let openOnYouTubeUrl = '';
 
   if (isSavedVideo && savedVideo) {
@@ -433,14 +457,20 @@ export function PlayerPage() {
     embedId = savedVideo.videoId;
     playerTitle = savedVideo.title;
     playerChannel = savedVideo.channelTitle ?? '';
+    playerChannelId = savedVideo.channelId ?? '';
     playerDuration = savedVideo.durationFormatted ?? '';
+    playerViewCount = savedVideo.viewCount;
+    playerPublishedAt = savedVideo.publishedAt;
     openOnYouTubeUrl = getYouTubeVideoUrl(savedVideo.videoId);
   } else if (isExternalVideo) {
     embedType = 'video';
     embedId = id;
     playerTitle = extTitle || `YouTube Video (${id})`;
     playerChannel = extChannel;
+    playerChannelId = extChannelId;
     playerDuration = extDuration;
+    playerViewCount = extViewCount;
+    playerPublishedAt = extPublishedAt;
     openOnYouTubeUrl = getYouTubeVideoUrl(id);
   } else if (isPlaylistMode) {
     const playlistExternalId = savedPlaylist?.playlistId ?? id;
@@ -449,6 +479,7 @@ export function PlayerPage() {
       embedId = activePlaylistItem.videoId;
       playerTitle = activePlaylistItem.title;
       playerChannel = activePlaylistItem.channelTitle || savedPlaylist?.channelTitle || extChannel;
+      playerChannelId = extChannelId;
       playerDuration = activePlaylistItem.durationFormatted;
       openOnYouTubeUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(
         activePlaylistItem.videoId
@@ -458,9 +489,28 @@ export function PlayerPage() {
       embedId = playlistExternalId;
       playerTitle = savedPlaylist?.title || extTitle || `YouTube Playlist (${playlistExternalId})`;
       playerChannel = savedPlaylist?.channelTitle || extChannel;
+      playerChannelId = extChannelId;
       openOnYouTubeUrl = getYouTubePlaylistUrl(playlistExternalId);
     }
   }
+
+  const matchedSavedChannel =
+    (playerChannelId ? findSavedChannel(playerChannelId) : undefined) ||
+    (playerChannel
+      ? data.channels.find((c) => c.name.toLowerCase() === playerChannel.toLowerCase())
+      : undefined);
+
+  const inAppChannelLink = matchedSavedChannel
+    ? `/channel/${matchedSavedChannel.id}`
+    : playerChannelId
+      ? `/channel/external/${playerChannelId}`
+      : null;
+
+  const ambientEnabled = data.settings.playerPreferences.ambientMode ?? true;
+  const ambientThumb =
+    embedType === 'video'
+      ? getVideoThumbnailUrl(embedId, 'hqdefault')
+      : savedPlaylist?.thumbnailUrl || extThumb || '';
 
   // Previous / Next handlers
   let hasPrev = false;
@@ -574,16 +624,25 @@ export function PlayerPage() {
             {!zenMode && (
               <>
                 <Link
-                  to={category ? `/category/${category.id}` : isExternalVideo || isExternalPlaylist ? '/search' : '/'}
+                  to={
+                    locationState?.fromChannelPath ||
+                    (category
+                      ? `/category/${category.id}`
+                      : isExternalVideo || isExternalPlaylist
+                        ? '/search'
+                        : '/')
+                  }
                   className="inline-flex items-center gap-1.5 font-medium transition-colors hover:underline"
                   style={{ color: 'var(--text-secondary)' }}
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
-                  {category
-                    ? `Back to ${category.name}`
-                    : isExternalVideo || isExternalPlaylist
-                      ? 'Back to Search'
-                      : 'Back to Dashboard'}
+                  {locationState?.fromChannelName
+                    ? `Back to ${locationState.fromChannelName}`
+                    : category
+                      ? `Back to ${category.name}`
+                      : isExternalVideo || isExternalPlaylist
+                        ? 'Back to Search'
+                        : 'Back to Dashboard'}
                 </Link>
                 <span>/</span>
               </>
@@ -637,6 +696,28 @@ export function PlayerPage() {
 
             <button
               type="button"
+              onClick={() =>
+                updateSettings({
+                  playerPreferences: {
+                    ...data.settings.playerPreferences,
+                    ambientMode: !ambientEnabled,
+                  },
+                })
+              }
+              title="Toggle Cinema Ambient Mode glow behind player"
+              aria-pressed={ambientEnabled}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                ambientEnabled
+                  ? 'border-rose-500/35 bg-rose-500/10 text-rose-500'
+                  : 'btn-secondary'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Ambient</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setZenMode((prev) => !prev)}
               title={zenMode ? 'Exit Zen Focus Mode (Esc or Z)' : 'Enter Zen Focus Mode (Z)'}
               aria-pressed={zenMode}
@@ -672,6 +753,8 @@ export function PlayerPage() {
             title={playerTitle}
             autoplay={data.settings.playerPreferences.autoplay}
             externalOpenUrl={openOnYouTubeUrl}
+            ambientMode={ambientEnabled}
+            ambientThumbnailUrl={ambientThumb}
           />
 
           {/* Action Bar Card */}
@@ -719,9 +802,48 @@ export function PlayerPage() {
                 </h1>
 
                 {playerChannel && (
-                  <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {playerChannel}
-                  </p>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    {inAppChannelLink ? (
+                      <Link
+                        to={inAppChannelLink}
+                        state={{ title: playerChannel, fromPath: location.pathname + location.search, fromLabel: 'Back to Player' }}
+                        className="inline-flex items-center gap-1.5 font-semibold transition-colors hover:text-rose-500"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {matchedSavedChannel?.avatarUrl ? (
+                          <img
+                            src={matchedSavedChannel.avatarUrl}
+                            alt={playerChannel}
+                            className="h-5 w-5 rounded-full object-cover"
+                          />
+                        ) : (
+                          <Tv className="h-3.5 w-3.5 text-rose-500" />
+                        )}
+                        {playerChannel}
+                      </Link>
+                    ) : (
+                      <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
+                        {playerChannel}
+                      </span>
+                    )}
+
+                    {playerViewCount !== undefined && (
+                      <>
+                        <span style={{ color: 'var(--text-muted)' }}>•</span>
+                        <span style={{ color: 'var(--text-muted)' }}>
+                          {formatViewCount(playerViewCount)}
+                        </span>
+                      </>
+                    )}
+                    {playerPublishedAt && (
+                      <>
+                        <span style={{ color: 'var(--text-muted)' }}>•</span>
+                        <span style={{ color: 'var(--text-muted)' }}>
+                          {formatPublishedRelative(playerPublishedAt)}
+                        </span>
+                      </>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -737,12 +859,20 @@ export function PlayerPage() {
                           savedVideo.completed ? 'Marked as incomplete' : 'Video marked as completed'
                         );
                       } else if (isSavedPlaylist && savedPlaylist && activePlaylistItem) {
+                        const willCompleteCourse =
+                          !activePlaylistItem.completed &&
+                          completedInPlaylist + 1 === playlistItems.length &&
+                          playlistItems.length > 0;
                         togglePlaylistItemCompleted(savedPlaylist.id, activePlaylistItem.videoId);
-                        toast.success(
-                          activePlaylistItem.completed
-                            ? 'Marked as incomplete'
-                            : 'Lesson marked as completed'
-                        );
+                        if (willCompleteCourse) {
+                          toast.success('Course 100% completed! Every lesson mastered.');
+                        } else {
+                          toast.success(
+                            activePlaylistItem.completed
+                              ? 'Marked as incomplete'
+                              : 'Lesson marked as completed'
+                          );
+                        }
                       }
                     }}
                     className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${

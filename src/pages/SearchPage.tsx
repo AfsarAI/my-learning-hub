@@ -2,6 +2,8 @@ import {
   AlertCircle,
   BookmarkPlus,
   Check,
+  Clock,
+  EyeOff,
   ExternalLink,
   FolderOpen,
   KeyRound,
@@ -14,18 +16,27 @@ import {
   Radio,
   RefreshCw,
   Search,
+  Tv,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { EmptyState } from '../components/common/EmptyState';
+import { VideoGridSkeleton } from '../components/common/Skeletons';
 import { useAuth } from '../context/AuthContext';
 import { useLearning } from '../context/LearningContext';
-import { fetchPlaylistWithItems } from '../services/youtubeApiService';
+import { fetchPlaylistWithItems, resolveAndFetchChannel } from '../services/youtubeApiService';
 import { searchYouTubeApi } from '../services/youtubeSearchService';
 import { youtubeService } from '../services/youtubeService';
 import type { YouTubeSearchResult, YouTubeSearchType } from '../types';
-import { formatRelativeTime, formatShortDate } from '../utils/format';
+import {
+  formatCompactCount,
+  formatPublishedRelative,
+  formatRelativeTime,
+  formatSubscriberCount,
+  formatViewCount,
+  isShortVideo,
+} from '../utils/format';
 
 type SearchMode = 'youtube' | 'local';
 
@@ -43,7 +54,9 @@ export function SearchPage() {
     sortedCategories,
     resolvedApi,
     getCategoryById,
+    findSavedChannel,
     addVideo,
+    toggleVideoWatchLater,
     addPlaylist,
     addChannel,
   } = useLearning();
@@ -57,7 +70,10 @@ export function SearchPage() {
   const [query, setQuery] = useState(initialQuery);
   const [mode, setMode] = useState<SearchMode>(initialMode);
   const [searchType, setSearchType] = useState<YouTubeSearchType>('all');
-  const [saveCategoryId, setSaveCategoryId] = useState(sortedCategories[0]?.id ?? '');
+  const [hideShorts, setHideShorts] = useState(true);
+  const [saveCategoryOverride, setSaveCategoryOverride] = useState('');
+  const saveCategoryId = saveCategoryOverride || sortedCategories[0]?.id || '';
+  const scopeKey = user?.sub ?? 'guest';
 
   // YouTube Data API v3 state
   const [apiResults, setApiResults] = useState<YouTubeSearchResult[]>([]);
@@ -68,12 +84,7 @@ export function SearchPage() {
   const [savedKeys, setSavedKeys] = useState<Set<string>>(new Set());
 
   const abortRef = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    if (!saveCategoryId && sortedCategories[0]?.id) {
-      setSaveCategoryId(sortedCategories[0].id);
-    }
-  }, [sortedCategories, saveCategoryId]);
+  const lastInitialUrlQueryRef = useRef<string>('');
 
   const runApiSearch = useCallback(
     async (term: string, filterType: YouTubeSearchType, bypassCache = false) => {
@@ -90,9 +101,9 @@ export function SearchPage() {
           apiKey: resolvedApi.apiKey,
           query: term.trim(),
           type: filterType,
-          maxResults: 15,
+          maxResults: 18,
           bypassCache,
-          cacheScope: user?.sub ?? 'guest',
+          cacheScope: scopeKey,
           signal: controller.signal,
         });
         setApiResults(output.results);
@@ -106,18 +117,27 @@ export function SearchPage() {
         setApiLoading(false);
       }
     },
-    [resolvedApi.apiKey, user?.sub]
+    [resolvedApi.apiKey, scopeKey]
   );
 
-  // Trigger initial search ONLY if navigated here with `?q=...&mode=youtube`
-  const didRunInitialRef = useRef(false);
+  // Sync URL query params (including when user submits from the top centered Header search bar)
   useEffect(() => {
-    if (didRunInitialRef.current) return;
-    if (initialQuery.trim() && initialMode === 'youtube' && resolvedApi.apiKey) {
-      didRunInitialRef.current = true;
-      void runApiSearch(initialQuery, searchType);
+    const paramQ = searchParams.get('q') ?? '';
+    const paramMode: SearchMode = searchParams.get('mode') === 'local' ? 'local' : 'youtube';
+    if (paramQ) {
+      setQuery(paramQ);
     }
-  }, [initialQuery, initialMode, resolvedApi.apiKey, searchType, runApiSearch]);
+    setMode(paramMode);
+    if (
+      paramQ.trim() &&
+      paramMode === 'youtube' &&
+      resolvedApi.apiKey &&
+      paramQ.trim() !== lastInitialUrlQueryRef.current
+    ) {
+      lastInitialUrlQueryRef.current = paramQ.trim();
+      void runApiSearch(paramQ.trim(), searchType);
+    }
+  }, [searchParams, resolvedApi.apiKey, searchType, runApiSearch]);
 
   const localResults = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -136,15 +156,34 @@ export function SearchPage() {
           (p.channelTitle ?? '').toLowerCase().includes(q)
       ),
       channels: data.channels.filter(
-        (c) => c.name.toLowerCase().includes(q) || c.description.toLowerCase().includes(q)
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          c.description.toLowerCase().includes(q) ||
+          (c.handle ?? '').toLowerCase().includes(q)
       ),
     };
   }, [query, data.videos, data.playlists, data.channels]);
+
+  const shortsHiddenCount = useMemo(
+    () =>
+      apiResults.filter(
+        (r) => r.type === 'video' && isShortVideo(r.title, r.durationSeconds)
+      ).length,
+    [apiResults]
+  );
+
+  const visibleApiResults = useMemo(() => {
+    if (!hideShorts) return apiResults;
+    return apiResults.filter(
+      (r) => !(r.type === 'video' && isShortVideo(r.title, r.durationSeconds))
+    );
+  }, [apiResults, hideShorts]);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     const trimmed = query.trim();
     if (!trimmed) return;
+    lastInitialUrlQueryRef.current = trimmed;
     setSearchParams({ q: trimmed, mode });
     if (mode === 'youtube' && resolvedApi.apiKey) {
       void runApiSearch(trimmed, searchType);
@@ -158,7 +197,7 @@ export function SearchPage() {
     }
   };
 
-  const handleSaveResult = async (result: YouTubeSearchResult) => {
+  const handleSaveResult = async (result: YouTubeSearchResult, watchLater = false) => {
     const categoryId = saveCategoryId || sortedCategories[0]?.id;
     if (!categoryId) {
       toast.error('Please create a category first.');
@@ -169,35 +208,74 @@ export function SearchPage() {
     const catName = getCategoryById(categoryId)?.name ?? 'category';
 
     if (result.type === 'video') {
+      const existing = data.videos.find((v) => v.videoId === result.id);
+      if (existing) {
+        if (watchLater) {
+          toggleVideoWatchLater(existing.id);
+          toast.success(
+            existing.isWatchLater ? 'Removed from Watch Later' : 'Added to Watch Later'
+          );
+        } else {
+          toast.info('Video is already saved in your library');
+        }
+        return;
+      }
+
       const res = addVideo({
         videoId: result.id,
         title: result.title,
         channelTitle: result.channelTitle,
+        channelId: result.channelId,
+        durationSeconds: result.durationSeconds,
+        durationFormatted: result.durationFormatted,
+        viewCount: result.viewCount,
+        publishedAt: result.publishedAt || undefined,
         categoryId,
         description: result.description,
+        isWatchLater: watchLater,
       });
-      if (res.duplicate) {
-        toast.info('Video is already saved in your library');
-      } else {
-        toast.success(`Saved to ${catName}`);
+      if (res.video) {
+        toast.success(
+          watchLater
+            ? `Saved to Watch Later (${catName})`
+            : `Saved to ${catName}`
+        );
       }
       setSavedKeys((prev) => new Set(prev).add(itemKey));
       return;
     }
 
     if (result.type === 'channel') {
-      const res = addChannel({
-        name: result.title,
-        channelUrl: result.url,
-        categoryId,
-        description: result.description,
-      });
-      if (res.duplicate) {
-        toast.info('Channel is already saved in your library');
-      } else {
-        toast.success(`Saved channel to ${catName}`);
+      setSavingKey(itemKey);
+      try {
+        const details = resolvedApi.apiKey
+          ? await resolveAndFetchChannel(result.id, resolvedApi.apiKey).catch(() => null)
+          : null;
+        const res = addChannel({
+          name: details?.title || result.title,
+          channelUrl: details?.handle
+            ? `https://www.youtube.com/${details.handle}`
+            : result.url,
+          channelId: result.id,
+          handle: details?.handle,
+          avatarUrl: details?.avatarUrl || result.thumbnailUrl || undefined,
+          bannerUrl: details?.bannerUrl,
+          subscriberCount: details?.subscriberCount ?? result.subscriberCount,
+          videoCount: details?.videoCount ?? result.videoCount,
+          uploadsPlaylistId: details?.uploadsPlaylistId,
+          lastMetadataSyncAt: details ? new Date().toISOString() : undefined,
+          categoryId,
+          description: result.description || details?.description.slice(0, 300) || '',
+        });
+        if (res.duplicate) {
+          toast.info('Channel is already saved in your library');
+        } else {
+          toast.success(`Saved channel to ${catName}`);
+        }
+        setSavedKeys((prev) => new Set(prev).add(itemKey));
+      } finally {
+        setSavingKey(null);
       }
-      setSavedKeys((prev) => new Set(prev).add(itemKey));
       return;
     }
 
@@ -247,6 +325,24 @@ export function SearchPage() {
     }
   };
 
+  const handleOpenChannelResult = (result: YouTubeSearchResult) => {
+    const saved = findSavedChannel(result.id, result.url);
+    if (saved) {
+      navigate(`/channel/${saved.id}`, {
+        state: { fromPath: `/search?q=${encodeURIComponent(query)}&mode=youtube`, fromLabel: 'Back to Search' },
+      });
+      return;
+    }
+    navigate(`/channel/external/${result.id}`, {
+      state: {
+        title: result.title,
+        avatarUrl: result.thumbnailUrl,
+        fromPath: `/search?q=${encodeURIComponent(query)}&mode=youtube`,
+        fromLabel: 'Back to Search',
+      },
+    });
+  };
+
   const handlePlayNow = (result: YouTubeSearchResult) => {
     if (result.type === 'video') {
       const saved = data.videos.find((v) => v.videoId === result.id);
@@ -258,8 +354,13 @@ export function SearchPage() {
         state: {
           title: result.title,
           channelTitle: result.channelTitle,
+          channelId: result.channelId,
           thumbnailUrl: result.thumbnailUrl,
           description: result.description,
+          durationSeconds: result.durationSeconds,
+          durationFormatted: result.durationFormatted,
+          viewCount: result.viewCount,
+          publishedAt: result.publishedAt,
         },
       });
     } else if (result.type === 'playlist') {
@@ -272,6 +373,7 @@ export function SearchPage() {
         state: {
           title: result.title,
           channelTitle: result.channelTitle,
+          channelId: result.channelId,
           thumbnailUrl: result.thumbnailUrl,
           description: result.description,
         },
@@ -290,7 +392,7 @@ export function SearchPage() {
             Search
           </h1>
           <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
-            Search your saved library or search YouTube directly inside My Learning Hub — zero Shorts or homepage noise.
+            Search your saved library or explore YouTube videos, playlists, and channels directly in-app.
           </p>
         </div>
 
@@ -341,14 +443,14 @@ export function SearchPage() {
                 style={{ color: 'var(--text-muted)' }}
               />
               <input
-                id="global-quick-search"
+                id="search-page-input"
                 name="searchQuery"
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={
                   mode === 'youtube'
-                    ? 'Search YouTube (e.g., Java Collections Framework, PostgreSQL Indexing)...'
+                    ? 'Search YouTube (e.g., Java Collections Framework, codestorywithMIK)...'
                     : 'Filter your saved videos, playlists, and channels...'
                 }
                 autoFocus
@@ -387,6 +489,26 @@ export function SearchPage() {
                     </button>
                   );
                 })}
+
+                {searchType !== 'playlist' && searchType !== 'channel' && (
+                  <button
+                    type="button"
+                    onClick={() => setHideShorts((p) => !p)}
+                    aria-pressed={hideShorts}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                      hideShorts
+                        ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-500'
+                        : 'btn-secondary'
+                    }`}
+                  >
+                    <EyeOff className="h-3.5 w-3.5" />
+                    {hideShorts
+                      ? shortsHiddenCount > 0
+                        ? `Shorts hidden (${shortsHiddenCount})`
+                        : 'Hide Shorts: ON'
+                      : 'Showing Shorts'}
+                  </button>
+                )}
               </div>
 
               <button
@@ -418,7 +540,7 @@ export function SearchPage() {
                 </div>
                 <div>
                   <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    Connect YouTube Data API v3 for In-App Search & Playlist Sync
+                    Connect YouTube Data API v3 for In-App Search &amp; Channel Explorer
                   </h2>
                   <p className="mt-1 text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                     Add your key in Settings (or set <code className="font-mono-stats px-1 py-0.5 rounded bg-black/10 dark:bg-white/10">VITE_YOUTUBE_API_KEY</code> in <code className="font-mono-stats">.env.local</code>) to search videos, playlists, and channels directly here without leaving the dashboard.
@@ -447,12 +569,11 @@ export function SearchPage() {
             </div>
           ) : (
             <>
-              {/* Target category bar & cache indicator */}
-              {(apiResults.length > 0 || apiLoading) && (
+              {(visibleApiResults.length > 0 || apiLoading) && (
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 text-xs">
                     <span style={{ color: 'var(--text-secondary)' }}>
-                      {apiResults.length} result{apiResults.length === 1 ? '' : 's'}
+                      {visibleApiResults.length} result{visibleApiResults.length === 1 ? '' : 's'}
                     </span>
                     {cacheInfo?.fromCache && (
                       <span
@@ -482,7 +603,7 @@ export function SearchPage() {
                       <span style={{ color: 'var(--text-muted)' }}>Save to category:</span>
                       <select
                         value={saveCategoryId}
-                        onChange={(e) => setSaveCategoryId(e.target.value)}
+                        onChange={(e) => setSaveCategoryOverride(e.target.value)}
                         className="input-field rounded-lg px-2.5 py-1.5 text-xs"
                       >
                         {sortedCategories.map((cat) => (
@@ -503,63 +624,142 @@ export function SearchPage() {
                 </div>
               )}
 
-              {apiLoading && (
-                <div className="surface-card flex items-center justify-center gap-2.5 rounded-xl p-12 text-xs" style={{ color: 'var(--text-muted)' }}>
-                  <Loader2 className="h-4 w-4 animate-spin text-rose-500" />
-                  Searching YouTube Data API v3...
-                </div>
-              )}
+              {apiLoading && <VideoGridSkeleton count={6} />}
 
-              {!apiLoading && apiResults.length === 0 && !apiError && (
+              {!apiLoading && visibleApiResults.length === 0 && !apiError && (
                 <EmptyState
                   icon={PlayCircle}
-                  title="Ready for focused YouTube search"
-                  description="Type a topic above and press Enter (or click Search YouTube). Searches run only on submit to protect your daily API quota."
+                  title={apiResults.length > 0 ? 'Only Shorts matched your search' : 'Ready for focused YouTube search'}
+                  description={
+                    apiResults.length > 0
+                      ? 'Toggle "Shorts hidden" above to reveal short-form clips or try a more specific topic.'
+                      : 'Type a topic above and press Enter (or click Search YouTube). Searches run only on submit to protect your daily API quota.'
+                  }
                 />
               )}
 
-              {!apiLoading && apiResults.length > 0 && (
+              {!apiLoading && visibleApiResults.length > 0 && (
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {apiResults.map((result) => {
+                  {visibleApiResults.map((result) => {
                     const key = `${result.type}-${result.id}`;
-                    const isSaved = savedKeys.has(key);
+                    const alreadyInLibrary =
+                      result.type === 'video'
+                        ? data.videos.some((v) => v.videoId === result.id)
+                        : result.type === 'playlist'
+                          ? data.playlists.some((p) => p.playlistId === result.id)
+                          : Boolean(findSavedChannel(result.id, result.url));
+                    const isSaved = savedKeys.has(key) || alreadyInLibrary;
                     const isSaving = savingKey === key;
 
+                    const savedVideoItem =
+                      result.type === 'video'
+                        ? data.videos.find((v) => v.videoId === result.id)
+                        : undefined;
+
                     return (
-                      <div key={key} className="surface-card-hover flex flex-col overflow-hidden rounded-xl">
-                        <div
-                          className="relative aspect-video w-full overflow-hidden border-b flex items-center justify-center"
-                          style={{
-                            backgroundColor: 'var(--bg-canvas)',
-                            borderColor: 'var(--border-subtle)',
-                          }}
-                        >
-                          {result.thumbnailUrl && (
-                            <img
-                              src={result.thumbnailUrl}
-                              alt={result.title}
-                              loading="lazy"
-                              className={`h-full w-full ${
-                                result.type === 'channel' ? 'object-contain p-4' : 'object-cover'
-                              }`}
-                            />
-                          )}
-                          <span className="absolute left-2.5 top-2.5 rounded-md bg-black/80 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-100 backdrop-blur-xs">
-                            {result.type}
-                          </span>
-                        </div>
+                      <div key={key} className="surface-card-hover group flex flex-col overflow-hidden rounded-xl">
+                        {result.type === 'channel' ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenChannelResult(result)}
+                            className="relative flex aspect-video w-full flex-col items-center justify-center gap-2 border-b p-4 cursor-pointer"
+                            style={{
+                              background: 'radial-gradient(circle at 50% 40%, rgba(244, 63, 94, 0.14), transparent 65%), var(--bg-canvas)',
+                              borderColor: 'var(--border-subtle)',
+                            }}
+                          >
+                            {result.thumbnailUrl ? (
+                              <img
+                                src={result.thumbnailUrl}
+                                alt={result.title}
+                                loading="lazy"
+                                className="h-20 w-20 rounded-full object-cover border-2 shadow-lg transition-transform duration-200 group-hover:scale-105"
+                                style={{ borderColor: 'var(--border-strong)' }}
+                              />
+                            ) : (
+                              <div className="flex h-20 w-20 items-center justify-center rounded-full border bg-black/20">
+                                <Tv className="h-7 w-7 text-rose-500" />
+                              </div>
+                            )}
+                            <span className="absolute left-2.5 top-2.5 rounded-md bg-black/80 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-100">
+                              Channel
+                            </span>
+                            {result.subscriberCount !== undefined && (
+                              <span className="font-mono-stats text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                                {formatSubscriberCount(result.subscriberCount)}
+                                {result.videoCount !== undefined
+                                  ? ` • ${formatCompactCount(result.videoCount)} videos`
+                                  : ''}
+                              </span>
+                            )}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handlePlayNow(result)}
+                            className="relative aspect-video w-full overflow-hidden border-b text-left cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--bg-canvas)',
+                              borderColor: 'var(--border-subtle)',
+                            }}
+                          >
+                            {result.thumbnailUrl && (
+                              <img
+                                src={result.thumbnailUrl}
+                                alt={result.title}
+                                loading="lazy"
+                                className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                              />
+                            )}
+                            <div className="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover:bg-black/35">
+                              <span className="flex h-11 w-11 scale-90 items-center justify-center rounded-full bg-rose-600 text-white opacity-0 shadow-lg transition-all group-hover:scale-100 group-hover:opacity-100">
+                                <Play className="h-5 w-5 fill-current ml-0.5" />
+                              </span>
+                            </div>
+                            <span className="absolute left-2.5 top-2.5 rounded-md bg-black/80 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-100 backdrop-blur-xs">
+                              {result.type}
+                            </span>
+                            {result.durationFormatted && (
+                              <span className="font-mono-stats absolute right-2 bottom-2 rounded-md bg-black/85 px-1.5 py-0.5 text-[11px] font-medium text-zinc-100">
+                                {result.durationFormatted}
+                              </span>
+                            )}
+                          </button>
+                        )}
 
                         <div className="flex flex-1 flex-col justify-between p-4 gap-3">
                           <div>
                             <div className="flex items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                              <span className="truncate font-medium">{result.channelTitle}</span>
-                              {result.publishedAt && (
-                                <span className="shrink-0">{formatShortDate(result.publishedAt)}</span>
+                              {result.channelId && result.type !== 'channel' ? (
+                                <Link
+                                  to={`/channel/external/${result.channelId}`}
+                                  state={{
+                                    title: result.channelTitle,
+                                    fromPath: `/search?q=${encodeURIComponent(query)}&mode=youtube`,
+                                    fromLabel: 'Back to Search',
+                                  }}
+                                  className="truncate font-medium hover:underline"
+                                  style={{ color: 'var(--text-secondary)' }}
+                                >
+                                  {result.channelTitle}
+                                </Link>
+                              ) : (
+                                <span className="truncate font-medium">{result.channelTitle}</span>
+                              )}
+
+                              {(result.viewCount !== undefined || result.publishedAt) && (
+                                <span className="shrink-0">
+                                  {result.viewCount !== undefined
+                                    ? `${formatViewCount(result.viewCount)}`
+                                    : formatPublishedRelative(result.publishedAt)}
+                                </span>
                               )}
                             </div>
+
                             <h3 className="mt-1 line-clamp-2 text-sm font-semibold leading-snug" style={{ color: 'var(--text-primary)' }}>
                               {result.title}
                             </h3>
+
                             {result.description && (
                               <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                                 {result.description}
@@ -572,45 +772,66 @@ export function SearchPage() {
                             style={{ borderColor: 'var(--border-subtle)' }}
                           >
                             {result.type === 'channel' ? (
-                              <a
-                                href={result.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="btn-secondary inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium"
+                              <button
+                                type="button"
+                                onClick={() => handleOpenChannelResult(result)}
+                                className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
                               >
-                                View Channel
-                                <ExternalLink className="h-3 w-3" />
-                              </a>
+                                <Tv className="h-3 w-3" />
+                                Explore Channel
+                              </button>
                             ) : (
                               <button
                                 type="button"
                                 onClick={() => handlePlayNow(result)}
-                                className="btn-primary inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
+                                className="btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
                               >
                                 <Play className="h-3 w-3 fill-current" />
                                 Play Now
                               </button>
                             )}
 
-                            <button
-                              type="button"
-                              disabled={isSaved || isSaving || sortedCategories.length === 0}
-                              onClick={() => void handleSaveResult(result)}
-                              className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:cursor-default ${
-                                isSaved
-                                  ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-500'
-                                  : 'btn-secondary'
-                              }`}
-                            >
-                              {isSaving ? (
-                                <Loader2 className="h-3 w-3 animate-spin" />
-                              ) : isSaved ? (
-                                <Check className="h-3 w-3" />
-                              ) : (
-                                <BookmarkPlus className="h-3 w-3" />
+                            <div className="flex items-center gap-1.5">
+                              {result.type === 'video' && (
+                                <button
+                                  type="button"
+                                  disabled={sortedCategories.length === 0}
+                                  onClick={() => void handleSaveResult(result, true)}
+                                  title={
+                                    savedVideoItem?.isWatchLater
+                                      ? 'In Watch Later'
+                                      : 'Save to Watch Later'
+                                  }
+                                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                                    savedVideoItem?.isWatchLater
+                                      ? 'border-amber-500/40 bg-amber-500/12 text-amber-500'
+                                      : 'btn-secondary'
+                                  }`}
+                                >
+                                  <Clock className="h-3 w-3" />
+                                </button>
                               )}
-                              {isSaving ? 'Saving...' : isSaved ? 'Saved' : '+ Save to Category'}
-                            </button>
+
+                              <button
+                                type="button"
+                                disabled={isSaved || isSaving || sortedCategories.length === 0}
+                                onClick={() => void handleSaveResult(result, false)}
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:cursor-default ${
+                                  isSaved
+                                    ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-500'
+                                    : 'btn-secondary'
+                                }`}
+                              >
+                                {isSaving ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : isSaved ? (
+                                  <Check className="h-3 w-3" />
+                                ) : (
+                                  <BookmarkPlus className="h-3 w-3" />
+                                )}
+                                {isSaving ? 'Saving...' : isSaved ? 'Saved' : '+ Save'}
+                              </button>
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -636,7 +857,7 @@ export function SearchPage() {
             <EmptyState
               icon={Search}
               title={`No saved items match "${query.trim()}"`}
-              description="Switch to 'YouTube Search (In-App)' above to find new educational playlists or videos."
+              description="Switch to 'YouTube Search (In-App)' above to find new educational playlists, videos, or channels."
               action={
                 <button
                   type="button"
@@ -690,11 +911,9 @@ export function SearchPage() {
                 </Link>
               ))}
               {localResults.channels.map((c) => (
-                <a
+                <Link
                   key={`ch-${c.id}`}
-                  href={c.channelUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  to={`/channel/${c.id}`}
                   className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
@@ -703,11 +922,10 @@ export function SearchPage() {
                       {c.name}
                     </span>
                   </span>
-                  <span className="shrink-0 inline-flex items-center gap-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-                    Channel
-                    <ExternalLink className="h-3 w-3" />
+                  <span className="shrink-0 text-xs" style={{ color: 'var(--text-muted)' }}>
+                    Explore Channel
                   </span>
-                </a>
+                </Link>
               ))}
             </div>
           )}

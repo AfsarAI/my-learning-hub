@@ -34,6 +34,9 @@ import {
 import { clearUserSearchCache, createInitialData } from '../services/storageService';
 import {
   fetchPlaylistWithItems,
+  fetchVideoMetadata,
+  fetchVideosBatchMetadata,
+  resolveAndFetchChannel,
   resolveYouTubeApiKey,
   type ResolvedApiKey,
 } from '../services/youtubeApiService';
@@ -104,8 +107,11 @@ interface CreateVideoInput {
   videoId: string;
   categoryId: string;
   channelTitle?: string;
+  channelId?: string;
   durationSeconds?: number;
   durationFormatted?: string;
+  viewCount?: number;
+  publishedAt?: string;
   description?: string;
   isFavorite?: boolean;
   isWatchLater?: boolean;
@@ -116,8 +122,11 @@ interface UpdateVideoInput {
   videoId?: string;
   categoryId?: string;
   channelTitle?: string;
+  channelId?: string;
   durationSeconds?: number;
   durationFormatted?: string;
+  viewCount?: number;
+  publishedAt?: string;
   completed?: boolean;
   description?: string;
   isFavorite?: boolean;
@@ -129,6 +138,14 @@ interface CreateChannelInput {
   channelUrl: string;
   categoryId: string;
   description?: string;
+  channelId?: string;
+  handle?: string;
+  avatarUrl?: string;
+  bannerUrl?: string;
+  subscriberCount?: number;
+  videoCount?: number;
+  uploadsPlaylistId?: string;
+  lastMetadataSyncAt?: string;
 }
 
 interface UpdateChannelInput {
@@ -136,6 +153,14 @@ interface UpdateChannelInput {
   channelUrl?: string;
   categoryId?: string;
   description?: string;
+  channelId?: string;
+  handle?: string;
+  avatarUrl?: string;
+  bannerUrl?: string;
+  subscriberCount?: number;
+  videoCount?: number;
+  uploadsPlaylistId?: string;
+  lastMetadataSyncAt?: string;
 }
 
 interface SyncStatusContextValue {
@@ -198,7 +223,7 @@ interface LearningContextValue {
   togglePlaylistItemCompleted: (playlistInternalId: string, videoId: string) => void;
   syncPlaylistById: (playlistInternalId: string) => Promise<Playlist | null>;
 
-  // Videos CRUD
+  // Videos CRUD & API Sync
   addVideo: (input: CreateVideoInput) => { video?: Video; duplicate?: boolean };
   updateVideo: (id: string, input: UpdateVideoInput) => void;
   deleteVideo: (id: string) => void;
@@ -206,14 +231,19 @@ interface LearningContextValue {
   toggleVideoWatchLater: (id: string) => void;
   toggleVideoCompleted: (id: string) => void;
   markVideoAccessed: (id: string) => void;
+  syncVideoById: (id: string) => Promise<Video | null>;
+  syncMissingVideosMetadata: () => Promise<number>;
 
   // Video Study Notes
   saveVideoNote: (videoId: string, content: string) => void;
 
-  // Channels CRUD
-  addChannel: (input: CreateChannelInput) => { channel?: Channel; duplicate?: boolean };
+  // Channels CRUD & API Sync
+  addChannel: (input: CreateChannelInput) => { channel?: Channel; duplicate?: boolean; existing?: Channel };
   updateChannel: (id: string, input: UpdateChannelInput) => void;
   deleteChannel: (id: string) => void;
+  syncChannelById: (id: string, options?: { silent?: boolean }) => Promise<Channel | null>;
+  syncAllMissingChannels: () => Promise<number>;
+  findSavedChannel: (channelId?: string, channelUrl?: string) => Channel | undefined;
 
   // Settings & Data Management
   updateSettings: (partial: Partial<Settings>) => void;
@@ -1315,8 +1345,11 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         title: input.title.trim() || `Video (${input.videoId})`,
         videoId: input.videoId.trim(),
         channelTitle: input.channelTitle?.trim() || undefined,
+        channelId: input.channelId?.trim() || undefined,
         durationSeconds: input.durationSeconds,
         durationFormatted: input.durationFormatted,
+        viewCount: input.viewCount,
+        publishedAt: input.publishedAt,
         completed: false,
         categoryId: input.categoryId,
         description: input.description?.trim() ?? '',
@@ -1347,10 +1380,13 @@ export function LearningProvider({ children }: { children: ReactNode }) {
                 ...(input.videoId !== undefined ? { videoId: input.videoId.trim() } : {}),
                 ...(input.categoryId !== undefined ? { categoryId: input.categoryId } : {}),
                 ...(input.channelTitle !== undefined ? { channelTitle: input.channelTitle } : {}),
+                ...(input.channelId !== undefined ? { channelId: input.channelId } : {}),
                 ...(input.durationSeconds !== undefined ? { durationSeconds: input.durationSeconds } : {}),
                 ...(input.durationFormatted !== undefined
                   ? { durationFormatted: input.durationFormatted }
                   : {}),
+                ...(input.viewCount !== undefined ? { viewCount: input.viewCount } : {}),
+                ...(input.publishedAt !== undefined ? { publishedAt: input.publishedAt } : {}),
                 ...(input.completed !== undefined ? { completed: input.completed } : {}),
                 ...(input.description !== undefined ? { description: input.description.trim() } : {}),
                 ...(input.isFavorite !== undefined ? { isFavorite: input.isFavorite } : {}),
@@ -1438,6 +1474,95 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     [commit]
   );
 
+  const syncVideoById = useCallback(
+    async (id: string): Promise<Video | null> => {
+      const target = dataRef.current.videos.find((v) => v.id === id);
+      if (!target) return null;
+      if (!resolvedApi.apiKey) {
+        throw new Error('Add a YouTube Data API v3 key in Settings to sync video metadata.');
+      }
+
+      const meta = await fetchVideoMetadata(target.videoId, resolvedApi.apiKey);
+      if (!meta) {
+        throw new Error('Video not found or private on YouTube.');
+      }
+
+      const now = new Date().toISOString();
+      let updatedVideo: Video | null = null;
+
+      commit((prev) => ({
+        ...prev,
+        videos: prev.videos.map((v) => {
+          if (v.id !== id) return v;
+          const isFallbackTitle = !v.title || v.title.startsWith(`Video (${v.videoId})`);
+          updatedVideo = {
+            ...v,
+            title: isFallbackTitle ? meta.title : v.title,
+            channelTitle: meta.channelTitle || v.channelTitle,
+            channelId: meta.channelId || v.channelId,
+            durationSeconds: meta.durationSeconds || v.durationSeconds,
+            durationFormatted: meta.durationFormatted || v.durationFormatted,
+            viewCount: meta.viewCount ?? v.viewCount,
+            publishedAt: meta.publishedAt || v.publishedAt,
+            updatedAt: now,
+          };
+          return updatedVideo;
+        }),
+      }));
+
+      toast.success('Video metadata synced from YouTube');
+      return updatedVideo;
+    },
+    [resolvedApi.apiKey, commit]
+  );
+
+  const syncMissingVideosMetadata = useCallback(async (): Promise<number> => {
+    if (!resolvedApi.apiKey) {
+      throw new Error('Add a YouTube Data API v3 key in Settings to sync video metadata.');
+    }
+
+    const candidates = dataRef.current.videos.filter(
+      (v) => !v.durationFormatted || !v.channelTitle || !v.channelId || v.viewCount === undefined
+    );
+    if (candidates.length === 0) {
+      toast.info('All saved videos already have rich YouTube metadata');
+      return 0;
+    }
+
+    const metaMap = await fetchVideosBatchMetadata(
+      candidates.map((v) => v.videoId),
+      resolvedApi.apiKey
+    );
+
+    let updatedCount = 0;
+    const now = new Date().toISOString();
+
+    commit((prev) => ({
+      ...prev,
+      videos: prev.videos.map((v) => {
+        const meta = metaMap.get(v.videoId);
+        if (!meta) return v;
+        const isFallbackTitle = !v.title || v.title.startsWith(`Video (${v.videoId})`);
+        const next: Video = {
+          ...v,
+          title: isFallbackTitle ? meta.title : v.title,
+          channelTitle: v.channelTitle || meta.channelTitle || undefined,
+          channelId: v.channelId || meta.channelId || undefined,
+          durationSeconds: v.durationSeconds || meta.durationSeconds || undefined,
+          durationFormatted: v.durationFormatted || meta.durationFormatted || undefined,
+          viewCount: v.viewCount ?? meta.viewCount,
+          publishedAt: v.publishedAt || meta.publishedAt,
+          updatedAt: now,
+        };
+        updatedCount += 1;
+        return next;
+      }),
+    }));
+
+    toast.success(`Synced metadata for ${updatedCount} video${updatedCount === 1 ? '' : 's'}`);
+    return updatedCount;
+  }, [resolvedApi.apiKey, commit]);
+
   const saveVideoNote = useCallback(
     (videoId: string, content: string) => {
       const trimmedId = videoId.trim();
@@ -1461,20 +1586,48 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     [commit]
   );
 
-  // Channels CRUD
+  // Channels CRUD & API Sync
+  const findSavedChannel = useCallback(
+    (channelId?: string, channelUrl?: string): Channel | undefined => {
+      if (channelId) {
+        const byId = dataRef.current.channels.find((c) => c.channelId === channelId);
+        if (byId) return byId;
+      }
+      if (channelUrl) {
+        const norm = channelUrl.trim().toLowerCase().replace(/\/+$/, '');
+        return dataRef.current.channels.find(
+          (c) => c.channelUrl.trim().toLowerCase().replace(/\/+$/, '') === norm
+        );
+      }
+      return undefined;
+    },
+    []
+  );
+
   const addChannel = useCallback(
     (input: CreateChannelInput) => {
+      const normUrl = input.channelUrl.trim().toLowerCase().replace(/\/+$/, '');
       const existing = dataRef.current.channels.find(
-        (c) => c.channelUrl.toLowerCase() === input.channelUrl.trim().toLowerCase()
+        (c) =>
+          (input.channelId && c.channelId === input.channelId) ||
+          c.channelUrl.trim().toLowerCase().replace(/\/+$/, '') === normUrl
       );
       if (existing) {
-        return { duplicate: true };
+        return { duplicate: true, existing };
       }
       const now = new Date().toISOString();
       const channel: Channel = {
         id: generateId('ch'),
         name: input.name.trim(),
         channelUrl: input.channelUrl.trim(),
+        channelId: input.channelId?.trim() || undefined,
+        handle: input.handle?.trim() || undefined,
+        avatarUrl: input.avatarUrl?.trim() || undefined,
+        bannerUrl: input.bannerUrl?.trim() || undefined,
+        subscriberCount: input.subscriberCount,
+        videoCount: input.videoCount,
+        uploadsPlaylistId: input.uploadsPlaylistId?.trim() || undefined,
+        lastMetadataSyncAt: input.lastMetadataSyncAt,
         categoryId: input.categoryId,
         description: input.description?.trim() ?? '',
         createdAt: now,
@@ -1502,6 +1655,18 @@ export function LearningProvider({ children }: { children: ReactNode }) {
                 ...(input.channelUrl !== undefined ? { channelUrl: input.channelUrl.trim() } : {}),
                 ...(input.categoryId !== undefined ? { categoryId: input.categoryId } : {}),
                 ...(input.description !== undefined ? { description: input.description.trim() } : {}),
+                ...(input.channelId !== undefined ? { channelId: input.channelId } : {}),
+                ...(input.handle !== undefined ? { handle: input.handle } : {}),
+                ...(input.avatarUrl !== undefined ? { avatarUrl: input.avatarUrl } : {}),
+                ...(input.bannerUrl !== undefined ? { bannerUrl: input.bannerUrl } : {}),
+                ...(input.subscriberCount !== undefined ? { subscriberCount: input.subscriberCount } : {}),
+                ...(input.videoCount !== undefined ? { videoCount: input.videoCount } : {}),
+                ...(input.uploadsPlaylistId !== undefined
+                  ? { uploadsPlaylistId: input.uploadsPlaylistId }
+                  : {}),
+                ...(input.lastMetadataSyncAt !== undefined
+                  ? { lastMetadataSyncAt: input.lastMetadataSyncAt }
+                  : {}),
                 updatedAt: now,
               }
             : c
@@ -1522,6 +1687,83 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     },
     [commit]
   );
+
+  const syncChannelById = useCallback(
+    async (id: string, options?: { silent?: boolean }): Promise<Channel | null> => {
+      const target = dataRef.current.channels.find((c) => c.id === id);
+      if (!target) return null;
+      if (!resolvedApi.apiKey) {
+        throw new Error('Add a YouTube Data API v3 key in Settings to sync channel details.');
+      }
+
+      const details = await resolveAndFetchChannel(
+        target.channelId || target.channelUrl,
+        resolvedApi.apiKey
+      );
+
+      const now = new Date().toISOString();
+      let synced: Channel | null = null;
+
+      commit((prev) => ({
+        ...prev,
+        channels: prev.channels.map((c) => {
+          if (c.id !== id) return c;
+          synced = {
+            ...c,
+            name: c.name.trim() || details.title,
+            channelId: details.channelId,
+            handle: details.handle || c.handle,
+            avatarUrl: details.avatarUrl || c.avatarUrl,
+            bannerUrl: details.bannerUrl || c.bannerUrl,
+            subscriberCount: details.subscriberCount ?? c.subscriberCount,
+            videoCount: details.videoCount ?? c.videoCount,
+            uploadsPlaylistId: details.uploadsPlaylistId || c.uploadsPlaylistId,
+            description: c.description.trim() || details.description || '',
+            lastMetadataSyncAt: now,
+            updatedAt: now,
+          };
+          return synced;
+        }),
+      }));
+
+      if (!options?.silent) {
+        toast.success(`Synced "${details.title}" metadata`);
+      }
+      return synced;
+    },
+    [resolvedApi.apiKey, commit]
+  );
+
+  const syncAllMissingChannels = useCallback(async (): Promise<number> => {
+    if (!resolvedApi.apiKey) {
+      throw new Error('Add a YouTube Data API v3 key in Settings to sync channel details.');
+    }
+
+    const targets = dataRef.current.channels.filter(
+      (c) => !c.channelId || !c.avatarUrl || !c.uploadsPlaylistId
+    );
+    if (targets.length === 0) {
+      toast.info('All saved channels already have full YouTube metadata');
+      return 0;
+    }
+
+    let count = 0;
+    for (const ch of targets) {
+      try {
+        const res = await syncChannelById(ch.id, { silent: true });
+        if (res) count += 1;
+      } catch {
+        // Continue syncing remaining channels gracefully
+      }
+    }
+
+    if (count > 0) {
+      toast.success(`Upgraded ${count} channel${count === 1 ? '' : 's'} with full YouTube metadata`);
+    } else {
+      toast.error('Could not sync channel metadata. Check channel URLs or API key.');
+    }
+    return count;
+  }, [resolvedApi.apiKey, syncChannelById]);
 
   // Settings & Data Management
   const updateSettings = useCallback(
@@ -1635,10 +1877,15 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       toggleVideoWatchLater,
       toggleVideoCompleted,
       markVideoAccessed,
+      syncVideoById,
+      syncMissingVideosMetadata,
       saveVideoNote,
       addChannel,
       updateChannel,
       deleteChannel,
+      syncChannelById,
+      syncAllMissingChannels,
+      findSavedChannel,
       updateSettings,
       importAllData,
       resetAllData,
@@ -1678,10 +1925,15 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       toggleVideoWatchLater,
       toggleVideoCompleted,
       markVideoAccessed,
+      syncVideoById,
+      syncMissingVideosMetadata,
       saveVideoNote,
       addChannel,
       updateChannel,
       deleteChannel,
+      syncChannelById,
+      syncAllMissingChannels,
+      findSavedChannel,
       updateSettings,
       importAllData,
       resetAllData,

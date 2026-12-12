@@ -33,7 +33,7 @@ interface CommandPaletteProps {
 
 interface PaletteItem {
   id: string;
-  group: 'Actions' | 'Navigation' | 'Categories' | 'Playlists' | 'Videos';
+  group: 'Actions' | 'Navigation' | 'Categories' | 'Channels' | 'Playlists' | 'Videos';
   title: string;
   subtitle?: string;
   icon: typeof Search;
@@ -179,6 +179,17 @@ export function CommandPalette({ onOpenAddPlaylist, onOpenAddVideo }: CommandPal
       });
     }
 
+    for (const ch of data.channels.slice(0, 20)) {
+      items.push({
+        id: `ch-${ch.id}`,
+        group: 'Channels',
+        title: ch.name,
+        subtitle: ch.handle || 'Open channel in-app',
+        icon: Tv,
+        onSelect: closeAnd(() => navigate(`/channel/${ch.id}`)),
+      });
+    }
+
     for (const pl of data.playlists.slice(0, 20)) {
       items.push({
         id: `pl-${pl.id}`,
@@ -204,6 +215,7 @@ export function CommandPalette({ onOpenAddPlaylist, onOpenAddVideo }: CommandPal
     return items;
   }, [
     authMode,
+    data.channels,
     data.playlists,
     data.videos,
     isDark,

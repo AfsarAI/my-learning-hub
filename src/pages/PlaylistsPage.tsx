@@ -1,5 +1,6 @@
 import { ListPlus, ListVideo } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { CategoryChipsBar } from '../components/common/CategoryChipsBar';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { EmptyState } from '../components/common/EmptyState';
 import { SearchInput } from '../components/common/SearchInput';
@@ -55,7 +56,7 @@ export function PlaylistsPage() {
             My Playlists
           </h1>
           <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
-            <span className="font-mono-stats">{data.playlists.length}</span> saved playlist{data.playlists.length === 1 ? '' : 's'} organized for focused study.
+            <span className="font-mono-stats">{data.playlists.length}</span> saved playlist{data.playlists.length === 1 ? '' : 's'} organized for structured, distraction-free courses.
           </p>
         </div>
 
@@ -72,35 +73,36 @@ export function PlaylistsPage() {
         </button>
       </div>
 
-      <div className="flex flex-col sm:flex-row gap-2.5">
-        <SearchInput
-          value={query}
-          onChange={setQuery}
-          placeholder="Search saved playlists..."
-          className="flex-1"
-        />
-        <select
-          value={selectedCategory}
-          onChange={(e) => setSelectedCategory(e.target.value)}
-          className="input-field rounded-lg px-3 py-2 text-sm sm:w-48"
-        >
-          <option value="all">All categories</option>
-          {sortedCategories.map((cat) => (
-            <option key={cat.id} value={cat.id}>
-              {cat.name}
-            </option>
-          ))}
-        </select>
-        <select
-          value={sortBy}
-          onChange={(e) => setSortBy(e.target.value as SortOption)}
-          className="input-field rounded-lg px-3 py-2 text-sm sm:w-44"
-        >
-          <option value="recentAdded">Recently added</option>
-          <option value="recentAccessed">Recently opened</option>
-          <option value="title">Title (A–Z)</option>
-        </select>
-      </div>
+      {data.playlists.length > 0 && (
+        <div className="space-y-3">
+          <CategoryChipsBar
+            categories={sortedCategories}
+            selectedCategoryId={selectedCategory}
+            onSelect={setSelectedCategory}
+            allCount={data.playlists.length}
+            getCount={(catId) => data.playlists.filter((p) => p.categoryId === catId).length}
+            layoutId="playlists-cat-chip"
+          />
+
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <SearchInput
+              value={query}
+              onChange={setQuery}
+              placeholder="Search saved playlists by title, channel, or notes..."
+              className="flex-1"
+            />
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as SortOption)}
+              className="input-field rounded-lg px-3 py-2 text-sm sm:w-44"
+            >
+              <option value="recentAdded">Recently added</option>
+              <option value="recentAccessed">Recently opened</option>
+              <option value="title">Title (A–Z)</option>
+            </select>
+          </div>
+        </div>
+      )}
 
       {filtered.length === 0 ? (
         <EmptyState
@@ -109,7 +111,7 @@ export function PlaylistsPage() {
           description={
             data.playlists.length === 0
               ? 'Add any YouTube playlist URL to sync its full video list and watch distraction-free.'
-              : 'Try adjusting your search query or category filter.'
+              : 'Try adjusting your search query or category chip filter.'
           }
           action={
             data.playlists.length === 0 ? (

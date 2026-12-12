@@ -1,3 +1,4 @@
+import { motion } from 'framer-motion';
 import {
   ArrowLeft,
   ListPlus,
@@ -187,7 +188,7 @@ export function CategoryPage() {
         </div>
       </div>
 
-      {/* Tabs */}
+      {/* Tabs with Animated Active Underline */}
       <div className="flex items-center gap-1 border-b overflow-x-auto" style={{ borderColor: 'var(--border-subtle)' }}>
         {tabs.map((tab) => {
           const active = activeTab === tab.key;
@@ -196,9 +197,7 @@ export function CategoryPage() {
               key={tab.key}
               type="button"
               onClick={() => setActiveTab(tab.key)}
-              className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                active ? 'border-rose-500' : 'border-transparent hover:opacity-80'
-              }`}
+              className="relative inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
               style={{ color: active ? 'var(--text-primary)' : 'var(--text-muted)' }}
             >
               {tab.label}
@@ -208,6 +207,13 @@ export function CategoryPage() {
               >
                 {tab.count}
               </span>
+              {active && (
+                <motion.span
+                  layoutId="category-page-tab-underline"
+                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                  className="absolute inset-x-1 bottom-0 h-[2px] rounded-full bg-rose-500"
+                />
+              )}
             </button>
           );
         })}

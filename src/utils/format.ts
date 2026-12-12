@@ -109,3 +109,54 @@ export function getLast7Days(): { key: string; label: string }[] {
   }
   return days;
 }
+
+const COMPACT_NUMBER_FORMAT = new Intl.NumberFormat('en', {
+  notation: 'compact',
+  maximumFractionDigits: 1,
+});
+
+export function formatCompactCount(count?: number): string {
+  if (count === undefined || !Number.isFinite(count) || count < 0) return '';
+  if (count < 1000) return String(Math.round(count));
+  return COMPACT_NUMBER_FORMAT.format(count);
+}
+
+export function formatViewCount(count?: number): string {
+  if (count === undefined || !Number.isFinite(count) || count < 0) return '';
+  if (count === 1) return '1 view';
+  return `${formatCompactCount(count)} views`;
+}
+
+export function formatSubscriberCount(count?: number): string {
+  if (count === undefined || !Number.isFinite(count) || count < 0) return '';
+  if (count === 1) return '1 subscriber';
+  return `${formatCompactCount(count)} subscribers`;
+}
+
+export function formatPublishedRelative(isoDate?: string): string {
+  if (!isoDate) return '';
+  const time = new Date(isoDate).getTime();
+  if (Number.isNaN(time)) return '';
+
+  const diffSeconds = Math.max(0, Math.floor((Date.now() - time) / 1000));
+  if (diffSeconds < 60) return 'Just now';
+  const diffMinutes = Math.floor(diffSeconds / 60);
+  if (diffMinutes < 60) return `${diffMinutes} minute${diffMinutes === 1 ? '' : 's'} ago`;
+  const diffHours = Math.floor(diffMinutes / 60);
+  if (diffHours < 24) return `${diffHours} hour${diffHours === 1 ? '' : 's'} ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 7) return `${diffDays} day${diffDays === 1 ? '' : 's'} ago`;
+  const diffWeeks = Math.floor(diffDays / 7);
+  if (diffWeeks < 5) return `${diffWeeks} week${diffWeeks === 1 ? '' : 's'} ago`;
+  const diffMonths = Math.floor(diffDays / 30);
+  if (diffMonths < 12) return `${diffMonths} month${diffMonths === 1 ? '' : 's'} ago`;
+  const diffYears = Math.floor(diffDays / 365);
+  return `${diffYears} year${diffYears === 1 ? '' : 's'} ago`;
+}
+
+export function isShortVideo(title: string, durationSeconds?: number): boolean {
+  if (typeof durationSeconds === 'number' && durationSeconds > 0 && durationSeconds <= 61) {
+    return true;
+  }
+  return /#shorts?\b/i.test(title);
+}

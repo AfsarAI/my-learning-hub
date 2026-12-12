@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { TiltSurface } from '../components/common/TiltSurface';
 import { useAuth } from '../context/AuthContext';
 import { useLearning } from '../context/LearningContext';
 
@@ -99,6 +100,7 @@ export function AuthPage() {
 
       {/* Main Centered Auth Card */}
       <main className="mx-auto my-10 w-full max-w-xl">
+        <TiltSurface maxTilt={2} sheenOpacity={0.05} className="rounded-2xl">
         <motion.div
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
@@ -284,6 +286,7 @@ export function AuthPage() {
             </div>
           </div>
         </motion.div>
+        </TiltSurface>
       </main>
 
       {/* Public Legal Footer */}

@@ -3,9 +3,13 @@ import { Link } from 'react-router-dom';
 import { useLearning } from '../../context/LearningContext';
 import { formatRelativeTime } from '../../utils/format';
 
-export function ContinueLearning() {
+export function ContinueLearning({ categoryFilter = 'all' }: { categoryFilter?: string }) {
   const { recentItems, getCategoryById } = useLearning();
-  const displayItems = recentItems.slice(0, 4);
+  const displayItems = (
+    categoryFilter === 'all'
+      ? recentItems
+      : recentItems.filter((item) => item.categoryId === categoryFilter)
+  ).slice(0, 4);
 
   if (displayItems.length === 0) {
     return null;

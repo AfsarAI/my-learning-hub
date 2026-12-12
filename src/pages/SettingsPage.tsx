@@ -520,6 +520,23 @@ export function SettingsPage() {
               />
               Autoplay embedded videos on open (off by default)
             </label>
+
+            <label className="inline-flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+              <input
+                type="checkbox"
+                checked={data.settings.playerPreferences.ambientMode ?? true}
+                onChange={(e) =>
+                  updateSettings({
+                    playerPreferences: {
+                      ...data.settings.playerPreferences,
+                      ambientMode: e.target.checked,
+                    },
+                  })
+                }
+                className="rounded border-zinc-500 text-rose-600 focus:ring-rose-500"
+              />
+              Cinema Ambient Mode glow behind video player
+            </label>
           </div>
         </div>
       </section>

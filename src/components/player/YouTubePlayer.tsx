@@ -1,5 +1,6 @@
 import { AlertCircle, ExternalLink } from 'lucide-react';
 import {
+  getVideoThumbnailUrl,
   getYouTubePlaylistEmbedUrl,
   getYouTubePlaylistUrl,
   getYouTubeVideoEmbedUrl,
@@ -12,6 +13,8 @@ interface YouTubePlayerProps {
   title: string;
   autoplay?: boolean;
   externalOpenUrl?: string;
+  ambientMode?: boolean;
+  ambientThumbnailUrl?: string;
 }
 
 export function YouTubePlayer({
@@ -20,6 +23,8 @@ export function YouTubePlayer({
   title,
   autoplay = false,
   externalOpenUrl,
+  ambientMode = false,
+  ambientThumbnailUrl,
 }: YouTubePlayerProps) {
   if (!externalId) {
     return (
@@ -44,22 +49,46 @@ export function YouTubePlayer({
     externalOpenUrl ||
     (type === 'video' ? getYouTubeVideoUrl(externalId) : getYouTubePlaylistUrl(externalId));
 
+  const glowThumb =
+    ambientThumbnailUrl || (type === 'video' ? getVideoThumbnailUrl(externalId, 'hqdefault') : '');
+
   return (
-    <div className="space-y-2">
-      <div
-        className="relative aspect-video w-full overflow-hidden rounded-xl border bg-black shadow-xl"
-        style={{ borderColor: 'var(--border-subtle)' }}
-      >
-        <iframe
-          key={`${type}-${externalId}-${autoplay}`}
-          src={embedSrc}
-          title={title}
-          className="h-full w-full border-0"
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-          referrerPolicy="strict-origin-when-cross-origin"
-          allowFullScreen
-        />
+    <div className="space-y-2.5">
+      <div className="relative isolate">
+        {/* Toggleable YouTube-inspired Ambient Cinema Light Bleed */}
+        {ambientMode && glowThumb && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -inset-6 sm:-inset-10 z-0 opacity-45 dark:opacity-65 transition-opacity duration-700"
+            style={{
+              WebkitMaskImage: 'radial-gradient(ellipse 75% 75% at 50% 50%, black 35%, transparent 78%)',
+              maskImage: 'radial-gradient(ellipse 75% 75% at 50% 50%, black 35%, transparent 78%)',
+            }}
+          >
+            <img
+              src={glowThumb}
+              alt=""
+              className="h-full w-full scale-105 object-cover blur-[52px] saturate-150"
+            />
+          </div>
+        )}
+
+        <div
+          className="relative z-10 aspect-video w-full overflow-hidden rounded-2xl border bg-black shadow-2xl"
+          style={{ borderColor: 'var(--border-subtle)' }}
+        >
+          <iframe
+            key={`${type}-${externalId}-${autoplay}`}
+            src={embedSrc}
+            title={title}
+            className="h-full w-full border-0"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            referrerPolicy="strict-origin-when-cross-origin"
+            allowFullScreen
+          />
+        </div>
       </div>
+
       <div
         className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px]"
         style={{ color: 'var(--text-muted)' }}

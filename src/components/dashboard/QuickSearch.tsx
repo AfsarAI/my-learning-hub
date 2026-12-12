@@ -228,11 +228,9 @@ export function QuickSearch() {
               ))}
 
               {localMatches.channels.map((c) => (
-                <a
+                <Link
                   key={c.id}
-                  href={c.channelUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  to={`/channel/${c.id}`}
                   className="flex items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-sm hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
@@ -241,11 +239,10 @@ export function QuickSearch() {
                       {c.name}
                     </span>
                   </span>
-                  <span className="shrink-0 text-[11px] inline-flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
-                    Channel
-                    <ExternalLink className="h-3 w-3" />
+                  <span className="shrink-0 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    Open Channel
                   </span>
-                </a>
+                </Link>
               ))}
             </div>
           )}

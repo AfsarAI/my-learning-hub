@@ -1,8 +1,11 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { CheckCircle2, Loader2, Radio, RefreshCw, Sparkles } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
 import { useLearning } from '../../context/LearningContext';
-import type { Channel } from '../../types';
-import { normalizeChannelUrl } from '../../utils/youtubeUrlParser';
+import { resolveAndFetchChannel } from '../../services/youtubeApiService';
+import type { Channel, ChannelDetails } from '../../types';
+import { formatSubscriberCount, formatCompactCount } from '../../utils/format';
+import { normalizeChannelUrl, parseChannelIdentifier } from '../../utils/youtubeUrlParser';
 import { Modal } from '../common/Modal';
 
 interface ChannelModalProps {
@@ -18,12 +21,16 @@ export function ChannelModal({
   defaultCategoryId,
   editingChannel,
 }: ChannelModalProps) {
-  const { sortedCategories, addChannel, updateChannel } = useLearning();
+  const { sortedCategories, resolvedApi, addChannel, updateChannel } = useLearning();
   const [name, setName] = useState('');
   const [channelUrl, setChannelUrl] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [description, setDescription] = useState('');
+  const [fetchedMeta, setFetchedMeta] = useState<ChannelDetails | null>(null);
+  const [fetchingMeta, setFetchingMeta] = useState(false);
+  const [fetchError, setFetchError] = useState('');
   const [error, setError] = useState('');
+  const lastFetchedInputRef = useRef<string>('');
 
   useEffect(() => {
     if (!isOpen) return;
@@ -32,24 +39,85 @@ export function ChannelModal({
       setChannelUrl(editingChannel.channelUrl);
       setCategoryId(editingChannel.categoryId);
       setDescription(editingChannel.description);
+      setFetchedMeta(
+        editingChannel.channelId
+          ? {
+              channelId: editingChannel.channelId,
+              title: editingChannel.name,
+              handle: editingChannel.handle,
+              description: editingChannel.description,
+              avatarUrl: editingChannel.avatarUrl || '',
+              bannerUrl: editingChannel.bannerUrl,
+              subscriberCount: editingChannel.subscriberCount,
+              videoCount: editingChannel.videoCount,
+              uploadsPlaylistId: editingChannel.uploadsPlaylistId,
+            }
+          : null
+      );
+      lastFetchedInputRef.current = editingChannel.channelUrl;
     } else {
       setName('');
       setChannelUrl('');
       setCategoryId(defaultCategoryId || sortedCategories[0]?.id || '');
       setDescription('');
+      setFetchedMeta(null);
+      lastFetchedInputRef.current = '';
     }
+    setFetchError('');
     setError('');
+    setFetchingMeta(false);
   }, [isOpen, editingChannel, defaultCategoryId, sortedCategories]);
 
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!name.trim()) {
-      setError('Please enter the channel name.');
-      return;
+  const parsedIdentifier = parseChannelIdentifier(channelUrl);
+
+  const handleLookupChannel = async (explicitInput?: string, overwriteName = false) => {
+    const target = (explicitInput ?? channelUrl).trim();
+    if (!target || !resolvedApi.apiKey) return;
+    const parsed = parseChannelIdentifier(target);
+    if (!parsed) return;
+
+    setFetchingMeta(true);
+    setFetchError('');
+    try {
+      const details = await resolveAndFetchChannel(target, resolvedApi.apiKey);
+      lastFetchedInputRef.current = target;
+      setFetchedMeta(details);
+      setName((prev) => (overwriteName || !prev.trim() ? details.title : prev));
+      setDescription((prev) => (!prev.trim() && details.description ? details.description.slice(0, 260) : prev));
+      if (details.handle) {
+        setChannelUrl(`https://www.youtube.com/${details.handle}`);
+        lastFetchedInputRef.current = `https://www.youtube.com/${details.handle}`;
+      }
+      if (overwriteName) {
+        toast.success(`Synced "${details.title}" from YouTube`);
+      }
+    } catch (err) {
+      setFetchError(err instanceof Error ? err.message : 'Could not fetch channel metadata.');
+    } finally {
+      setFetchingMeta(false);
     }
+  };
+
+  // Auto-resolve metadata smoothly when user pastes a valid channel URL / @handle
+  useEffect(() => {
+    if (!isOpen || editingChannel || !resolvedApi.apiKey) return;
+    const trimmed = channelUrl.trim();
+    if (!trimmed || trimmed === lastFetchedInputRef.current) return;
+    if (!parseChannelIdentifier(trimmed)) return;
+
+    const timer = window.setTimeout(() => {
+      void handleLookupChannel(trimmed, false);
+    }, 450);
+
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [channelUrl, isOpen, editingChannel, resolvedApi.apiKey]);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
     const normalized = normalizeChannelUrl(channelUrl);
     if (!normalized) {
-      setError('Please enter a valid YouTube channel URL (e.g., https://www.youtube.com/@handle).');
+      setError('Please enter a valid YouTube channel URL (e.g., https://www.youtube.com/@handle) or @handle.');
       return;
     }
     if (!categoryId) {
@@ -57,22 +125,68 @@ export function ChannelModal({
       return;
     }
 
+    let meta = fetchedMeta;
+    if (!meta && resolvedApi.apiKey && !editingChannel) {
+      setFetchingMeta(true);
+      try {
+        meta = await resolveAndFetchChannel(normalized, resolvedApi.apiKey);
+      } catch {
+        // Non-blocking fallback to manual name
+      } finally {
+        setFetchingMeta(false);
+      }
+    }
+
+    const finalName = name.trim() || meta?.title || '';
+    if (!finalName) {
+      setError('Please enter the channel name.');
+      return;
+    }
+
+    const finalUrl = meta?.handle
+      ? `https://www.youtube.com/${meta.handle}`
+      : normalized;
+
     if (editingChannel) {
       updateChannel(editingChannel.id, {
-        name,
-        channelUrl: normalized,
+        name: finalName,
+        channelUrl: finalUrl,
         categoryId,
         description,
+        ...(meta
+          ? {
+              channelId: meta.channelId,
+              handle: meta.handle,
+              avatarUrl: meta.avatarUrl || undefined,
+              bannerUrl: meta.bannerUrl,
+              subscriberCount: meta.subscriberCount,
+              videoCount: meta.videoCount,
+              uploadsPlaylistId: meta.uploadsPlaylistId,
+              lastMetadataSyncAt: new Date().toISOString(),
+            }
+          : {}),
       });
       onClose();
       return;
     }
 
     const result = addChannel({
-      name,
-      channelUrl: normalized,
+      name: finalName,
+      channelUrl: finalUrl,
       categoryId,
       description,
+      ...(meta
+        ? {
+            channelId: meta.channelId,
+            handle: meta.handle,
+            avatarUrl: meta.avatarUrl || undefined,
+            bannerUrl: meta.bannerUrl,
+            subscriberCount: meta.subscriberCount,
+            videoCount: meta.videoCount,
+            uploadsPlaylistId: meta.uploadsPlaylistId,
+            lastMetadataSyncAt: new Date().toISOString(),
+          }
+        : {}),
     });
 
     if (result.duplicate) {
@@ -80,7 +194,7 @@ export function ChannelModal({
       return;
     }
 
-    toast.success(`Channel "${name.trim()}" saved`);
+    toast.success(`Channel "${finalName}" saved`);
     onClose();
   };
 
@@ -89,12 +203,109 @@ export function ChannelModal({
       isOpen={isOpen}
       onClose={onClose}
       title={editingChannel ? 'Edit Channel' : 'Add YouTube Channel'}
-      subtitle="Save trusted educational channels without subscribing to noisy feeds."
+      subtitle={
+        resolvedApi.apiKey
+          ? 'Paste any YouTube channel URL or @handle — avatar, banner, stats, and uploads auto-sync in 1 API unit.'
+          : 'Save trusted educational channels without subscribing to noisy feeds.'
+      }
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
+          <label className="mb-1.5 flex items-center justify-between text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+            <span>Channel URL, @handle, or ID *</span>
+            {resolvedApi.apiKey && (
+              <span className="inline-flex items-center gap-1 text-[11px] text-emerald-500">
+                <Sparkles className="h-3 w-3" />
+                Auto-fetches via API
+              </span>
+            )}
+          </label>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={channelUrl}
+              onChange={(e) => {
+                setChannelUrl(e.target.value);
+                if (error) setError('');
+                if (fetchError) setFetchError('');
+              }}
+              placeholder="https://www.youtube.com/@codestorywithMIK or @handle"
+              autoFocus
+              className="input-field flex-1 rounded-lg px-3 py-2 text-sm"
+            />
+            {resolvedApi.apiKey && parsedIdentifier && (
+              <button
+                type="button"
+                disabled={fetchingMeta}
+                onClick={() => void handleLookupChannel(channelUrl, true)}
+                className="btn-secondary inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium cursor-pointer disabled:opacity-60"
+                title="Sync channel metadata from YouTube"
+              >
+                {fetchingMeta ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-rose-500" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                <span>{editingChannel ? 'Sync Info' : 'Fetch'}</span>
+              </button>
+            )}
+          </div>
+          {fetchError && (
+            <p className="mt-1.5 text-[11px] text-amber-500">{fetchError}</p>
+          )}
+        </div>
+
+        {/* Live Channel Metadata Preview Card */}
+        {fetchedMeta && (
+          <div
+            className="flex items-center gap-3 rounded-xl border p-3"
+            style={{
+              backgroundColor: 'var(--bg-canvas)',
+              borderColor: 'var(--border-subtle)',
+            }}
+          >
+            {fetchedMeta.avatarUrl ? (
+              <img
+                src={fetchedMeta.avatarUrl}
+                alt={fetchedMeta.title}
+                className="h-11 w-11 shrink-0 rounded-full object-cover border"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              />
+            ) : (
+              <div
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
+              >
+                <Radio className="h-4 w-4 text-rose-500" />
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <p className="truncate text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {fetchedMeta.title}
+                </p>
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+              </div>
+              <p className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                {[
+                  fetchedMeta.handle,
+                  fetchedMeta.subscriberCount !== undefined
+                    ? formatSubscriberCount(fetchedMeta.subscriberCount)
+                    : null,
+                  fetchedMeta.videoCount !== undefined
+                    ? `${formatCompactCount(fetchedMeta.videoCount)} videos`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' • ')}
+              </p>
+            </div>
+          </div>
+        )}
+
+        <div>
           <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-            Channel Name *
+            Channel Name {resolvedApi.apiKey && !editingChannel ? '(auto-filled or override)' : '*'}
           </label>
           <input
             type="text"
@@ -103,24 +314,11 @@ export function ChannelModal({
               setName(e.target.value);
               if (error) setError('');
             }}
-            placeholder="e.g., Kunal Kushwaha, Abdul Bari, 3Blue1Brown"
-            autoFocus
-            className="input-field w-full rounded-lg px-3 py-2 text-sm"
-          />
-        </div>
-
-        <div>
-          <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-            Channel URL or @handle *
-          </label>
-          <input
-            type="text"
-            value={channelUrl}
-            onChange={(e) => {
-              setChannelUrl(e.target.value);
-              if (error) setError('');
-            }}
-            placeholder="https://www.youtube.com/@channelname"
+            placeholder={
+              resolvedApi.apiKey && !editingChannel
+                ? 'Auto-filled from YouTube or enter custom name...'
+                : 'e.g., Kunal Kushwaha, Abdul Bari, 3Blue1Brown'
+            }
             className="input-field w-full rounded-lg px-3 py-2 text-sm"
           />
         </div>
@@ -145,7 +343,7 @@ export function ChannelModal({
 
         <div>
           <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-            Description (optional)
+            Notes / Description (optional)
           </label>
           <textarea
             value={description}
@@ -172,8 +370,10 @@ export function ChannelModal({
           </button>
           <button
             type="submit"
-            className="btn-primary rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
+            disabled={fetchingMeta}
+            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer disabled:opacity-60"
           >
+            {fetchingMeta && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             {editingChannel ? 'Save Changes' : 'Save Channel'}
           </button>
         </div>
