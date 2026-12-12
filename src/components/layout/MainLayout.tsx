@@ -93,7 +93,7 @@ export function MainLayout({ children }: MainLayoutProps) {
   }, [commandPaletteOpen, setCommandPaletteOpen, shortcutsOpen, setShortcutsOpen, tourOpen]);
 
   return (
-    <div className="flex min-h-screen w-full" style={{ backgroundColor: 'var(--bg-canvas)' }}>
+    <div className="flex min-h-screen w-full overflow-x-clip" style={{ backgroundColor: 'var(--bg-canvas)' }}>
       <Sidebar
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}

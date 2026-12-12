@@ -59,7 +59,7 @@ export function YouTubePlayer({
         {ambientMode && glowThumb && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -inset-6 sm:-inset-10 z-0 opacity-45 dark:opacity-65 transition-opacity duration-700"
+            className="pointer-events-none absolute -inset-3 sm:-inset-8 z-0 opacity-45 dark:opacity-65 transition-opacity duration-700"
             style={{
               WebkitMaskImage: 'radial-gradient(ellipse 75% 75% at 50% 50%, black 35%, transparent 78%)',
               maskImage: 'radial-gradient(ellipse 75% 75% at 50% 50%, black 35%, transparent 78%)',
