@@ -10,6 +10,8 @@ import type {
   Playlist,
   PlaylistItem,
   Settings,
+  SyncIntervalMinutes,
+  SyncMode,
   ThemeMode,
   Video,
   VideoNote,
@@ -180,6 +182,14 @@ export function validateOnboarding(raw: unknown): OnboardingPreferences {
   };
 }
 
+function isValidSyncMode(val: unknown): val is SyncMode {
+  return val === 'auto' || val === 'manual' || val === 'interval';
+}
+
+function isValidSyncInterval(val: unknown): val is SyncIntervalMinutes {
+  return val === 1 || val === 5 || val === 15;
+}
+
 export function validateSettings(raw: unknown): Settings {
   if (!isObject(raw)) {
     return {
@@ -196,6 +206,10 @@ export function validateSettings(raw: unknown): Settings {
     displayName: isString(raw.displayName) && raw.displayName.trim() ? raw.displayName.trim() : undefined,
     youtubeApiKey: isString(raw.youtubeApiKey) ? raw.youtubeApiKey : '',
     syncApiKeyToDrive: isBoolean(raw.syncApiKeyToDrive) ? raw.syncApiKeyToDrive : true,
+    syncMode: isValidSyncMode(raw.syncMode) ? raw.syncMode : DEFAULT_SETTINGS.syncMode,
+    syncIntervalMinutes: isValidSyncInterval(raw.syncIntervalMinutes)
+      ? raw.syncIntervalMinutes
+      : DEFAULT_SETTINGS.syncIntervalMinutes,
     playerPreferences: {
       autoplay: isBoolean(playerPrefs.autoplay) ? playerPrefs.autoplay : false,
       showRelatedFromCategory: isBoolean(playerPrefs.showRelatedFromCategory)

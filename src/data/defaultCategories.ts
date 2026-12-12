@@ -9,6 +9,8 @@ export const DEFAULT_SETTINGS: Settings = {
   displayName: undefined,
   youtubeApiKey: '',
   syncApiKeyToDrive: true,
+  syncMode: 'auto',
+  syncIntervalMinutes: 5,
   playerPreferences: {
     autoplay: false,
     showRelatedFromCategory: true,

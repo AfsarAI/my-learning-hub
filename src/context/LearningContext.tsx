@@ -138,12 +138,19 @@ interface UpdateChannelInput {
   description?: string;
 }
 
-interface LearningContextValue {
-  data: LearningHubData;
-  isHydrating: boolean;
+interface SyncStatusContextValue {
+  isInitialBootLoading: boolean;
+  hasHydratedOnce: boolean;
   syncStatus: SyncStatus;
   lastSyncedAt: string | null;
   syncError: string | null;
+  hasPendingChanges: boolean;
+  syncNow: () => Promise<void>;
+  handleReconnectDrive: () => Promise<void>;
+}
+
+interface LearningContextValue {
+  data: LearningHubData;
   conflictState: CloudConflictState | null;
   firstName: string;
   resolvedApi: ResolvedApiKey;
@@ -173,9 +180,7 @@ interface LearningContextValue {
     completionPercent: number;
   };
 
-  // Sync & Conflict resolution
-  syncNow: () => Promise<void>;
-  handleReconnectDrive: () => Promise<void>;
+  // Conflict resolution
   resolveConflict: (choice: 'merge' | 'cloud' | 'local') => Promise<void>;
 
   // Categories CRUD
@@ -217,8 +222,26 @@ interface LearningContextValue {
 }
 
 const LearningContext = createContext<LearningContextValue | null>(null);
+const SyncStatusContext = createContext<SyncStatusContextValue | null>(null);
 
 const CLOUD_SYNC_DEBOUNCE_MS = 2500;
+
+/**
+ * Deterministic workspace fingerprint excluding volatile top-level `updatedAt`
+ * so sync metadata updates never trigger feedback loops or redundant Drive calls.
+ */
+function computeWorkspaceHash(payload: LearningHubData): string {
+  return JSON.stringify({
+    schemaVersion: payload.schemaVersion,
+    categories: payload.categories,
+    playlists: payload.playlists,
+    videos: payload.videos,
+    channels: payload.channels,
+    activityLog: payload.activityLog,
+    videoNotes: payload.videoNotes,
+    settings: payload.settings,
+  });
+}
 
 function bumpActivity(
   log: LearningHubData['activityLog'],
@@ -240,10 +263,12 @@ export function LearningProvider({ children }: { children: ReactNode }) {
   const { authMode, user, getValidToken, reconnectDrive } = useAuth();
 
   const [data, setData] = useState<LearningHubData>(() => createInitialData());
-  const [isHydrating, setIsHydrating] = useState(false);
+  const [isInitialBootLoading, setIsInitialBootLoading] = useState(false);
+  const [hasHydratedOnce, setHasHydratedOnce] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [hasPendingChanges, setHasPendingChanges] = useState(false);
   const [conflictState, setConflictState] = useState<CloudConflictState | null>(null);
   const [storageNotice, setStorageNotice] = useState<string | null>(null);
 
@@ -251,13 +276,37 @@ export function LearningProvider({ children }: { children: ReactNode }) {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
+  // Refs for reference-stable async callbacks (prevents effect dependency loops)
   const dataRef = useRef<LearningHubData>(data);
   dataRef.current = data;
 
+  const authModeRef = useRef(authMode);
+  authModeRef.current = authMode;
+
+  const userRef = useRef(user);
+  userRef.current = user;
+
+  const lastSyncedAtRef = useRef(lastSyncedAt);
+  lastSyncedAtRef.current = lastSyncedAt;
+
+  const hasHydratedOnceRef = useRef(hasHydratedOnce);
+  hasHydratedOnceRef.current = hasHydratedOnce;
+
+  const getValidTokenRef = useRef(getValidToken);
+  getValidTokenRef.current = getValidToken;
+
+  const reconnectDriveRef = useRef(reconnectDrive);
+  reconnectDriveRef.current = reconnectDrive;
+
   const prevAuthModeRef = useRef(authMode);
   const guestUpgradeSnapshotRef = useRef<LearningHubData | null>(null);
+  const hydratedSubRef = useRef<string | null>(null);
   const driveFileIdRef = useRef<string | undefined>(undefined);
+  const lastSyncedHashRef = useRef<string>('');
   const syncTimerRef = useRef<number | null>(null);
+  const isUploadingRef = useRef(false);
+  const queuedUploadRef = useRef(false);
+  const lastSessionAccessRef = useRef<{ key: string; at: number } | null>(null);
 
   // Capture guest edits right when transitioning from guest -> authenticated
   if (prevAuthModeRef.current === 'guest' && authMode === 'authenticated') {
@@ -267,34 +316,61 @@ export function LearningProvider({ children }: { children: ReactNode }) {
   }
   prevAuthModeRef.current = authMode;
 
+  /**
+   * Silent background Drive uploader.
+   * Never blanks the UI, never sets `data` state, and aborts with 0 network calls
+   * if `computeWorkspaceHash(payload) === lastSyncedHashRef.current`.
+   */
   const performDriveUpload = useCallback(
-    async (payload: LearningHubData, explicitToken?: string | null) => {
-      if (authMode !== 'authenticated' || !user) return;
+    async (
+      payload: LearningHubData,
+      explicitToken?: string | null,
+      force = false
+    ): Promise<boolean> => {
+      const activeUser = userRef.current;
+      if (authModeRef.current !== 'authenticated' || !activeUser) return false;
+
+      const payloadHash = computeWorkspaceHash(payload);
+      if (!force && lastSyncedHashRef.current && payloadHash === lastSyncedHashRef.current) {
+        setHasPendingChanges(false);
+        return true;
+      }
+
+      if (isUploadingRef.current) {
+        queuedUploadRef.current = true;
+        return false;
+      }
+
+      isUploadingRef.current = true;
       setSyncStatus('syncing');
       setSyncError(null);
 
       try {
-        const token = explicitToken ?? (await getValidToken());
+        const token = explicitToken ?? (await getValidTokenRef.current());
         if (!token) {
           setSyncStatus('paused_token_expired');
-          await saveDriveMetaToIdb(user.sub, {
+          setHasPendingChanges(true);
+          await saveDriveMetaToIdb(activeUser.sub, {
             fileId: driveFileIdRef.current,
-            lastSyncedAt: lastSyncedAt ?? undefined,
+            lastSyncedAt: lastSyncedAtRef.current ?? undefined,
             hasPendingChanges: true,
           });
-          return;
+          return false;
         }
 
         const meta = await uploadWorkspace(token, payload, driveFileIdRef.current);
         driveFileIdRef.current = meta.id;
+        lastSyncedHashRef.current = payloadHash;
         const syncedTime = meta.modifiedTime || new Date().toISOString();
         setLastSyncedAt(syncedTime);
         setSyncStatus('synced');
-        await saveDriveMetaToIdb(user.sub, {
+        setHasPendingChanges(false);
+        await saveDriveMetaToIdb(activeUser.sub, {
           fileId: meta.id,
           lastSyncedAt: syncedTime,
           hasPendingChanges: false,
         });
+        return true;
       } catch (err) {
         if (err instanceof DriveAuthError) {
           setSyncStatus('paused_token_expired');
@@ -303,72 +379,105 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           setSyncStatus('error');
           setSyncError(err instanceof Error ? err.message : 'Google Drive sync failed.');
         }
-        await saveDriveMetaToIdb(user.sub, {
+        setHasPendingChanges(true);
+        await saveDriveMetaToIdb(activeUser.sub, {
           fileId: driveFileIdRef.current,
-          lastSyncedAt: lastSyncedAt ?? undefined,
+          lastSyncedAt: lastSyncedAtRef.current ?? undefined,
           hasPendingChanges: true,
         });
+        return false;
+      } finally {
+        isUploadingRef.current = false;
+        if (queuedUploadRef.current) {
+          queuedUploadRef.current = false;
+          const latest = dataRef.current;
+          if (computeWorkspaceHash(latest) !== lastSyncedHashRef.current) {
+            void performDriveUpload(latest);
+          }
+        }
       }
     },
-    [authMode, user, getValidToken, lastSyncedAt]
+    []
   );
 
-  // Hydrate workspace whenever authMode or user.sub changes
-  useEffect(() => {
-    if (syncTimerRef.current !== null) {
-      window.clearTimeout(syncTimerRef.current);
-      syncTimerRef.current = null;
-    }
+  const userSub = user?.sub ?? null;
 
+  // Hydrate workspace strictly ONCE per auth session / signed-in userSub
+  useEffect(() => {
     if (authMode === 'unauthenticated') {
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+      hydratedSubRef.current = null;
       driveFileIdRef.current = undefined;
       guestUpgradeSnapshotRef.current = null;
+      lastSyncedHashRef.current = '';
+      lastSessionAccessRef.current = null;
       setConflictState(null);
       setLastSyncedAt(null);
       setSyncError(null);
+      setHasPendingChanges(false);
       setSyncStatus('idle');
-      setIsHydrating(false);
+      setIsInitialBootLoading(false);
+      setHasHydratedOnce(false);
       setTourOpen(false);
       setCommandPaletteOpen(false);
       setShortcutsOpen(false);
-      setData(createInitialData());
+      const reset = createInitialData();
+      dataRef.current = reset;
+      setData(reset);
       return;
     }
 
     if (authMode === 'guest') {
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+      hydratedSubRef.current = '__guest__';
       driveFileIdRef.current = undefined;
+      lastSyncedHashRef.current = '';
+      lastSessionAccessRef.current = null;
       setConflictState(null);
       setLastSyncedAt(null);
       setSyncError(null);
+      setHasPendingChanges(false);
       setSyncStatus('guest');
       const guestData = loadGuestWorkspace() ?? createInitialData();
+      dataRef.current = guestData;
       setData(guestData);
       saveGuestWorkspace(guestData);
-      setIsHydrating(false);
+      setIsInitialBootLoading(false);
+      setHasHydratedOnce(true);
 
-      // Launch tour once per guest session if not yet completed
       if (!isGuestTourCompleted()) {
         setTourOpen(true);
       }
       return;
     }
 
-    if (!user) return;
+    if (!userSub) return;
+
+    // Crucial guard: never re-run full hydration for the already-hydrated user session
+    if (hydratedSubRef.current === userSub) return;
+    hydratedSubRef.current = userSub;
+
     let cancelled = false;
+    let hydrationSettled = false;
 
     const hydrateAuthenticated = async () => {
-      setIsHydrating(true);
       setSyncError(null);
-      setSyncStatus('syncing');
 
       try {
         const guestSnapshot = guestUpgradeSnapshotRef.current;
         guestUpgradeSnapshotRef.current = null;
         clearGuestWorkspace();
 
+        // Tier 2 local IndexedDB check first (~2ms)
         const [idbData, driveMeta] = await Promise.all([
-          loadUserWorkspaceFromIdb(user.sub),
-          loadDriveMetaFromIdb(user.sub),
+          loadUserWorkspaceFromIdb(userSub),
+          loadDriveMetaFromIdb(userSub),
         ]);
 
         if (cancelled) return;
@@ -377,20 +486,35 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           setLastSyncedAt(driveMeta.lastSyncedAt);
         }
 
-        if (idbData) {
-          setData(idbData);
-        } else if (guestSnapshot) {
-          setData(guestSnapshot);
+        // If local IndexedDB (or guest snapshot) is ready, render workspace immediately
+        // without blocking UI behind a full-screen spinner
+        if (idbData || guestSnapshot) {
+          const immediate = idbData ?? guestSnapshot!;
+          dataRef.current = immediate;
+          setData(immediate);
+          setHasHydratedOnce(true);
+          setIsInitialBootLoading(false);
+          if (idbData && !driveMeta.hasPendingChanges) {
+            lastSyncedHashRef.current = computeWorkspaceHash(idbData);
+          }
+          setHasPendingChanges(Boolean(driveMeta.hasPendingChanges));
+        } else {
+          // Only show initial boot loader on true cold boot with zero cached IDB data
+          setIsInitialBootLoading(true);
         }
 
-        const token = await getValidToken();
+        setSyncStatus('syncing');
+
+        const token = await getValidTokenRef.current();
         if (!token || cancelled) {
           const fallback = idbData ?? guestSnapshot ?? createInitialData();
           if (!idbData && !guestSnapshot) {
+            dataRef.current = fallback;
             setData(fallback);
           }
+          setHasHydratedOnce(true);
+          setIsInitialBootLoading(false);
           setSyncStatus('paused_token_expired');
-          setIsHydrating(false);
           if (!fallback.settings.onboarding.completedTour) {
             setTourOpen(true);
           }
@@ -406,6 +530,8 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           if (cancelled) return;
 
           if (guestSnapshot && hasUserContent(guestSnapshot)) {
+            lastSyncedHashRef.current = computeWorkspaceHash(cloudData);
+            dataRef.current = cloudData;
             setData(cloudData);
             setConflictState({
               sourceLabel: 'Guest Explore Session',
@@ -414,12 +540,16 @@ export function LearningProvider({ children }: { children: ReactNode }) {
               cloudFileId: cloudFile.id,
             });
             setSyncStatus('synced');
-            setIsHydrating(false);
+            setHasPendingChanges(false);
+            setHasHydratedOnce(true);
+            setIsInitialBootLoading(false);
             return;
           }
 
           if (idbData && driveMeta.hasPendingChanges) {
             if (new Date(idbData.updatedAt).getTime() > new Date(cloudData.updatedAt).getTime()) {
+              lastSyncedHashRef.current = computeWorkspaceHash(cloudData);
+              dataRef.current = idbData;
               setData(idbData);
               setConflictState({
                 sourceLabel: 'Offline Local Cache',
@@ -427,8 +557,10 @@ export function LearningProvider({ children }: { children: ReactNode }) {
                 cloudData,
                 cloudFileId: cloudFile.id,
               });
+              setHasPendingChanges(true);
               setSyncStatus('idle');
-              setIsHydrating(false);
+              setHasHydratedOnce(true);
+              setIsInitialBootLoading(false);
               return;
             }
           }
@@ -444,12 +576,16 @@ export function LearningProvider({ children }: { children: ReactNode }) {
                 }
               : cloudData;
 
+          lastSyncedHashRef.current = computeWorkspaceHash(mergedLocalKey);
+          dataRef.current = mergedLocalKey;
           setData(mergedLocalKey);
-          await saveUserWorkspaceToIdb(user.sub, mergedLocalKey);
+          await saveUserWorkspaceToIdb(userSub, mergedLocalKey);
+
           const syncedAt = cloudFile.modifiedTime || new Date().toISOString();
           setLastSyncedAt(syncedAt);
           setSyncStatus('synced');
-          await saveDriveMetaToIdb(user.sub, {
+          setHasPendingChanges(false);
+          await saveDriveMetaToIdb(userSub, {
             fileId: cloudFile.id,
             lastSyncedAt: syncedAt,
             hasPendingChanges: false,
@@ -459,6 +595,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
             setTourOpen(true);
           }
         } else {
+          // Brand new Drive appDataFolder: seed from guest / IDB / legacy localStorage
           const legacyData = readLegacyLocalStorageData();
           const initialChoice =
             guestSnapshot ??
@@ -471,9 +608,10 @@ export function LearningProvider({ children }: { children: ReactNode }) {
             toast.success('Migrated your previous local library to Google Drive');
           }
 
+          dataRef.current = initialChoice;
           setData(initialChoice);
-          await saveUserWorkspaceToIdb(user.sub, initialChoice);
-          await performDriveUpload(initialChoice, token);
+          await saveUserWorkspaceToIdb(userSub, initialChoice);
+          await performDriveUpload(initialChoice, token, true);
 
           if (!initialChoice.settings.onboarding.completedTour) {
             setTourOpen(true);
@@ -490,7 +628,9 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         }
       } finally {
         if (!cancelled) {
-          setIsHydrating(false);
+          hydrationSettled = true;
+          setHasHydratedOnce(true);
+          setIsInitialBootLoading(false);
         }
       }
     };
@@ -499,50 +639,106 @@ export function LearningProvider({ children }: { children: ReactNode }) {
 
     return () => {
       cancelled = true;
+      if (!hydrationSettled && hydratedSubRef.current === userSub) {
+        hydratedSubRef.current = null;
+      }
     };
-  }, [authMode, user, getValidToken, performDriveUpload]);
+  }, [authMode, userSub, performDriveUpload]);
 
+  /**
+   * Pure event-driven state commit:
+   * Updates React state + IndexedDB immediately, then triggers background Drive push
+   * ONLY if dirty content changed and `syncMode === 'auto'`.
+   */
   const commit = useCallback(
     (updater: (prev: LearningHubData) => LearningHubData) => {
-      setData((prev) => {
-        const updated = updater(prev);
-        const next: LearningHubData = {
-          ...updated,
-          updatedAt: new Date().toISOString(),
-        };
+      const prev = dataRef.current;
+      const updated = updater(prev);
+      const prevHash = computeWorkspaceHash(prev);
+      const nextHash = computeWorkspaceHash(updated);
 
-        saveUiPrefs({
-          theme: next.settings.theme,
-          sidebarCollapsed: next.settings.sidebarCollapsed,
-        });
+      if (nextHash === prevHash) {
+        return;
+      }
 
-        if (authMode === 'guest') {
-          saveGuestWorkspace(next);
-          return next;
+      const next: LearningHubData = {
+        ...updated,
+        updatedAt: new Date().toISOString(),
+      };
+
+      dataRef.current = next;
+      setData(next);
+
+      saveUiPrefs({
+        theme: next.settings.theme,
+        sidebarCollapsed: next.settings.sidebarCollapsed,
+      });
+
+      if (authModeRef.current === 'guest') {
+        saveGuestWorkspace(next);
+        return;
+      }
+
+      const activeUser = userRef.current;
+      if (authModeRef.current === 'authenticated' && activeUser) {
+        void saveUserWorkspaceToIdb(activeUser.sub, next);
+
+        const isDirtyComparedToCloud = nextHash !== lastSyncedHashRef.current;
+        if (!isDirtyComparedToCloud) {
+          setHasPendingChanges(false);
+          return;
         }
 
-        if (authMode === 'authenticated' && user) {
-          void saveUserWorkspaceToIdb(user.sub, next);
-          void saveDriveMetaToIdb(user.sub, {
-            fileId: driveFileIdRef.current,
-            lastSyncedAt: lastSyncedAt ?? undefined,
-            hasPendingChanges: true,
-          });
+        setHasPendingChanges(true);
+        void saveDriveMetaToIdb(activeUser.sub, {
+          fileId: driveFileIdRef.current,
+          lastSyncedAt: lastSyncedAtRef.current ?? undefined,
+          hasPendingChanges: true,
+        });
 
+        const mode = next.settings.syncMode;
+        if (mode === 'auto') {
           if (syncTimerRef.current !== null) {
             window.clearTimeout(syncTimerRef.current);
           }
           syncTimerRef.current = window.setTimeout(() => {
             syncTimerRef.current = null;
-            void performDriveUpload(next);
+            const latest = dataRef.current;
+            if (computeWorkspaceHash(latest) !== lastSyncedHashRef.current) {
+              void performDriveUpload(latest);
+            }
           }, CLOUD_SYNC_DEBOUNCE_MS);
+        } else {
+          if (syncTimerRef.current !== null) {
+            window.clearTimeout(syncTimerRef.current);
+            syncTimerRef.current = null;
+          }
         }
-
-        return next;
-      });
+      }
     },
-    [authMode, user, lastSyncedAt, performDriveUpload]
+    [performDriveUpload]
   );
+
+  // Optional Periodic Background Check when user chooses Settings -> Sync Mode: 'interval'
+  useEffect(() => {
+    if (authMode !== 'authenticated' || !userSub) return;
+    if (data.settings.syncMode !== 'interval') return;
+
+    const intervalMs = data.settings.syncIntervalMinutes * 60_000;
+    const timer = window.setInterval(() => {
+      const latest = dataRef.current;
+      if (computeWorkspaceHash(latest) === lastSyncedHashRef.current) {
+        return; // Zero API calls when clean
+      }
+      void getValidTokenRef.current().then((token) => {
+        if (token) {
+          void performDriveUpload(latest, token);
+        }
+      });
+    }, intervalMs);
+
+    return () => window.clearInterval(timer);
+  }, [authMode, userSub, data.settings.syncMode, data.settings.syncIntervalMinutes, performDriveUpload]);
 
   // Sync lightweight Tier 3 UI prefs when unauthenticated
   useEffect(() => {
@@ -590,11 +786,11 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     (markCompleted = true) => {
       setTourOpen(false);
       if (!markCompleted) return;
-      if (authMode === 'guest') {
+      if (authModeRef.current === 'guest') {
         setGuestTourCompleted(true);
         return;
       }
-      if (authMode === 'authenticated') {
+      if (authModeRef.current === 'authenticated') {
         commit((prev) => ({
           ...prev,
           settings: {
@@ -607,32 +803,37 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         }));
       }
     },
-    [authMode, commit]
+    [commit]
   );
 
   const syncNow = useCallback(async () => {
-    if (authMode !== 'authenticated' || !user) return;
+    const activeUser = userRef.current;
+    if (authModeRef.current !== 'authenticated' || !activeUser) return;
     if (syncTimerRef.current !== null) {
       window.clearTimeout(syncTimerRef.current);
       syncTimerRef.current = null;
     }
-    let token = await getValidToken();
+    let token = await getValidTokenRef.current();
     if (!token) {
-      token = await reconnectDrive();
+      token = await reconnectDriveRef.current();
     }
     if (!token) return;
-    await performDriveUpload(dataRef.current, token);
-    toast.success('Synced to Google Drive');
-  }, [authMode, user, getValidToken, reconnectDrive, performDriveUpload]);
+
+    const ok = await performDriveUpload(dataRef.current, token, true);
+    if (ok) {
+      toast.success('Synced to Google Drive');
+    }
+  }, [performDriveUpload]);
 
   const handleReconnectDrive = useCallback(async () => {
-    if (!user) return;
-    const token = await reconnectDrive();
+    const activeUser = userRef.current;
+    if (!activeUser) return;
+    const token = await reconnectDriveRef.current();
     if (!token) return;
 
     setSyncStatus('syncing');
     try {
-      const driveMeta = await loadDriveMetaFromIdb(user.sub);
+      const driveMeta = await loadDriveMetaFromIdb(activeUser.sub);
       const cloudFile = await findWorkspaceFile(token);
 
       if (cloudFile && !driveMeta.hasPendingChanges) {
@@ -641,12 +842,15 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         const cloudTs = new Date(cloudData.updatedAt).getTime();
         const localTs = new Date(dataRef.current.updatedAt).getTime();
         if (cloudTs > localTs) {
+          lastSyncedHashRef.current = computeWorkspaceHash(cloudData);
+          dataRef.current = cloudData;
           setData(cloudData);
-          await saveUserWorkspaceToIdb(user.sub, cloudData);
+          await saveUserWorkspaceToIdb(activeUser.sub, cloudData);
           const syncedAt = cloudFile.modifiedTime || new Date().toISOString();
           setLastSyncedAt(syncedAt);
           setSyncStatus('synced');
-          await saveDriveMetaToIdb(user.sub, {
+          setHasPendingChanges(false);
+          await saveDriveMetaToIdb(activeUser.sub, {
             fileId: cloudFile.id,
             lastSyncedAt: syncedAt,
             hasPendingChanges: false,
@@ -656,19 +860,22 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      await performDriveUpload(dataRef.current, token);
-      toast.success('Google Drive reconnected and synced');
+      const ok = await performDriveUpload(dataRef.current, token, true);
+      if (ok) {
+        toast.success('Google Drive reconnected and synced');
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to sync with Google Drive.';
       setSyncError(msg);
       setSyncStatus('error');
       toast.error(msg);
     }
-  }, [user, reconnectDrive, performDriveUpload]);
+  }, [performDriveUpload]);
 
   const resolveConflict = useCallback(
     async (choice: 'merge' | 'cloud' | 'local') => {
-      if (!conflictState || !user) return;
+      const activeUser = userRef.current;
+      if (!conflictState || !activeUser) return;
       const { localData, cloudData, cloudFileId } = conflictState;
       driveFileIdRef.current = cloudFileId;
 
@@ -682,19 +889,22 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       }
 
       setConflictState(null);
+      dataRef.current = chosen;
       setData(chosen);
-      await saveUserWorkspaceToIdb(user.sub, chosen);
+      await saveUserWorkspaceToIdb(activeUser.sub, chosen);
 
       if (choice === 'cloud') {
+        lastSyncedHashRef.current = computeWorkspaceHash(chosen);
         setSyncStatus('synced');
-        await saveDriveMetaToIdb(user.sub, {
+        setHasPendingChanges(false);
+        await saveDriveMetaToIdb(activeUser.sub, {
           fileId: cloudFileId,
           lastSyncedAt: new Date().toISOString(),
           hasPendingChanges: false,
         });
         toast.success('Loaded your Google Drive backup');
       } else {
-        await performDriveUpload(chosen);
+        await performDriveUpload(chosen, undefined, true);
         toast.success(
           choice === 'merge'
             ? 'Merged local changes with Google Drive'
@@ -706,7 +916,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         setTourOpen(true);
       }
     },
-    [conflictState, user, performDriveUpload]
+    [conflictState, performDriveUpload]
   );
 
   const resolvedApi = useMemo(
@@ -817,7 +1027,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
   const addCategory = useCallback(
     (input: CreateCategoryInput): Category => {
       const now = new Date().toISOString();
-      const maxOrder = data.categories.reduce((max, c) => Math.max(max, c.order), -1);
+      const maxOrder = dataRef.current.categories.reduce((max, c) => Math.max(max, c.order), -1);
       const category: Category = {
         id: generateId('cat'),
         name: input.name.trim(),
@@ -835,7 +1045,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       toast.success(`Category "${category.name}" created`);
       return category;
     },
-    [commit, data.categories]
+    [commit]
   );
 
   const updateCategory = useCallback(
@@ -867,8 +1077,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         ...prev,
         categories: prev.categories
           .filter((c) => c.id !== id)
-          .sort((a, b) => a.order - b.order)
-          .map((c, index) => ({ ...c, order: index })),
+          .map((c, idx) => ({ ...c, order: idx })),
         playlists: prev.playlists.filter((p) => p.categoryId !== id),
         videos: prev.videos.filter((v) => v.categoryId !== id),
         channels: prev.channels.filter((ch) => ch.categoryId !== id),
@@ -884,23 +1093,25 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         const sorted = [...prev.categories].sort((a, b) => a.order - b.order);
         const index = sorted.findIndex((c) => c.id === id);
         if (index === -1) return prev;
-        const targetIndex = direction === 'up' ? index - 1 : index + 1;
-        if (targetIndex < 0 || targetIndex >= sorted.length) return prev;
-        const swapped = [...sorted];
-        [swapped[index], swapped[targetIndex]] = [swapped[targetIndex], swapped[index]];
+        const swapIndex = direction === 'up' ? index - 1 : index + 1;
+        if (swapIndex < 0 || swapIndex >= sorted.length) return prev;
+        const next = [...sorted];
+        const temp = next[index];
+        next[index] = next[swapIndex];
+        next[swapIndex] = temp;
         return {
           ...prev,
-          categories: swapped.map((c, i) => ({ ...c, order: i })),
+          categories: next.map((c, idx) => ({ ...c, order: idx })),
         };
       });
     },
     [commit]
   );
 
-  // Playlists CRUD & API Sync
+  // Playlists CRUD & Sync
   const addPlaylist = useCallback(
     (input: CreatePlaylistInput) => {
-      const existing = data.playlists.find((p) => p.playlistId === input.playlistId);
+      const existing = dataRef.current.playlists.find((p) => p.playlistId === input.playlistId);
       if (existing) {
         return { duplicate: true };
       }
@@ -909,14 +1120,14 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         id: generateId('pl'),
         title: input.title.trim() || `Playlist (${input.playlistId})`,
         playlistId: input.playlistId.trim(),
-        thumbnailUrl: input.thumbnailUrl?.trim() || undefined,
-        channelTitle: input.channelTitle?.trim() || undefined,
+        categoryId: input.categoryId,
+        description: input.description?.trim() ?? '',
+        thumbnailUrl: input.thumbnailUrl,
+        channelTitle: input.channelTitle,
         videoCount: input.videoCount ?? input.items?.length,
         items: input.items,
         skippedUnavailableCount: input.skippedUnavailableCount,
         lastSyncedAt: input.lastSyncedAt,
-        categoryId: input.categoryId,
-        description: input.description?.trim() ?? '',
         isFavorite: Boolean(input.isFavorite),
         createdAt: now,
         updatedAt: now,
@@ -927,7 +1138,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       }));
       return { playlist };
     },
-    [commit, data.playlists]
+    [commit]
   );
 
   const updatePlaylist = useCallback(
@@ -943,9 +1154,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
                 ...(input.playlistId !== undefined ? { playlistId: input.playlistId.trim() } : {}),
                 ...(input.categoryId !== undefined ? { categoryId: input.categoryId } : {}),
                 ...(input.description !== undefined ? { description: input.description.trim() } : {}),
-                ...(input.thumbnailUrl !== undefined
-                  ? { thumbnailUrl: input.thumbnailUrl.trim() || undefined }
-                  : {}),
+                ...(input.thumbnailUrl !== undefined ? { thumbnailUrl: input.thumbnailUrl } : {}),
                 ...(input.channelTitle !== undefined ? { channelTitle: input.channelTitle } : {}),
                 ...(input.videoCount !== undefined ? { videoCount: input.videoCount } : {}),
                 ...(input.items !== undefined ? { items: input.items } : {}),
@@ -991,6 +1200,17 @@ export function LearningProvider({ children }: { children: ReactNode }) {
 
   const markPlaylistAccessed = useCallback(
     (id: string, watchedVideoId?: string) => {
+      const accessKey = `playlist:${id}:${watchedVideoId ?? ''}`;
+      const nowMs = Date.now();
+      if (
+        lastSessionAccessRef.current &&
+        lastSessionAccessRef.current.key === accessKey &&
+        nowMs - lastSessionAccessRef.current.at < 30_000
+      ) {
+        return;
+      }
+      lastSessionAccessRef.current = { key: accessKey, at: nowMs };
+
       const now = new Date().toISOString();
       commit((prev) => ({
         ...prev,
@@ -1037,11 +1257,10 @@ export function LearningProvider({ children }: { children: ReactNode }) {
 
   const syncPlaylistById = useCallback(
     async (playlistInternalId: string): Promise<Playlist | null> => {
-      const target = data.playlists.find((p) => p.id === playlistInternalId);
+      const target = dataRef.current.playlists.find((p) => p.id === playlistInternalId);
       if (!target) return null;
       if (!resolvedApi.apiKey) {
-        toast.error('YouTube Data API v3 key required. Add it in Settings.');
-        return null;
+        throw new Error('Add a YouTube Data API v3 key in Settings to sync playlist videos.');
       }
 
       const bundle = await fetchPlaylistWithItems(
@@ -1080,13 +1299,13 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       toast.success(`Playlist synced — ${bundle.items.length} videos loaded`);
       return updated;
     },
-    [data.playlists, resolvedApi.apiKey, commit]
+    [resolvedApi.apiKey, commit]
   );
 
   // Videos CRUD
   const addVideo = useCallback(
     (input: CreateVideoInput) => {
-      const existing = data.videos.find((v) => v.videoId === input.videoId);
+      const existing = dataRef.current.videos.find((v) => v.videoId === input.videoId);
       if (existing) {
         return { duplicate: true };
       }
@@ -1112,7 +1331,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       }));
       return { video };
     },
-    [commit, data.videos]
+    [commit]
   );
 
   const updateVideo = useCallback(
@@ -1198,6 +1417,17 @@ export function LearningProvider({ children }: { children: ReactNode }) {
 
   const markVideoAccessed = useCallback(
     (id: string) => {
+      const accessKey = `video:${id}`;
+      const nowMs = Date.now();
+      if (
+        lastSessionAccessRef.current &&
+        lastSessionAccessRef.current.key === accessKey &&
+        nowMs - lastSessionAccessRef.current.at < 30_000
+      ) {
+        return;
+      }
+      lastSessionAccessRef.current = { key: accessKey, at: nowMs };
+
       const now = new Date().toISOString();
       commit((prev) => ({
         ...prev,
@@ -1234,7 +1464,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
   // Channels CRUD
   const addChannel = useCallback(
     (input: CreateChannelInput) => {
-      const existing = data.channels.find(
+      const existing = dataRef.current.channels.find(
         (c) => c.channelUrl.toLowerCase() === input.channelUrl.trim().toLowerCase()
       );
       if (existing) {
@@ -1256,7 +1486,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       }));
       return { channel };
     },
-    [commit, data.channels]
+    [commit]
   );
 
   const updateChannel = useCallback(
@@ -1324,32 +1554,57 @@ export function LearningProvider({ children }: { children: ReactNode }) {
 
   const resetAllData = useCallback(() => {
     const initial = createInitialData();
-    if (authMode === 'guest') {
+    if (authModeRef.current === 'guest') {
       clearGuestWorkspace();
       setGuestTourCompleted(true);
+      dataRef.current = initial;
       setData(initial);
       saveGuestWorkspace(initial);
       return;
     }
-    if (authMode === 'authenticated' && user) {
-      void clearUserWorkspaceFromIdb(user.sub);
-      void clearUserSearchCache(user.sub);
+    const activeUser = userRef.current;
+    if (authModeRef.current === 'authenticated' && activeUser) {
+      void clearUserWorkspaceFromIdb(activeUser.sub);
+      void clearUserSearchCache(activeUser.sub);
       commit(() => initial);
     }
-  }, [authMode, user, commit]);
+  }, [commit]);
+
+  const dismissNotice = useCallback(() => setStorageNotice(null), []);
+
+  // Isolated sync state value: updating syncStatus/lastSyncedAt/syncError NEVER
+  // invalidates LearningContext consumers (such as PlayerPage / YouTubePlayer).
+  const syncValue = useMemo<SyncStatusContextValue>(
+    () => ({
+      isInitialBootLoading,
+      hasHydratedOnce,
+      syncStatus,
+      lastSyncedAt,
+      syncError,
+      hasPendingChanges,
+      syncNow,
+      handleReconnectDrive,
+    }),
+    [
+      isInitialBootLoading,
+      hasHydratedOnce,
+      syncStatus,
+      lastSyncedAt,
+      syncError,
+      hasPendingChanges,
+      syncNow,
+      handleReconnectDrive,
+    ]
+  );
 
   const value = useMemo<LearningContextValue>(
     () => ({
       data,
-      isHydrating,
-      syncStatus,
-      lastSyncedAt,
-      syncError,
       conflictState,
       firstName,
       resolvedApi,
       storageNotice,
-      dismissNotice: () => setStorageNotice(null),
+      dismissNotice,
       tourOpen,
       openTour,
       closeTour,
@@ -1361,8 +1616,6 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       recentItems,
       getCategoryById,
       getCategoryCounts,
-      syncNow,
-      handleReconnectDrive,
       resolveConflict,
       addCategory,
       updateCategory,
@@ -1392,14 +1645,11 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     }),
     [
       data,
-      isHydrating,
-      syncStatus,
-      lastSyncedAt,
-      syncError,
       conflictState,
       firstName,
       resolvedApi,
       storageNotice,
+      dismissNotice,
       tourOpen,
       openTour,
       closeTour,
@@ -1409,8 +1659,6 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       recentItems,
       getCategoryById,
       getCategoryCounts,
-      syncNow,
-      handleReconnectDrive,
       resolveConflict,
       addCategory,
       updateCategory,
@@ -1440,13 +1688,25 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     ]
   );
 
-  return <LearningContext.Provider value={value}>{children}</LearningContext.Provider>;
+  return (
+    <SyncStatusContext.Provider value={syncValue}>
+      <LearningContext.Provider value={value}>{children}</LearningContext.Provider>
+    </SyncStatusContext.Provider>
+  );
 }
 
 export function useLearning(): LearningContextValue {
   const ctx = useContext(LearningContext);
   if (!ctx) {
     throw new Error('useLearning must be used within a LearningProvider');
+  }
+  return ctx;
+}
+
+export function useSyncStatus(): SyncStatusContextValue {
+  const ctx = useContext(SyncStatusContext);
+  if (!ctx) {
+    throw new Error('useSyncStatus must be used within a LearningProvider');
   }
   return ctx;
 }

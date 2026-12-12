@@ -29,9 +29,14 @@ import { toast } from 'sonner';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { SyncStatusPill } from '../components/common/SyncStatusPill';
 import { useAuth } from '../context/AuthContext';
-import { useLearning } from '../context/LearningContext';
+import { useLearning, useSyncStatus } from '../context/LearningContext';
 import { testYouTubeApiKey } from '../services/youtubeApiService';
-import type { LearningHubData, ThemeMode } from '../types';
+import type {
+  LearningHubData,
+  SyncIntervalMinutes,
+  SyncMode,
+  ThemeMode,
+} from '../types';
 import { exportDataAsJson, parseImportFile } from '../utils/exportImport';
 import { formatRelativeTime } from '../utils/format';
 
@@ -57,15 +62,13 @@ export function SettingsPage() {
     data,
     firstName,
     resolvedApi,
-    syncStatus,
-    lastSyncedAt,
     openTour,
     setShortcutsOpen,
-    syncNow,
     updateSettings,
     importAllData,
     resetAllData,
   } = useLearning();
+  const { syncStatus, lastSyncedAt, hasPendingChanges, syncNow } = useSyncStatus();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -306,33 +309,112 @@ export function SettingsPage() {
         </p>
 
         {authMode === 'authenticated' && (
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <span className="font-mono-stats text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              {lastSyncedAt
-                ? `Last synced ${formatRelativeTime(lastSyncedAt)}`
-                : 'Awaiting first cloud sync'}
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              {needsConsentRetry && (
+          <div className="space-y-4 pt-1">
+            {/* Cloud Sync Mode Selector */}
+            <div className="space-y-2 border-t pt-3.5" style={{ borderColor: 'var(--border-subtle)' }}>
+              <span className="block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                Cloud Sync Mode
+              </span>
+              <div className="grid gap-2 sm:grid-cols-3">
+                {(
+                  [
+                    {
+                      value: 'auto',
+                      title: 'Auto-sync on changes',
+                      desc: 'Recommended • Silent background push after edits',
+                    },
+                    {
+                      value: 'manual',
+                      title: 'Manual sync only',
+                      desc: 'Syncs on login & when clicking Sync Now',
+                    },
+                    {
+                      value: 'interval',
+                      title: 'Periodic background check',
+                      desc: 'Quietly checks for pending changes on a schedule',
+                    },
+                  ] as { value: SyncMode; title: string; desc: string }[]
+                ).map((opt) => {
+                  const active = data.settings.syncMode === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => updateSettings({ syncMode: opt.value })}
+                      className={`rounded-xl border p-3 text-left transition-colors cursor-pointer ${
+                        active
+                          ? 'border-zinc-900 bg-zinc-900/5 dark:border-zinc-100 dark:bg-white/8'
+                          : 'hover:bg-black/3 dark:hover:bg-white/4'
+                      }`}
+                      style={active ? undefined : { borderColor: 'var(--border-subtle)' }}
+                    >
+                      <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {opt.title}
+                      </p>
+                      <p className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                        {opt.desc}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {data.settings.syncMode === 'interval' && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    Check interval:
+                  </span>
+                  {([1, 5, 15] as SyncIntervalMinutes[]).map((mins) => {
+                    const active = data.settings.syncIntervalMinutes === mins;
+                    return (
+                      <button
+                        key={mins}
+                        type="button"
+                        onClick={() => updateSettings({ syncIntervalMinutes: mins })}
+                        className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950'
+                            : 'btn-secondary'
+                        }`}
+                      >
+                        Every {mins} min
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <span className="font-mono-stats text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                {hasPendingChanges && data.settings.syncMode !== 'auto'
+                  ? 'Local edits queued — click Sync Now when ready'
+                  : lastSyncedAt
+                    ? `Last synced ${formatRelativeTime(lastSyncedAt)}`
+                    : 'Awaiting first cloud sync'}
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {needsConsentRetry && (
+                  <button
+                    type="button"
+                    disabled={isAuthenticating}
+                    onClick={() => void retrySignInWithConsent()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-rose-700 cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${isAuthenticating ? 'animate-spin' : ''}`} />
+                    Grant Drive Permission
+                  </button>
+                )}
                 <button
                   type="button"
-                  disabled={isAuthenticating}
-                  onClick={() => void retrySignInWithConsent()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-rose-700 cursor-pointer disabled:opacity-60"
+                  disabled={syncStatus === 'syncing' || isAuthenticating}
+                  onClick={() => void syncNow()}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-60"
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${isAuthenticating ? 'animate-spin' : ''}`} />
-                  Grant Drive Permission
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+                  Sync Now
                 </button>
-              )}
-              <button
-                type="button"
-                disabled={syncStatus === 'syncing' || isAuthenticating}
-                onClick={() => void syncNow()}
-                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-60"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
-                Sync Now
-              </button>
+              </div>
             </div>
           </div>
         )}

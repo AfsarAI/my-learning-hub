@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { useLearning } from '../../context/LearningContext';
+import { useLearning, useSyncStatus } from '../../context/LearningContext';
 import { CategoryModal } from '../categories/CategoryModal';
 import { ChannelModal } from '../channels/ChannelModal';
 import { CommandPalette } from '../common/CommandPalette';
@@ -37,8 +37,6 @@ export function MainLayout({ children }: MainLayoutProps) {
     exitGuestMode,
   } = useAuth();
   const {
-    isHydrating,
-    syncStatus,
     storageNotice,
     dismissNotice,
     tourOpen,
@@ -46,8 +44,13 @@ export function MainLayout({ children }: MainLayoutProps) {
     setCommandPaletteOpen,
     shortcutsOpen,
     setShortcutsOpen,
-    handleReconnectDrive,
   } = useLearning();
+  const {
+    isInitialBootLoading,
+    hasHydratedOnce,
+    syncStatus,
+    handleReconnectDrive,
+  } = useSyncStatus();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [addCategoryOpen, setAddCategoryOpen] = useState(false);
   const [addPlaylistOpen, setAddPlaylistOpen] = useState(false);
@@ -203,7 +206,7 @@ export function MainLayout({ children }: MainLayoutProps) {
           </div>
         )}
 
-        {isHydrating ? (
+        {authMode === 'authenticated' && !hasHydratedOnce && isInitialBootLoading ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 py-20 text-xs" style={{ color: 'var(--text-muted)' }}>
             <Loader2 className="h-5 w-5 animate-spin text-rose-500" />
             <span>Syncing your workspace from Google Drive...</span>

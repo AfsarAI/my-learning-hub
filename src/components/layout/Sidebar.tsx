@@ -21,7 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { useLearning } from '../../context/LearningContext';
+import { useLearning, useSyncStatus } from '../../context/LearningContext';
 import { getCategoryAccent } from '../../utils/categoryAccents';
 import { getCategoryIcon } from '../../utils/icons';
 
@@ -46,8 +46,8 @@ const PRIMARY_NAV = [
 
 export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: SidebarProps) {
   const { authMode, user, isAuthenticating, signInWithGoogle, exitGuestMode, signOut } = useAuth();
-  const { data, firstName, syncStatus, sortedCategories, getCategoryCounts, updateSettings } =
-    useLearning();
+  const { data, firstName, sortedCategories, getCategoryCounts, updateSettings } = useLearning();
+  const { syncStatus } = useSyncStatus();
   const collapsed = data.settings.sidebarCollapsed;
   const location = useLocation();
 

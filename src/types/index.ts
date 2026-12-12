@@ -127,6 +127,10 @@ export interface OnboardingPreferences {
   dismissedAt?: string;
 }
 
+export type SyncMode = 'auto' | 'manual' | 'interval';
+
+export type SyncIntervalMinutes = 1 | 5 | 15;
+
 export interface Settings {
   theme: ThemeMode;
   sidebarCollapsed: boolean;
@@ -134,6 +138,8 @@ export interface Settings {
   displayName?: string;
   youtubeApiKey: string;
   syncApiKeyToDrive: boolean;
+  syncMode: SyncMode;
+  syncIntervalMinutes: SyncIntervalMinutes;
   playerPreferences: PlayerPreferences;
   onboarding: OnboardingPreferences;
 }

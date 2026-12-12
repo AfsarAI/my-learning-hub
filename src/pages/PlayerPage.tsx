@@ -186,16 +186,34 @@ export function PlayerPage() {
 
   const activePlaylistItem = activePlaylistIndex >= 0 ? playlistItems[activePlaylistIndex] : null;
 
-  // Record access timestamp for saved video or saved playlist
+  // Record access timestamp strictly ONCE per (type, id, activePlaylistVideoId) change
+  const lastRecordedAccessKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!id) return;
+    const accessKey =
+      isSavedVideo && savedVideo
+        ? `video:${savedVideo.id}`
+        : isSavedPlaylist && savedPlaylist
+          ? `playlist:${savedPlaylist.id}:${activePlaylistVideoId ?? ''}`
+          : '';
+    if (!accessKey || lastRecordedAccessKeyRef.current === accessKey) return;
+    lastRecordedAccessKeyRef.current = accessKey;
+
     if (isSavedVideo && savedVideo) {
       markVideoAccessed(savedVideo.id);
     } else if (isSavedPlaylist && savedPlaylist) {
       markPlaylistAccessed(savedPlaylist.id, activePlaylistVideoId ?? undefined);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [type, id, activePlaylistVideoId]);
+  }, [
+    id,
+    isSavedVideo,
+    savedVideo,
+    isSavedPlaylist,
+    savedPlaylist,
+    activePlaylistVideoId,
+    markVideoAccessed,
+    markPlaylistAccessed,
+  ]);
 
   // Category siblings (used when watching a single saved video)
   const siblingVideos = useMemo(() => {

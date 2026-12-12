@@ -24,7 +24,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useFocusTimer } from '../../context/FocusTimerContext';
-import { useLearning } from '../../context/LearningContext';
+import { useLearning, useSyncStatus } from '../../context/LearningContext';
 
 interface CommandPaletteProps {
   onOpenAddPlaylist: () => void;
@@ -50,8 +50,8 @@ export function CommandPalette({ onOpenAddPlaylist, onOpenAddVideo }: CommandPal
     setShortcutsOpen,
     openTour,
     updateSettings,
-    syncNow,
   } = useLearning();
+  const { syncNow } = useSyncStatus();
   const { running, toggleRunning } = useFocusTimer();
   const navigate = useNavigate();
 

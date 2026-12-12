@@ -1,11 +1,19 @@
 import { AlertTriangle, Cloud, Compass, Loader2, RefreshCw } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { useLearning } from '../../context/LearningContext';
+import { useLearning, useSyncStatus } from '../../context/LearningContext';
 import { formatRelativeTime } from '../../utils/format';
 
 export function SyncStatusPill() {
   const { authMode, signInWithGoogle, isAuthenticating } = useAuth();
-  const { syncStatus, lastSyncedAt, syncError, handleReconnectDrive, syncNow } = useLearning();
+  const { data } = useLearning();
+  const {
+    syncStatus,
+    lastSyncedAt,
+    syncError,
+    hasPendingChanges,
+    handleReconnectDrive,
+    syncNow,
+  } = useSyncStatus();
 
   if (authMode === 'guest') {
     return (
@@ -28,7 +36,7 @@ export function SyncStatusPill() {
   if (syncStatus === 'syncing') {
     return (
       <span
-        className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium"
+        className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-medium"
         style={{
           borderColor: 'var(--border-subtle)',
           backgroundColor: 'var(--bg-surface)',
@@ -70,12 +78,27 @@ export function SyncStatusPill() {
     );
   }
 
+  if (hasPendingChanges && data.settings.syncMode !== 'auto') {
+    return (
+      <button
+        type="button"
+        onClick={() => void syncNow()}
+        title="You have local edits queued in IndexedDB. Click to push to Google Drive now."
+        className="hidden sm:inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-500 transition-colors hover:bg-amber-500/18 cursor-pointer"
+      >
+        <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+        <span>Pending changes • Sync now</span>
+        <RefreshCw className="h-2.5 w-2.5 opacity-75 ml-0.5" />
+      </button>
+    );
+  }
+
   return (
     <button
       type="button"
       onClick={() => void syncNow()}
       title="Synced to Google Drive appDataFolder. Click to sync now."
-      className="hidden sm:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors hover:opacity-85 cursor-pointer"
+      className="hidden sm:inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors hover:opacity-85 cursor-pointer"
       style={{
         borderColor: 'var(--border-subtle)',
         backgroundColor: 'var(--bg-surface)',
