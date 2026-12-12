@@ -23,6 +23,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ChannelModal } from '../components/channels/ChannelModal';
+import { CategorySelectWithCreate } from '../components/common/CategorySelectWithCreate';
 import { EmptyState } from '../components/common/EmptyState';
 import { ChannelHeaderSkeleton, VideoGridSkeleton } from '../components/common/Skeletons';
 import { useAuth } from '../context/AuthContext';
@@ -751,7 +752,7 @@ function ChannelExplorerInner({
         : popularError;
 
   const renderVideoGrid = (items: ChannelFeedVideo[]) => (
-    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+    <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 sm:gap-6">
       {items.map((vid) => {
         const savedVid = data.videos.find((v) => v.videoId === vid.videoId);
         const isWatchLater = Boolean(savedVid?.isWatchLater);
@@ -781,7 +782,7 @@ function ChannelExplorerInner({
                 </span>
               </div>
               {vid.durationFormatted && (
-                <span className="font-mono-stats absolute right-2 bottom-2 rounded-md bg-black/85 px-1.5 py-0.5 text-[11px] font-medium text-zinc-100 backdrop-blur-xs">
+                <span className="font-mono-stats absolute right-2 bottom-2 rounded bg-black/85 px-1.5 py-0.5 text-xs font-medium text-white backdrop-blur-xs">
                   {vid.durationFormatted}
                 </span>
               )}
@@ -801,13 +802,13 @@ function ChannelExplorerInner({
                   className="text-left w-full cursor-pointer"
                 >
                   <h3
-                    className="line-clamp-2 text-sm font-semibold leading-snug transition-colors group-hover:text-rose-500"
+                    className="line-clamp-2 text-[15px] sm:text-base font-semibold leading-snug transition-colors group-hover:text-rose-500"
                     style={{ color: 'var(--text-primary)' }}
                   >
                     {vid.title}
                   </h3>
                 </button>
-                <p className="mt-1.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                <p className="mt-1.5 text-[13px]" style={{ color: 'var(--text-muted)' }}>
                   {[
                     vid.viewCount !== undefined ? formatViewCount(vid.viewCount) : null,
                     vid.publishedAt ? formatPublishedRelative(vid.publishedAt) : null,
@@ -1037,28 +1038,20 @@ function ChannelExplorerInner({
             {/* Save Channel / Target Category Picker */}
             {(Boolean(resolvedApi.apiKey) || (!savedChannel && Boolean(channelId && profile))) && (
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {sortedCategories.length > 0 && (
-                  <select
-                    id="channel-target-category"
-                    name="targetCategory"
-                    value={targetCategoryId}
-                    onChange={(e) => setTargetCategoryOverride(e.target.value)}
-                    aria-label="Target category for saving items"
-                    className="input-field rounded-lg px-2.5 py-1.5 text-xs"
-                  >
-                    {sortedCategories.map((cat) => (
-                      <option key={cat.id} value={cat.id}>
-                        Save to: {cat.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
+                <CategorySelectWithCreate
+                  selectId="channel-target-category"
+                  value={targetCategoryId}
+                  onChange={setTargetCategoryOverride}
+                  variant="compact"
+                  prefixLabel="Save to: "
+                  selectAriaLabel="Target category for saving items"
+                />
 
                 {!savedChannel && channelId && profile && (
                   <button
                     type="button"
                     onClick={handleSaveExternalChannel}
-                    disabled={sortedCategories.length === 0}
+                    disabled={!targetCategoryId}
                     className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
                   >
                     <BookmarkPlus className="h-3.5 w-3.5" />
@@ -1289,7 +1282,7 @@ function ChannelExplorerInner({
                 />
               ) : (
                 <>
-                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 sm:gap-6">
                     {visiblePlaylists.map((pl) => {
                       const savedPl = data.playlists.find((p) => p.playlistId === pl.playlistId);
                       const isSavingPl = savingPlaylistId === pl.playlistId;
@@ -1351,7 +1344,7 @@ function ChannelExplorerInner({
                                   className="text-left w-full cursor-pointer"
                                 >
                                   <h3
-                                    className="line-clamp-2 text-sm font-semibold leading-snug transition-colors group-hover:text-rose-500"
+                                    className="line-clamp-2 text-[15px] sm:text-base font-semibold leading-snug transition-colors group-hover:text-rose-500"
                                     style={{ color: 'var(--text-primary)' }}
                                   >
                                     {pl.title}
@@ -1359,7 +1352,7 @@ function ChannelExplorerInner({
                                 </button>
                                 {pl.description && (
                                   <p
-                                    className="mt-1.5 line-clamp-2 text-xs leading-relaxed"
+                                    className="mt-1.5 line-clamp-2 text-[13px] leading-relaxed"
                                     style={{ color: 'var(--text-muted)' }}
                                   >
                                     {pl.description}

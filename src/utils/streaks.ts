@@ -7,6 +7,8 @@ export interface StreakStats {
   activeDays: number;
   totalOpened: number;
   totalCompleted: number;
+  totalStudyMinutes: number;
+  studiedTodayMinutes: number;
 }
 
 export interface HeatmapCell {
@@ -14,6 +16,7 @@ export interface HeatmapCell {
   label: string;
   opened: number;
   completed: number;
+  studyMinutes: number;
   total: number;
   level: 0 | 1 | 2 | 3 | 4;
   isToday: boolean;
@@ -28,7 +31,7 @@ export interface HeatmapWeek {
 
 function isDayActive(entry?: DailyActivity): boolean {
   if (!entry) return false;
-  return entry.opened > 0 || entry.completed > 0;
+  return entry.opened > 0 || entry.completed > 0 || (entry.studyMinutes ?? 0) > 0;
 }
 
 function addDays(date: Date, delta: number): Date {
@@ -47,13 +50,16 @@ export function calculateStreakStats(
 
   let totalOpened = 0;
   let totalLogCompleted = 0;
+  let totalStudyMinutes = 0;
   for (const entry of Object.values(activityLog)) {
     totalOpened += entry.opened;
     totalLogCompleted += entry.completed;
+    totalStudyMinutes += entry.studyMinutes ?? 0;
   }
 
   const today = new Date();
   const todayKey = getLocalDateKey(today);
+  const studiedTodayMinutes = activityLog[todayKey]?.studyMinutes ?? 0;
   const yesterdayKey = getLocalDateKey(addDays(today, -1));
 
   // Current streak: counts backwards starting from today if studied today,
@@ -95,14 +101,17 @@ export function calculateStreakStats(
     activeDays: activeDates.length,
     totalOpened,
     totalCompleted: Math.max(totalLogCompleted, fallbackCompletedCount),
+    totalStudyMinutes,
+    studiedTodayMinutes,
   };
 }
 
-function getIntensityLevel(total: number): 0 | 1 | 2 | 3 | 4 {
-  if (total <= 0) return 0;
-  if (total === 1) return 1;
-  if (total === 2) return 2;
-  if (total <= 4) return 3;
+function getIntensityLevel(total: number, studyMinutes: number): 0 | 1 | 2 | 3 | 4 {
+  const effectiveScore = total + Math.floor(studyMinutes / 20);
+  if (effectiveScore <= 0 && studyMinutes <= 0) return 0;
+  if (effectiveScore <= 1) return 1;
+  if (effectiveScore <= 2) return 2;
+  if (effectiveScore <= 4) return 3;
   return 4;
 }
 
@@ -142,6 +151,7 @@ export function buildStudyHeatmap(
       const entry = isFuture ? undefined : activityLog[dateKey];
       const opened = entry?.opened ?? 0;
       const completed = entry?.completed ?? 0;
+      const studyMinutes = entry?.studyMinutes ?? 0;
       const total = opened + completed;
 
       days.push({
@@ -153,8 +163,9 @@ export function buildStudyHeatmap(
         }),
         opened,
         completed,
+        studyMinutes,
         total,
-        level: getIntensityLevel(total),
+        level: getIntensityLevel(total, studyMinutes),
         isToday: dateKey === todayKey,
         isFuture,
       });

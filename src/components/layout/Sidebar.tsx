@@ -1,6 +1,7 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import {
+  BarChart3,
   Clock,
   FolderOpen,
   Heart,
@@ -14,6 +15,7 @@ import {
   Play,
   PlaySquare,
   Plus,
+  Radio,
   Search,
   Settings,
   Tv,
@@ -40,6 +42,7 @@ const WORKSPACE_NAV = [
 ];
 
 const LIBRARY_NAV = [
+  { to: '/my-dashboard', label: 'My Study Dashboard', icon: BarChart3 },
   { to: '/watch-later', label: 'Watch Later', icon: Clock },
   { to: '/recent', label: 'Recently Watched', icon: History },
   { to: '/favorites', label: 'Favorites', icon: Heart },
@@ -52,6 +55,7 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
   const { syncStatus } = useSyncStatus();
   const collapsed = data.settings.sidebarCollapsed;
   const location = useLocation();
+  const [showAllChannels, setShowAllChannels] = useState(false);
 
   useEffect(() => {
     if (!mobileOpen) return;
@@ -94,8 +98,8 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
               onClick={isMobile ? onCloseMobile : undefined}
               title={isCollapsed ? item.label : undefined}
               className={({ isActive }) =>
-                `relative flex items-center rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
-                  isCollapsed ? 'justify-center' : 'gap-2.5'
+                `relative flex items-center rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${
+                  isCollapsed ? 'justify-center' : 'gap-3'
                 } ${
                   isActive
                     ? 'bg-zinc-900/8 text-zinc-950 dark:bg-white/10 dark:text-zinc-50'
@@ -107,10 +111,10 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
               {({ isActive }) => (
                 <>
                   {isActive && !isCollapsed && (
-                    <span className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-rose-500" />
+                    <span className="absolute left-0 top-2.5 bottom-2.5 w-0.5 rounded-r bg-rose-500" />
                   )}
                   <Icon
-                    className={`h-4 w-4 shrink-0 ${
+                    className={`h-[18px] w-[18px] shrink-0 ${
                       isActive ? 'text-rose-500' : 'opacity-80'
                     }`}
                   />
@@ -131,7 +135,7 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
       <div className="flex h-full flex-col">
         {/* Brand */}
         <div
-          className={`flex h-15 shrink-0 items-center ${
+          className={`flex h-16 shrink-0 items-center ${
             isCollapsed ? 'justify-center px-2' : 'justify-between px-4'
           }`}
           style={{ borderBottom: '1px solid var(--border-subtle)' }}
@@ -214,6 +218,88 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
             </div>
           </nav>
 
+          {/* YouTube Subscriptions-Style Saved Channels */}
+          {data.channels.length > 0 && (
+            <div
+              className="pt-2.5"
+              style={{ borderTop: '1px solid var(--border-subtle)' }}
+            >
+              {!isCollapsed && (
+                <div className="mb-1.5 flex items-center justify-between px-3">
+                  <span
+                    className="text-[11px] font-semibold tracking-wider uppercase"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    My Channels
+                  </span>
+                  <NavLink
+                    to="/channels"
+                    onClick={isMobile ? onCloseMobile : undefined}
+                    className="text-[11px] font-medium hover:underline"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    All ({data.channels.length})
+                  </NavLink>
+                </div>
+              )}
+
+              <div className="space-y-0.5">
+                {(showAllChannels ? data.channels : data.channels.slice(0, 6)).map((ch) => {
+                  const isActive = location.pathname === `/channel/${ch.id}`;
+                  return (
+                    <NavLink
+                      key={ch.id}
+                      to={`/channel/${ch.id}`}
+                      onClick={isMobile ? onCloseMobile : undefined}
+                      title={isCollapsed ? ch.name : undefined}
+                      className={`flex items-center rounded-xl px-3 py-2 text-sm transition-colors ${
+                        isCollapsed ? 'justify-center' : 'gap-2.5'
+                      } ${
+                        isActive
+                          ? 'bg-zinc-900/8 font-medium text-zinc-950 dark:bg-white/10 dark:text-zinc-50'
+                          : 'hover:bg-zinc-900/4 dark:hover:bg-white/5'
+                      }`}
+                      style={isActive ? undefined : { color: 'var(--text-secondary)' }}
+                    >
+                      <span
+                        className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full border"
+                        style={{
+                          borderColor: 'var(--border-subtle)',
+                          backgroundColor: 'var(--bg-canvas)',
+                        }}
+                      >
+                        {ch.avatarUrl ? (
+                          <img
+                            src={ch.avatarUrl}
+                            alt={ch.name}
+                            loading="lazy"
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <Radio className="h-3 w-3 text-rose-500" />
+                        )}
+                      </span>
+                      {!isCollapsed && <span className="truncate">{ch.name}</span>}
+                    </NavLink>
+                  );
+                })}
+
+                {!isCollapsed && data.channels.length > 6 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllChannels((prev) => !prev)}
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-zinc-900/4 dark:hover:bg-white/5 cursor-pointer"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {showAllChannels
+                      ? 'Show fewer channels'
+                      : `Show ${data.channels.length - 6} more`}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* My Learning Categories */}
           <div
             className="pt-2.5"
@@ -252,7 +338,7 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
                     to={`/category/${category.id}`}
                     onClick={isMobile ? onCloseMobile : undefined}
                     title={isCollapsed ? `${category.name} (${counts.total})` : undefined}
-                    className={`flex items-center rounded-lg px-2.5 py-1.5 text-[13px] transition-colors ${
+                    className={`flex items-center rounded-xl px-3 py-2 text-sm transition-colors ${
                       isCollapsed ? 'justify-center' : 'justify-between gap-2'
                     } ${
                       isActive
@@ -295,8 +381,8 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
               onClick={isMobile ? onCloseMobile : undefined}
               title={isCollapsed ? 'Settings' : undefined}
               className={({ isActive }) =>
-                `flex items-center rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
-                  isCollapsed ? 'justify-center' : 'gap-2.5'
+                `flex items-center rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${
+                  isCollapsed ? 'justify-center' : 'gap-3'
                 } ${
                   isActive
                     ? 'bg-zinc-900/8 text-zinc-950 dark:bg-white/10 dark:text-zinc-50'
@@ -307,7 +393,7 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
             >
               {({ isActive }) => (
                 <>
-                  <Settings className={`h-4 w-4 shrink-0 ${isActive ? 'text-rose-500' : 'opacity-80'}`} />
+                  <Settings className={`h-[18px] w-[18px] shrink-0 ${isActive ? 'text-rose-500' : 'opacity-80'}`} />
                   {!isCollapsed && <span>Settings</span>}
                 </>
               )}
@@ -465,7 +551,7 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
     <>
       <aside
         className={`hidden shrink-0 transition-[width] duration-200 ease-out lg:block ${
-          collapsed ? 'w-[68px]' : 'w-[256px]'
+          collapsed ? 'w-[72px]' : 'w-[260px]'
         }`}
         style={{
           backgroundColor: 'var(--bg-sidebar)',

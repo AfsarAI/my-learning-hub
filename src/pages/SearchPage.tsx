@@ -1,3 +1,4 @@
+import { motion } from 'framer-motion';
 import {
   AlertCircle,
   BookmarkPlus,
@@ -5,6 +6,7 @@ import {
   Clock,
   EyeOff,
   ExternalLink,
+  FolderKanban,
   FolderOpen,
   KeyRound,
   Layers,
@@ -21,6 +23,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
+import { CategorySelectWithCreate } from '../components/common/CategorySelectWithCreate';
 import { EmptyState } from '../components/common/EmptyState';
 import { VideoGridSkeleton } from '../components/common/Skeletons';
 import { useAuth } from '../context/AuthContext';
@@ -54,6 +57,7 @@ export function SearchPage() {
     sortedCategories,
     resolvedApi,
     getCategoryById,
+    getCategoryCounts,
     findSavedChannel,
     addVideo,
     toggleVideoWatchLater,
@@ -65,7 +69,7 @@ export function SearchPage() {
 
   const initialQuery = searchParams.get('q') ?? '';
   const initialMode: SearchMode =
-    searchParams.get('mode') === 'local' ? 'local' : 'youtube';
+    searchParams.get('mode') === 'youtube' ? 'youtube' : 'local';
 
   const [query, setQuery] = useState(initialQuery);
   const [mode, setMode] = useState<SearchMode>(initialMode);
@@ -84,7 +88,7 @@ export function SearchPage() {
   const [savedKeys, setSavedKeys] = useState<Set<string>>(new Set());
 
   const abortRef = useRef<AbortController | null>(null);
-  const lastInitialUrlQueryRef = useRef<string>('');
+  const lastFetchedSignatureRef = useRef<string>('');
 
   const runApiSearch = useCallback(
     async (term: string, filterType: YouTubeSearchType, bypassCache = false) => {
@@ -95,11 +99,13 @@ export function SearchPage() {
 
       setApiLoading(true);
       setApiError(null);
+      const cleanTerm = term.trim();
+      lastFetchedSignatureRef.current = `${cleanTerm}::${filterType}`;
 
       try {
         const output = await searchYouTubeApi({
           apiKey: resolvedApi.apiKey,
-          query: term.trim(),
+          query: cleanTerm,
           type: filterType,
           maxResults: 18,
           bypassCache,
@@ -120,28 +126,28 @@ export function SearchPage() {
     [resolvedApi.apiKey, scopeKey]
   );
 
-  // Sync URL query params (including when user submits from the top centered Header search bar)
+  // Sync URL query params (top Header search defaults to Tab 1 My Library for 0 API quota)
   useEffect(() => {
     const paramQ = searchParams.get('q') ?? '';
-    const paramMode: SearchMode = searchParams.get('mode') === 'local' ? 'local' : 'youtube';
+    const paramMode: SearchMode = searchParams.get('mode') === 'youtube' ? 'youtube' : 'local';
     if (paramQ) {
       setQuery(paramQ);
     }
     setMode(paramMode);
+    const sig = `${paramQ.trim()}::${searchType}`;
     if (
       paramQ.trim() &&
       paramMode === 'youtube' &&
       resolvedApi.apiKey &&
-      paramQ.trim() !== lastInitialUrlQueryRef.current
+      sig !== lastFetchedSignatureRef.current
     ) {
-      lastInitialUrlQueryRef.current = paramQ.trim();
       void runApiSearch(paramQ.trim(), searchType);
     }
   }, [searchParams, resolvedApi.apiKey, searchType, runApiSearch]);
 
   const localResults = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return { videos: [], playlists: [], channels: [] };
+    if (!q) return { videos: [], playlists: [], channels: [], categories: [] };
     return {
       videos: data.videos.filter(
         (v) =>
@@ -161,8 +167,13 @@ export function SearchPage() {
           c.description.toLowerCase().includes(q) ||
           (c.handle ?? '').toLowerCase().includes(q)
       ),
+      categories: sortedCategories.filter(
+        (cat) =>
+          cat.name.toLowerCase().includes(q) ||
+          cat.description.toLowerCase().includes(q)
+      ),
     };
-  }, [query, data.videos, data.playlists, data.channels]);
+  }, [query, data.videos, data.playlists, data.channels, sortedCategories]);
 
   const shortsHiddenCount = useMemo(
     () =>
@@ -183,10 +194,21 @@ export function SearchPage() {
     e.preventDefault();
     const trimmed = query.trim();
     if (!trimmed) return;
-    lastInitialUrlQueryRef.current = trimmed;
     setSearchParams({ q: trimmed, mode });
     if (mode === 'youtube' && resolvedApi.apiKey) {
       void runApiSearch(trimmed, searchType);
+    }
+  };
+
+  const handleSwitchMode = (nextMode: SearchMode) => {
+    setMode(nextMode);
+    const trimmed = query.trim();
+    if (trimmed) {
+      setSearchParams({ q: trimmed, mode: nextMode });
+      const sig = `${trimmed}::${searchType}`;
+      if (nextMode === 'youtube' && resolvedApi.apiKey && sig !== lastFetchedSignatureRef.current) {
+        void runApiSearch(trimmed, searchType);
+      }
     }
   };
 
@@ -382,7 +404,10 @@ export function SearchPage() {
   };
 
   const totalLocal =
-    localResults.videos.length + localResults.playlists.length + localResults.channels.length;
+    localResults.videos.length +
+    localResults.playlists.length +
+    localResults.channels.length +
+    localResults.categories.length;
 
   return (
     <div className="space-y-6 pb-10">
@@ -392,11 +417,11 @@ export function SearchPage() {
             Search
           </h1>
           <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
-            Search your saved library or explore YouTube videos, playlists, and channels directly in-app.
+            Search your saved library for free, or switch to live YouTube Search in-app.
           </p>
         </div>
 
-        {/* Segmented Toggle: My Library vs YouTube Search */}
+        {/* Animated Tabs: My Library vs YouTube Search */}
         <div
           className="inline-flex items-center rounded-xl border p-1"
           style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
@@ -406,29 +431,48 @@ export function SearchPage() {
             type="button"
             role="tab"
             aria-selected={mode === 'local'}
-            onClick={() => setMode('local')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-              mode === 'local'
-                ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
-                : 'hover:opacity-80'
-            }`}
-            style={mode === 'local' ? undefined : { color: 'var(--text-muted)' }}
+            onClick={() => handleSwitchMode('local')}
+            className="relative inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+            style={{ color: mode === 'local' ? 'var(--cta-text)' : 'var(--text-muted)' }}
           >
-            <FolderOpen className="h-3.5 w-3.5" />
-            My Library (Local)
+            {mode === 'local' && (
+              <motion.span
+                layoutId="search-mode-tab-pill"
+                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                className="absolute inset-0 rounded-lg"
+                style={{ backgroundColor: 'var(--cta-bg)' }}
+              />
+            )}
+            <FolderOpen className="relative z-10 h-3.5 w-3.5" />
+            <span className="relative z-10">My Library</span>
+            {query.trim() && (
+              <span className="font-mono-stats relative z-10 rounded-full bg-black/15 dark:bg-white/15 px-1.5 py-0.5 text-[11px]">
+                {totalLocal}
+              </span>
+            )}
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={mode === 'youtube'}
-            onClick={() => setMode('youtube')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-              mode === 'youtube' ? 'bg-rose-600 text-white' : 'hover:opacity-80'
-            }`}
-            style={mode === 'youtube' ? undefined : { color: 'var(--text-muted)' }}
+            onClick={() => handleSwitchMode('youtube')}
+            className="relative inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+            style={{ color: mode === 'youtube' ? '#ffffff' : 'var(--text-muted)' }}
           >
-            <PlayCircle className="h-3.5 w-3.5" />
-            YouTube Search (In-App)
+            {mode === 'youtube' && (
+              <motion.span
+                layoutId="search-mode-tab-pill"
+                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                className="absolute inset-0 rounded-lg bg-rose-600"
+              />
+            )}
+            <PlayCircle className="relative z-10 h-3.5 w-3.5" />
+            <span className="relative z-10">YouTube Search</span>
+            {mode === 'youtube' && visibleApiResults.length > 0 && (
+              <span className="font-mono-stats relative z-10 rounded-full bg-white/20 px-1.5 py-0.5 text-[11px]">
+                {visibleApiResults.length}
+              </span>
+            )}
           </button>
         </div>
       </div>
@@ -598,22 +642,15 @@ export function SearchPage() {
                     )}
                   </div>
 
-                  {sortedCategories.length > 0 && (
-                    <div className="flex items-center gap-2 text-xs">
-                      <span style={{ color: 'var(--text-muted)' }}>Save to category:</span>
-                      <select
-                        value={saveCategoryId}
-                        onChange={(e) => setSaveCategoryOverride(e.target.value)}
-                        className="input-field rounded-lg px-2.5 py-1.5 text-xs"
-                      >
-                        {sortedCategories.map((cat) => (
-                          <option key={cat.id} value={cat.id}>
-                            {cat.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span style={{ color: 'var(--text-muted)' }}>Save to category:</span>
+                    <CategorySelectWithCreate
+                      value={saveCategoryId}
+                      onChange={setSaveCategoryOverride}
+                      variant="compact"
+                      selectAriaLabel="Target category for saving results"
+                    />
+                  </div>
                 </div>
               )}
 
@@ -639,7 +676,7 @@ export function SearchPage() {
               )}
 
               {!apiLoading && visibleApiResults.length > 0 && (
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 sm:gap-6">
                   {visibleApiResults.map((result) => {
                     const key = `${result.type}-${result.id}`;
                     const alreadyInLibrary =
@@ -729,7 +766,7 @@ export function SearchPage() {
 
                         <div className="flex flex-1 flex-col justify-between p-4 gap-3">
                           <div>
-                            <div className="flex items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            <div className="flex items-center justify-between gap-2 text-xs sm:text-[13px]" style={{ color: 'var(--text-muted)' }}>
                               {result.channelId && result.type !== 'channel' ? (
                                 <Link
                                   to={`/channel/external/${result.channelId}`}
@@ -756,12 +793,12 @@ export function SearchPage() {
                               )}
                             </div>
 
-                            <h3 className="mt-1 line-clamp-2 text-sm font-semibold leading-snug" style={{ color: 'var(--text-primary)' }}>
+                            <h3 className="mt-1.5 line-clamp-2 text-[15px] sm:text-base font-semibold leading-snug" style={{ color: 'var(--text-primary)' }}>
                               {result.title}
                             </h3>
 
                             {result.description && (
-                              <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                              <p className="mt-1.5 line-clamp-2 text-[13px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                                 {result.description}
                               </p>
                             )}
@@ -846,27 +883,22 @@ export function SearchPage() {
 
       {/* Mode 2: My Library (Local) */}
       {mode === 'local' && (
-        <section className="space-y-3">
+        <section className="space-y-4">
           {!query.trim() ? (
             <EmptyState
               icon={FolderOpen}
               title="Search your local library"
-              description="Type keywords above to filter your saved playlists, videos, and channels stored in this browser."
+              description="Type keywords above to filter your saved playlists, videos, channels, and categories stored in this browser."
             />
           ) : totalLocal === 0 ? (
             <EmptyState
               icon={Search}
               title={`No saved items match "${query.trim()}"`}
-              description="Switch to 'YouTube Search (In-App)' above to find new educational playlists, videos, or channels."
+              description="Switch to 'YouTube Search' above to find new educational playlists, videos, or channels."
               action={
                 <button
                   type="button"
-                  onClick={() => {
-                    setMode('youtube');
-                    if (resolvedApi.apiKey) {
-                      void runApiSearch(query, searchType);
-                    }
-                  }}
+                  onClick={() => handleSwitchMode('youtube')}
                   className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
                 >
                   <PlayCircle className="h-3.5 w-3.5" />
@@ -875,58 +907,94 @@ export function SearchPage() {
               }
             />
           ) : (
-            <div className="surface-card rounded-xl divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-              {localResults.playlists.map((p) => (
-                <Link
-                  key={`pl-${p.id}`}
-                  to={`/watch/playlist/${p.id}`}
-                  className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  Found <strong>{totalLocal}</strong> match{totalLocal === 1 ? '' : 'es'} in your library
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchMode('youtube')}
+                  className="inline-flex items-center gap-1.5 font-semibold text-rose-500 hover:underline cursor-pointer"
                 >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <ListVideo className="h-4 w-4 shrink-0 text-rose-500" />
-                    <span className="truncate text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
-                      {p.title}
+                  <PlayCircle className="h-3.5 w-3.5" />
+                  Also search YouTube for &ldquo;{query.trim()}&rdquo;
+                </button>
+              </div>
+
+              <div className="surface-card rounded-2xl divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                {localResults.categories.map((cat) => {
+                  const counts = getCategoryCounts(cat.id);
+                  return (
+                    <Link
+                      key={`cat-${cat.id}`}
+                      to={`/category/${cat.id}`}
+                      className="flex items-center justify-between gap-3 px-4 py-3.5 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                    >
+                      <span className="flex items-center gap-3 min-w-0">
+                        <FolderKanban className="h-4.5 w-4.5 shrink-0 text-violet-500" />
+                        <span className="truncate text-sm sm:text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                          {cat.name}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-xs sm:text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                        Category • {counts.total} items
+                      </span>
+                    </Link>
+                  );
+                })}
+                {localResults.playlists.map((p) => (
+                  <Link
+                    key={`pl-${p.id}`}
+                    to={`/watch/playlist/${p.id}`}
+                    className="flex items-center justify-between gap-3 px-4 py-3.5 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <ListVideo className="h-4.5 w-4.5 shrink-0 text-rose-500" />
+                      <span className="truncate text-sm sm:text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {p.title}
+                      </span>
                     </span>
-                  </span>
-                  <span className="shrink-0 text-xs" style={{ color: 'var(--text-muted)' }}>
-                    {getCategoryById(p.categoryId)?.name ?? 'Playlist'}
-                  </span>
-                </Link>
-              ))}
-              {localResults.videos.map((v) => (
-                <Link
-                  key={`vid-${v.id}`}
-                  to={`/watch/video/${v.id}`}
-                  className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <PlaySquare className="h-4 w-4 shrink-0 text-emerald-500" />
-                    <span className="truncate text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
-                      {v.title}
+                    <span className="shrink-0 text-xs sm:text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                      {getCategoryById(p.categoryId)?.name ?? 'Playlist'}
                     </span>
-                  </span>
-                  <span className="shrink-0 text-xs" style={{ color: 'var(--text-muted)' }}>
-                    {getCategoryById(v.categoryId)?.name ?? 'Video'}
-                  </span>
-                </Link>
-              ))}
-              {localResults.channels.map((c) => (
-                <Link
-                  key={`ch-${c.id}`}
-                  to={`/channel/${c.id}`}
-                  className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Radio className="h-4 w-4 shrink-0 text-amber-500" />
-                    <span className="truncate text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
-                      {c.name}
+                  </Link>
+                ))}
+                {localResults.videos.map((v) => (
+                  <Link
+                    key={`vid-${v.id}`}
+                    to={`/watch/video/${v.id}`}
+                    className="flex items-center justify-between gap-3 px-4 py-3.5 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <PlaySquare className="h-4.5 w-4.5 shrink-0 text-emerald-500" />
+                      <span className="truncate text-sm sm:text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {v.title}
+                      </span>
                     </span>
-                  </span>
-                  <span className="shrink-0 text-xs" style={{ color: 'var(--text-muted)' }}>
-                    Explore Channel
-                  </span>
-                </Link>
-              ))}
+                    <span className="shrink-0 text-xs sm:text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                      {getCategoryById(v.categoryId)?.name ?? 'Video'}
+                    </span>
+                  </Link>
+                ))}
+                {localResults.channels.map((c) => (
+                  <Link
+                    key={`ch-${c.id}`}
+                    to={`/channel/${c.id}`}
+                    className="flex items-center justify-between gap-3 px-4 py-3.5 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <Radio className="h-4.5 w-4.5 shrink-0 text-amber-500" />
+                      <span className="truncate text-sm sm:text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {c.name}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-xs sm:text-[13px]" style={{ color: 'var(--text-muted)' }}>
+                      Explore Channel
+                    </span>
+                  </Link>
+                ))}
+              </div>
             </div>
           )}
         </section>

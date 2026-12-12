@@ -4,7 +4,13 @@ import { useLearning, useSyncStatus } from '../../context/LearningContext';
 import { formatRelativeTime } from '../../utils/format';
 
 export function SyncStatusPill() {
-  const { authMode, signInWithGoogle, isAuthenticating } = useAuth();
+  const {
+    authMode,
+    needsConsentRetry,
+    signInWithGoogle,
+    retrySignInWithConsent,
+    isAuthenticating,
+  } = useAuth();
   const { data } = useLearning();
   const {
     syncStatus,
@@ -53,13 +59,29 @@ export function SyncStatusPill() {
     return (
       <button
         type="button"
-        onClick={() => void handleReconnectDrive()}
+        onClick={() =>
+          void (needsConsentRetry ? retrySignInWithConsent() : handleReconnectDrive())
+        }
         disabled={isAuthenticating}
-        title={syncError || 'Google Drive session expired. Click to resume cloud sync.'}
-        className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-amber-500/40 bg-amber-500/12 px-2.5 py-1 text-[11px] font-semibold text-amber-500 transition-colors hover:bg-amber-500/20 cursor-pointer"
+        title={
+          needsConsentRetry
+            ? 'Click to enable Google Drive sync permission'
+            : syncError || 'Saved locally in IndexedDB • Click to refresh Drive sync'
+        }
+        className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors hover:opacity-90 cursor-pointer disabled:opacity-60"
+        style={{
+          borderColor: 'var(--border-subtle)',
+          backgroundColor: 'var(--bg-surface)',
+          color: 'var(--text-secondary)',
+        }}
       >
-        <AlertTriangle className="h-3 w-3 shrink-0" />
-        <span>Reconnect Drive</span>
+        <span
+          className={`h-1.5 w-1.5 rounded-full ${
+            needsConsentRetry ? 'bg-rose-500' : 'bg-zinc-400 dark:bg-zinc-500'
+          }`}
+        />
+        <span>{needsConsentRetry ? 'Drive permission needed' : 'Sync paused'}</span>
+        <RefreshCw className={`h-2.5 w-2.5 opacity-60 ${isAuthenticating ? 'animate-spin' : ''}`} />
       </button>
     );
   }

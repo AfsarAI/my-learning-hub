@@ -40,7 +40,7 @@ export function CategoryChipsBar({
         role="tab"
         aria-selected={selectedCategoryId === 'all'}
         onClick={() => onSelect('all')}
-        className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+        className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors cursor-pointer ${
           selectedCategoryId === 'all' ? '' : 'border hover:opacity-90'
         }`}
         style={
@@ -80,7 +80,7 @@ export function CategoryChipsBar({
             role="tab"
             aria-selected={active}
             onClick={() => onSelect(cat.id)}
-            className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+            className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors cursor-pointer ${
               active ? '' : 'border hover:opacity-90'
             }`}
             style={

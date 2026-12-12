@@ -160,7 +160,7 @@ export function VideoCard({
         )}
 
         {video.durationFormatted && (
-          <span className="font-mono-stats absolute right-2 bottom-2 rounded-md bg-black/85 px-1.5 py-0.5 text-[11px] font-medium text-zinc-100 backdrop-blur-xs">
+          <span className="font-mono-stats absolute right-2 bottom-2 rounded bg-black/85 px-1.5 py-0.5 text-xs font-medium text-white backdrop-blur-xs">
             {video.durationFormatted}
           </span>
         )}
@@ -196,14 +196,14 @@ export function VideoCard({
           <div className="min-w-0 flex-1">
             <Link to={`/watch/video/${video.id}`}>
               <h3
-                className="line-clamp-2 text-sm font-semibold leading-snug transition-colors group-hover:text-rose-500"
+                className="line-clamp-2 text-[15px] sm:text-base font-semibold leading-snug transition-colors group-hover:text-rose-500"
                 style={{ color: 'var(--text-primary)' }}
               >
                 {video.title}
               </h3>
             </Link>
 
-            <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+            <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px]" style={{ color: 'var(--text-muted)' }}>
               {video.channelTitle &&
                 (channelLink ? (
                   <Link
@@ -244,7 +244,7 @@ export function VideoCard({
             )}
 
             {video.description && (
-              <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+              <p className="mt-1.5 line-clamp-2 text-[13px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                 {video.description}
               </p>
             )}

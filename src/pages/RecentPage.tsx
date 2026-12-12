@@ -25,7 +25,7 @@ export function RecentPage() {
           description="Open any saved video or playlist in the embedded player to see it appear here for quick resuming."
         />
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 sm:gap-6">
           {recentItems.map((item) => {
             const category = getCategoryById(item.categoryId);
             const to = item.activeVideoId

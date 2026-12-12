@@ -121,6 +121,7 @@ export interface Channel {
 export interface DailyActivity {
   opened: number;
   completed: number;
+  studyMinutes?: number;
 }
 
 export interface VideoNote {

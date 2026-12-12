@@ -234,8 +234,9 @@ interface LearningContextValue {
   syncVideoById: (id: string) => Promise<Video | null>;
   syncMissingVideosMetadata: () => Promise<number>;
 
-  // Video Study Notes
+  // Video Study Notes & Real Study Time
   saveVideoNote: (videoId: string, content: string) => void;
+  recordStudyMinutes: (minutesDelta: number) => void;
 
   // Channels CRUD & API Sync
   addChannel: (input: CreateChannelInput) => { channel?: Channel; duplicate?: boolean; existing?: Channel };
@@ -275,7 +276,7 @@ function computeWorkspaceHash(payload: LearningHubData): string {
 
 function bumpActivity(
   log: LearningHubData['activityLog'],
-  field: 'opened' | 'completed',
+  field: 'opened' | 'completed' | 'studyMinutes',
   delta = 1
 ): LearningHubData['activityLog'] {
   const key = getLocalDateKey();
@@ -284,13 +285,13 @@ function bumpActivity(
     ...log,
     [key]: {
       ...prev,
-      [field]: Math.max(0, prev[field] + delta),
+      [field]: Math.max(0, (prev[field] ?? 0) + delta),
     },
   };
 }
 
 export function LearningProvider({ children }: { children: ReactNode }) {
-  const { authMode, user, getValidToken, reconnectDrive } = useAuth();
+  const { authMode, user, getValidToken, reconnectDrive, clearTokenGrant } = useAuth();
 
   const [data, setData] = useState<LearningHubData>(() => createInitialData());
   const [isInitialBootLoading, setIsInitialBootLoading] = useState(false);
@@ -327,6 +328,9 @@ export function LearningProvider({ children }: { children: ReactNode }) {
 
   const reconnectDriveRef = useRef(reconnectDrive);
   reconnectDriveRef.current = reconnectDrive;
+
+  const clearTokenGrantRef = useRef(clearTokenGrant);
+  clearTokenGrantRef.current = clearTokenGrant;
 
   const prevAuthModeRef = useRef(authMode);
   const guestUpgradeSnapshotRef = useRef<LearningHubData | null>(null);
@@ -403,6 +407,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         return true;
       } catch (err) {
         if (err instanceof DriveAuthError) {
+          clearTokenGrantRef.current();
           setSyncStatus('paused_token_expired');
           setSyncError(err.message);
         } else {
@@ -650,6 +655,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       } catch (err) {
         if (cancelled) return;
         if (err instanceof DriveAuthError) {
+          clearTokenGrantRef.current();
           setSyncStatus('paused_token_expired');
           setSyncError(err.message);
         } else {
@@ -1586,6 +1592,18 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     [commit]
   );
 
+  const recordStudyMinutes = useCallback(
+    (minutesDelta: number) => {
+      const clean = Math.round(minutesDelta);
+      if (!Number.isFinite(clean) || clean <= 0) return;
+      commit((prev) => ({
+        ...prev,
+        activityLog: bumpActivity(prev.activityLog, 'studyMinutes', clean),
+      }));
+    },
+    [commit]
+  );
+
   // Channels CRUD & API Sync
   const findSavedChannel = useCallback(
     (channelId?: string, channelUrl?: string): Channel | undefined => {
@@ -1880,6 +1898,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       syncVideoById,
       syncMissingVideosMetadata,
       saveVideoNote,
+      recordStudyMinutes,
       addChannel,
       updateChannel,
       deleteChannel,
@@ -1928,6 +1947,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       syncVideoById,
       syncMissingVideosMetadata,
       saveVideoNote,
+      recordStudyMinutes,
       addChannel,
       updateChannel,
       deleteChannel,

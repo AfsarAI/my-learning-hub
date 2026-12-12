@@ -3,7 +3,6 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { MainLayout } from './components/layout/MainLayout';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { FocusTimerProvider } from './context/FocusTimerContext';
 import { LearningProvider, useLearning } from './context/LearningContext';
 import { AuthPage } from './pages/AuthPage';
 import { CategoriesPage } from './pages/CategoriesPage';
@@ -20,6 +19,7 @@ import { SavedVideosPage } from './pages/SavedVideosPage';
 import { SearchPage } from './pages/SearchPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TermsPage } from './pages/TermsPage';
+import { UserDashboardPage } from './pages/UserDashboardPage';
 import { WatchLaterPage } from './pages/WatchLaterPage';
 
 function ProtectedWorkspace() {
@@ -33,6 +33,7 @@ function ProtectedWorkspace() {
     <MainLayout>
       <Routes>
         <Route path="/" element={<Dashboard />} />
+        <Route path="/my-dashboard" element={<UserDashboardPage />} />
         <Route path="/categories" element={<CategoriesPage />} />
         <Route path="/category/:id" element={<CategoryPage />} />
         <Route path="/playlists" element={<PlaylistsPage />} />
@@ -90,9 +91,7 @@ export function App() {
     <MotionConfig reducedMotion="user">
       <AuthProvider>
         <LearningProvider>
-          <FocusTimerProvider>
-            <AppRoutes />
-          </FocusTimerProvider>
+          <AppRoutes />
         </LearningProvider>
       </AuthProvider>
     </MotionConfig>

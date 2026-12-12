@@ -40,20 +40,21 @@ const TOUR_STEPS: TourStep[] = [
   },
   {
     id: 'search',
-    selector: '[data-tour="search"]',
-    title: 'Quick Search & Command Palette',
+    selector: '[data-tour="header-search"]',
+    fallbackSelector: '[data-tour="mobile-search-trigger"]',
+    title: 'Unified YouTube & Library Search',
     description:
-      'Search across your saved categories locally or run in-app YouTube searches without leaving your workspace. Press Ctrl/Cmd + K anytime to open the Command Palette.',
+      'Type right in the top YouTube-style search bar to filter your saved courses for free, or switch to live YouTube Search in-app. Press Ctrl/Cmd + K anytime for quick jump commands.',
     hint: 'Shortcut: Ctrl/Cmd + K from anywhere',
     icon: Search,
   },
   {
     id: 'add-actions',
     selector: '[data-tour="add-actions"]',
-    title: 'Import Full Playlists & Videos',
+    title: 'Add Playlists, Videos & Channels',
     description:
-      'Paste any YouTube playlist URL to load its structured lesson queue cleanly, or save individual lectures for focused playback with progress checkboxes and study notes.',
-    hint: 'Supports youtube.com, youtu.be & playlist URLs',
+      'Use + Add in the top bar to sync a full playlist, save an individual video, or follow an educational channel — even creating new categories inline as you save.',
+    hint: 'Supports youtube.com, youtu.be & @handles',
     icon: Plus,
   },
   {
@@ -69,19 +70,19 @@ const TOUR_STEPS: TourStep[] = [
     id: 'sidebar-nav',
     selector: '[data-tour="sidebar-nav"]',
     fallbackSelector: '[data-tour="mobile-menu-trigger"]',
-    title: 'Dedicated Study Views',
+    title: 'Sidebar Channels & Study Views',
     description:
-      'Jump straight into Saved Playlists, Videos, Channels, Watch Later, Recently Watched, and Favorites from the sidebar navigation.',
+      'Jump straight into saved Channels from the left sidebar just like YouTube Subscriptions, or browse Watch Later, Recently Watched, Favorites, and Saved Playlists.',
     hint: 'Collapsible sidebar on desktop • Drawer on mobile',
     icon: PanelLeft,
   },
   {
     id: 'streaks-analytics',
-    selector: '[data-tour="streaks-analytics"]',
-    title: 'Study Streaks & Progress Analytics',
+    selector: '[data-tour="account-menu-trigger"]',
+    title: 'My Study Dashboard & Streaks',
     description:
-      'Track daily study consistency on your 16-week activity heatmap, watch streaks grow, and monitor completion progress across every subject.',
-    hint: '100% real data from lessons you open & complete',
+      'Open your User Profile menu (or Library in the sidebar) to view My Study Dashboard — tracking real study hours, daily streaks, 20-week consistency heatmaps, and course charts.',
+    hint: '100% real data from lessons you watch & complete',
     icon: Flame,
   },
   {

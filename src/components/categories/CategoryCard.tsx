@@ -112,14 +112,14 @@ export function CategoryCard({
 
         <Link to={`/category/${category.id}`} className="block">
           <h3
-            className="mt-4 text-[15px] font-semibold tracking-tight transition-colors group-hover:underline decoration-zinc-500/40 underline-offset-4"
+            className="mt-4 text-base font-bold tracking-tight transition-colors group-hover:underline decoration-zinc-500/40 underline-offset-4"
             style={{ color: 'var(--text-primary)' }}
           >
             {category.name}
           </h3>
         </Link>
         {category.description && (
-          <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+          <p className="mt-1.5 line-clamp-2 text-[13px] sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
             {category.description}
           </p>
         )}

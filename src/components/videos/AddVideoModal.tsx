@@ -6,6 +6,7 @@ import { fetchVideoMetadata, type FetchedVideoMetadata } from '../../services/yo
 import type { Video } from '../../types';
 import { formatPublishedRelative, formatViewCount } from '../../utils/format';
 import { extractVideoId, getVideoThumbnailUrl } from '../../utils/youtubeUrlParser';
+import { CategorySelectWithCreate } from '../common/CategorySelectWithCreate';
 import { Modal } from '../common/Modal';
 
 interface AddVideoModalProps {
@@ -32,9 +33,22 @@ export function AddVideoModal({
   const [error, setError] = useState('');
   const [fetching, setFetching] = useState(false);
   const lastAutoFetchedIdRef = useRef<string>('');
+  const wasOpenRef = useRef(false);
+  const lastEditIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      lastEditIdRef.current = null;
+      return;
+    }
+    const editId = editingVideo?.id ?? null;
+    const justOpened = !wasOpenRef.current;
+    const targetChanged = editId !== lastEditIdRef.current;
+    wasOpenRef.current = true;
+    lastEditIdRef.current = editId;
+    if (!justOpened && !targetChanged) return;
+
     if (editingVideo) {
       setUrlInput(`https://www.youtube.com/watch?v=${editingVideo.videoId}`);
       setTitle(editingVideo.title);
@@ -298,19 +312,12 @@ export function AddVideoModal({
           <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
             Category *
           </label>
-          <select
+          <CategorySelectWithCreate
             value={categoryId}
-            onChange={(e) => setCategoryId(e.target.value)}
+            onChange={setCategoryId}
             disabled={fetching}
-            className="input-field w-full rounded-lg px-3 py-2 text-sm"
-          >
-            {sortedCategories.length === 0 && <option value="">No categories available</option>}
-            {sortedCategories.map((cat) => (
-              <option key={cat.id} value={cat.id}>
-                {cat.name}
-              </option>
-            ))}
-          </select>
+            selectAriaLabel="Video category"
+          />
         </div>
 
         <div>

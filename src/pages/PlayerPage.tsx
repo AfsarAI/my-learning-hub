@@ -26,8 +26,8 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
+import { CategorySelectWithCreate } from '../components/common/CategorySelectWithCreate';
 import { EmptyState } from '../components/common/EmptyState';
-import { FocusTimerPill } from '../components/common/FocusTimerPill';
 import { YouTubePlayer } from '../components/player/YouTubePlayer';
 import { useLearning } from '../context/LearningContext';
 import { fetchPlaylistWithItems, fetchVideoMetadata } from '../services/youtubeApiService';
@@ -77,6 +77,7 @@ export function PlayerPage() {
     togglePlaylistItemCompleted,
     syncPlaylistById,
     saveVideoNote,
+    recordStudyMinutes,
     addVideo,
     addPlaylist,
     updateSettings,
@@ -203,6 +204,58 @@ export function PlayerPage() {
   }, [playlistItems, activePlaylistVideoId]);
 
   const activePlaylistItem = activePlaylistIndex >= 0 ? playlistItems[activePlaylistIndex] : null;
+
+  // Record real study minutes strictly while tab is visible on PlayerPage (60s increments, never triggers sync loops)
+  const isPlayableRoute = Boolean(
+    id &&
+      ((isSavedVideo && savedVideo) ||
+        (isSavedPlaylist && savedPlaylist) ||
+        isExternalVideo ||
+        isExternalPlaylist)
+  );
+
+  useEffect(() => {
+    if (!isPlayableRoute) return;
+
+    let accumulatedMs = 0;
+    let activeSinceMs: number | null =
+      document.visibilityState === 'visible' ? Date.now() : null;
+
+    const harvestAndCommit = (isUnmount = false) => {
+      if (activeSinceMs !== null) {
+        accumulatedMs += Math.max(0, Date.now() - activeSinceMs);
+        activeSinceMs = document.visibilityState === 'visible' && !isUnmount ? Date.now() : null;
+      }
+      if (accumulatedMs >= 60_000) {
+        const wholeMinutes = Math.floor(accumulatedMs / 60_000);
+        accumulatedMs -= wholeMinutes * 60_000;
+        recordStudyMinutes(wholeMinutes);
+      } else if (isUnmount && accumulatedMs >= 30_000) {
+        accumulatedMs = 0;
+        recordStudyMinutes(1);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        activeSinceMs = Date.now();
+      } else {
+        harvestAndCommit(false);
+        activeSinceMs = null;
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      harvestAndCommit(false);
+    }, 30_000);
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      harvestAndCommit(true);
+    };
+  }, [isPlayableRoute, id, recordStudyMinutes]);
 
   // Record access timestamp strictly ONCE per (type, id, activePlaylistVideoId) change
   const lastRecordedAccessKeyRef = useRef<string | null>(null);
@@ -653,8 +706,8 @@ export function PlayerPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {(isExternalVideo || isExternalPlaylist) && sortedCategories.length > 0 && (
-              <div className="flex items-center gap-1.5">
+            {(isExternalVideo || isExternalPlaylist) && (
+              <div className="flex flex-wrap items-center gap-1.5">
                 {savedNowId || alreadySavedVideo || alreadySavedPlaylist ? (
                   <Link
                     to={`/watch/${isExternalVideo ? 'video' : 'playlist'}/${
@@ -667,22 +720,17 @@ export function PlayerPage() {
                   </Link>
                 ) : (
                   <>
-                    <select
-                      value={saveCategoryId}
-                      onChange={(e) => setSaveCategoryId(e.target.value)}
-                      className="input-field rounded-lg px-2.5 py-1.5 text-xs"
-                      aria-label="Category to save into"
-                    >
-                      {sortedCategories.map((cat) => (
-                        <option key={cat.id} value={cat.id}>
-                          {cat.name}
-                        </option>
-                      ))}
-                    </select>
+                    <CategorySelectWithCreate
+                      value={saveCategoryId || sortedCategories[0]?.id || ''}
+                      onChange={setSaveCategoryId}
+                      variant="compact"
+                      selectAriaLabel="Category to save into"
+                    />
                     <button
                       type="button"
+                      disabled={!(saveCategoryId || sortedCategories[0]?.id)}
                       onClick={handleSaveExternal}
-                      className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                      className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
                     >
                       <BookmarkPlus className="h-3.5 w-3.5" />
                       Save to Category
@@ -691,8 +739,6 @@ export function PlayerPage() {
                 )}
               </div>
             )}
-
-            <FocusTimerPill />
 
             <button
               type="button"

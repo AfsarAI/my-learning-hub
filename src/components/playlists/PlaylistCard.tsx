@@ -148,7 +148,7 @@ export function PlaylistCard({
             </span>
           )}
 
-          <span className="font-mono-stats absolute right-2 bottom-2 inline-flex items-center gap-1.5 rounded-md bg-black/85 px-2 py-0.5 text-[11px] font-medium text-zinc-100 backdrop-blur-xs">
+          <span className="font-mono-stats absolute right-2 bottom-2 inline-flex items-center gap-1.5 rounded bg-black/85 px-2 py-0.5 text-xs font-medium text-white backdrop-blur-xs">
             <ListVideo className="h-3 w-3 text-rose-400" />
             {totalCount > 0 ? `${totalCount} videos` : 'Playlist'}
             {totalDurationSec > 0 && ` • ${formatTotalDuration(totalDurationSec)}`}
@@ -179,13 +179,13 @@ export function PlaylistCard({
                 (matchedSavedChannel ? (
                   <Link
                     to={`/channel/${matchedSavedChannel.id}`}
-                    className="truncate text-[11px] font-medium hover:underline"
+                    className="truncate text-[13px] font-medium hover:underline"
                     style={{ color: 'var(--text-secondary)' }}
                   >
                     {playlist.channelTitle}
                   </Link>
                 ) : (
-                  <span className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  <span className="truncate text-[13px]" style={{ color: 'var(--text-muted)' }}>
                     {playlist.channelTitle}
                   </span>
                 ))}
@@ -193,7 +193,7 @@ export function PlaylistCard({
 
             <Link to={`/watch/playlist/${playlist.id}`}>
               <h3
-                className="mt-2 line-clamp-2 text-sm font-semibold leading-snug transition-colors group-hover:text-rose-500"
+                className="mt-2 line-clamp-2 text-[15px] sm:text-base font-semibold leading-snug transition-colors group-hover:text-rose-500"
                 style={{ color: 'var(--text-primary)' }}
               >
                 {playlist.title}
@@ -201,7 +201,7 @@ export function PlaylistCard({
             </Link>
 
             {playlist.description && (
-              <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+              <p className="mt-1.5 line-clamp-2 text-[13px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                 {playlist.description}
               </p>
             )}

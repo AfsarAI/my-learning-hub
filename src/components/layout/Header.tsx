@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  BarChart3,
   ChevronDown,
   Compass,
   Keyboard,
@@ -19,10 +20,9 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useLearning } from '../../context/LearningContext';
-import { FocusTimerPill } from '../common/FocusTimerPill';
 import { SyncStatusPill } from '../common/SyncStatusPill';
 
 interface HeaderProps {
@@ -48,13 +48,25 @@ export function Header({
     openTour,
   } = useLearning();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [headerSearch, setHeaderSearch] = useState('');
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
 
   const addMenuRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const desktopSearchInputRef = useRef<HTMLInputElement>(null);
+  const mobileSearchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (location.pathname === '/search') {
+      const params = new URLSearchParams(location.search);
+      const q = params.get('q') ?? '';
+      if (q) setHeaderSearch(q);
+    }
+  }, [location.pathname, location.search]);
 
   useEffect(() => {
     if (!accountMenuOpen && !addMenuOpen) return;
@@ -98,17 +110,19 @@ export function Header({
       setCommandPaletteOpen(true);
       return;
     }
-    navigate(`/search?q=${encodeURIComponent(q)}&mode=youtube`);
+    setMobileSearchOpen(false);
+    navigate(`/search?q=${encodeURIComponent(q)}`);
   };
 
   return (
     <header
-      className="sticky top-0 z-30 flex h-15 items-center justify-between gap-2 sm:gap-4 px-3.5 backdrop-blur-md sm:px-6 lg:px-8"
+      className="sticky top-0 z-30 backdrop-blur-md"
       style={{
-        backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 84%, transparent)',
+        backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 88%, transparent)',
         borderBottom: '1px solid var(--border-subtle)',
       }}
     >
+      <div className="flex h-16 items-center justify-between gap-2 sm:gap-4 px-3.5 sm:px-6 lg:px-8">
       {/* Left: Mobile Drawer + Brand */}
       <div className="flex items-center gap-2 shrink-0">
         <button
@@ -145,7 +159,8 @@ export function Header({
       {/* Center: YouTube-Style Centered Search Bar */}
       <form
         onSubmit={handleHeaderSearchSubmit}
-        className="hidden sm:flex flex-1 max-w-xl items-center mx-auto"
+        data-tour="header-search"
+        className="hidden sm:flex flex-1 max-w-2xl items-center mx-auto"
         role="search"
         aria-label="Search library or YouTube"
       >
@@ -157,10 +172,11 @@ export function Header({
           }}
         >
           <Search
-            className="ml-3.5 h-3.5 w-3.5 shrink-0 opacity-65"
+            className="ml-4 h-4 w-4 shrink-0 opacity-65"
             style={{ color: 'var(--text-muted)' }}
           />
           <input
+            ref={desktopSearchInputRef}
             id="header-search-input"
             name="headerSearch"
             aria-label="Search your library or YouTube"
@@ -168,25 +184,28 @@ export function Header({
             value={headerSearch}
             onChange={(e) => setHeaderSearch(e.target.value)}
             placeholder="Search your library or YouTube..."
-            className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 text-xs sm:text-[13px] focus:outline-none"
+            className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm focus:outline-none"
             style={{ color: 'var(--text-primary)' }}
           />
           {headerSearch && (
             <button
               type="button"
-              onClick={() => setHeaderSearch('')}
+              onClick={() => {
+                setHeaderSearch('');
+                desktopSearchInputRef.current?.focus();
+              }}
               aria-label="Clear search"
               className="mr-1 rounded-full p-1 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
               style={{ color: 'var(--text-muted)' }}
             >
-              <X className="h-3 w-3" />
+              <X className="h-3.5 w-3.5" />
             </button>
           )}
           <button
             type="button"
             onClick={() => setCommandPaletteOpen(true)}
             title="Open Command Palette (Ctrl+K)"
-            className="font-mono-stats hidden md:inline-flex items-center rounded-full border px-2 py-0.5 mr-1 text-[10px] hover:opacity-80 cursor-pointer"
+            className="font-mono-stats hidden md:inline-flex items-center rounded-full border px-2 py-0.5 mr-1.5 text-[11px] hover:opacity-80 cursor-pointer"
             style={{
               borderColor: 'var(--border-subtle)',
               backgroundColor: 'var(--bg-canvas)',
@@ -197,26 +216,36 @@ export function Header({
           </button>
           <button
             type="submit"
-            title="Search YouTube"
+            title="Search"
             aria-label="Submit search"
-            className="flex h-8 w-10 items-center justify-center rounded-r-full border-l transition-colors hover:bg-black/5 dark:hover:bg-white/6 cursor-pointer"
+            className="flex h-9 w-12 items-center justify-center rounded-r-full border-l transition-colors hover:bg-black/5 dark:hover:bg-white/6 cursor-pointer"
             style={{
               borderColor: 'var(--border-subtle)',
               color: 'var(--text-secondary)',
             }}
           >
-            <Search className="h-3.5 w-3.5" />
+            <Search className="h-4 w-4" />
           </button>
         </div>
       </form>
 
       {/* Right: Compact Action Controls */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-        {/* Mobile Quick Search Trigger */}
+        {/* Mobile Quick Search Toggle */}
         <button
           type="button"
-          onClick={() => setCommandPaletteOpen(true)}
+          data-tour="mobile-search-trigger"
+          onClick={() => {
+            setMobileSearchOpen((prev) => {
+              const next = !prev;
+              if (next) {
+                window.setTimeout(() => mobileSearchInputRef.current?.focus(), 30);
+              }
+              return next;
+            });
+          }}
           aria-label="Search library or YouTube"
+          aria-expanded={mobileSearchOpen}
           className="btn-secondary rounded-lg p-2 sm:hidden cursor-pointer"
         >
           <Search className="h-4 w-4" />
@@ -228,7 +257,7 @@ export function Header({
         </div>
 
         {/* + Add Menu (Video / Playlist / Channel) */}
-        <div ref={addMenuRef} className="relative">
+        <div ref={addMenuRef} data-tour="add-actions" className="relative">
           <button
             type="button"
             onClick={() => setAddMenuOpen((prev) => !prev)}
@@ -312,10 +341,6 @@ export function Header({
           </AnimatePresence>
         </div>
 
-        <div className="hidden md:block">
-          <FocusTimerPill />
-        </div>
-
         <button
           type="button"
           onClick={toggleTheme}
@@ -371,6 +396,25 @@ export function Header({
               </div>
 
               <div className="py-1 space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    navigate('/my-dashboard');
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors hover:bg-black/5 dark:hover:bg-white/6 cursor-pointer"
+                  style={{ color: 'var(--text-primary)' }}
+                  role="menuitem"
+                >
+                  <BarChart3 className="h-3.5 w-3.5 text-rose-500" />
+                  My Study Dashboard
+                </button>
+
+                <div
+                  className="my-1 border-t"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                />
+
                 {authMode === 'guest' && (
                   <>
                     <button
@@ -480,6 +524,43 @@ export function Header({
           )}
         </div>
       </div>
+      </div>
+
+      {/* Expandable Mobile Search Row (<640px) */}
+      {mobileSearchOpen && (
+        <form
+          onSubmit={handleHeaderSearchSubmit}
+          className="flex items-center gap-2 border-t px-3.5 py-2.5 sm:hidden"
+          style={{ borderColor: 'var(--border-subtle)' }}
+          role="search"
+          aria-label="Mobile search"
+        >
+          <div
+            className="flex flex-1 items-center rounded-full border px-3 py-1.5"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+            }}
+          >
+            <Search className="mr-2 h-3.5 w-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+            <input
+              ref={mobileSearchInputRef}
+              type="text"
+              value={headerSearch}
+              onChange={(e) => setHeaderSearch(e.target.value)}
+              placeholder="Search your library or YouTube..."
+              className="min-w-0 flex-1 bg-transparent text-sm focus:outline-none"
+              style={{ color: 'var(--text-primary)' }}
+            />
+          </div>
+          <button
+            type="submit"
+            className="btn-primary shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold cursor-pointer"
+          >
+            Search
+          </button>
+        </form>
+      )}
     </header>
   );
 }

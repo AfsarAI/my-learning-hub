@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  BarChart3,
   Clock,
   Compass,
   FolderOpen,
@@ -17,13 +18,11 @@ import {
   Search,
   Settings,
   Sun,
-  Timer,
   Tv,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { useFocusTimer } from '../../context/FocusTimerContext';
 import { useLearning, useSyncStatus } from '../../context/LearningContext';
 
 interface CommandPaletteProps {
@@ -52,7 +51,6 @@ export function CommandPalette({ onOpenAddPlaylist, onOpenAddVideo }: CommandPal
     updateSettings,
   } = useLearning();
   const { syncNow } = useSyncStatus();
-  const { running, toggleRunning } = useFocusTimer();
   const navigate = useNavigate();
 
   const [query, setQuery] = useState('');
@@ -97,14 +95,6 @@ export function CommandPalette({ onOpenAddPlaylist, onOpenAddVideo }: CommandPal
         onSelect: closeAnd(onOpenAddVideo),
       },
       {
-        id: 'act-focus-timer',
-        group: 'Actions',
-        title: running ? 'Pause Focus Timer' : 'Start 25m Focus Timer',
-        subtitle: 'Distraction-free study sprint timer',
-        icon: Timer,
-        onSelect: closeAnd(toggleRunning),
-      },
-      {
         id: 'act-toggle-theme',
         group: 'Actions',
         title: isDark ? 'Switch to Light Theme' : 'Switch to Dark Theme',
@@ -146,6 +136,7 @@ export function CommandPalette({ onOpenAddPlaylist, onOpenAddVideo }: CommandPal
 
     const navRoutes: { path: string; title: string; icon: typeof LayoutDashboard }[] = [
       { path: '/', title: 'Dashboard', icon: LayoutDashboard },
+      { path: '/my-dashboard', title: 'My Study Dashboard', icon: BarChart3 },
       { path: '/search', title: 'Search YouTube & Library', icon: Search },
       { path: '/categories', title: 'All Learning Categories', icon: FolderOpen },
       { path: '/playlists', title: 'My Playlists', icon: ListVideo },
@@ -223,12 +214,10 @@ export function CommandPalette({ onOpenAddPlaylist, onOpenAddVideo }: CommandPal
     onOpenAddPlaylist,
     onOpenAddVideo,
     openTour,
-    running,
     setCommandPaletteOpen,
     setShortcutsOpen,
     sortedCategories,
     syncNow,
-    toggleRunning,
     updateSettings,
   ]);
 

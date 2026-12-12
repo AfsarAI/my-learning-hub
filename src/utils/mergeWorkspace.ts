@@ -155,6 +155,9 @@ export function mergeWorkspaces(
       ? {
           opened: Math.max(prev.opened, entry.opened),
           completed: Math.max(prev.completed, entry.completed),
+          ...(Math.max(prev.studyMinutes ?? 0, entry.studyMinutes ?? 0) > 0
+            ? { studyMinutes: Math.max(prev.studyMinutes ?? 0, entry.studyMinutes ?? 0) }
+            : {}),
         }
       : entry;
   }

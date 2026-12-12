@@ -1,13 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
-  CloudOff,
   Compass,
   Loader2,
   LogIn,
   LogOut,
-  RefreshCw,
-  ShieldAlert,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -31,9 +28,7 @@ export function MainLayout({ children }: MainLayoutProps) {
   const {
     authMode,
     isAuthenticating,
-    needsConsentRetry,
     signInWithGoogle,
-    retrySignInWithConsent,
     exitGuestMode,
   } = useAuth();
   const {
@@ -48,8 +43,6 @@ export function MainLayout({ children }: MainLayoutProps) {
   const {
     isInitialBootLoading,
     hasHydratedOnce,
-    syncStatus,
-    handleReconnectDrive,
   } = useSyncStatus();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [addCategoryOpen, setAddCategoryOpen] = useState(false);
@@ -137,54 +130,6 @@ export function MainLayout({ children }: MainLayoutProps) {
                   Exit Guest
                 </button>
               </div>
-            </div>
-          </div>
-        )}
-
-        {/* Authenticated Reload / Paused Sync One-Click Reconnect Bar */}
-        {authMode === 'authenticated' && syncStatus === 'paused_token_expired' && (
-          <div
-            className={`border-b px-4 py-2 text-xs sm:px-6 lg:px-8 ${
-              needsConsentRetry
-                ? 'border-rose-500/25 bg-rose-500/8'
-                : 'border-amber-500/25 bg-amber-500/8'
-            }`}
-          >
-            <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-2">
-              <div
-                className={`flex items-center gap-2 ${
-                  needsConsentRetry
-                    ? 'text-rose-500'
-                    : 'text-amber-600 dark:text-amber-300'
-                }`}
-              >
-                {needsConsentRetry ? (
-                  <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-                ) : (
-                  <CloudOff className="h-3.5 w-3.5 shrink-0" />
-                )}
-                <span>
-                  {needsConsentRetry
-                    ? 'Google Drive permission box was unchecked — grant Drive access to sync your workspace.'
-                    : 'Drive sync paused — your workspace loaded safely from local cache. Reconnect to sync changes.'}
-                </span>
-              </div>
-
-              <button
-                type="button"
-                disabled={isAuthenticating}
-                onClick={() =>
-                  void (needsConsentRetry ? retrySignInWithConsent() : handleReconnectDrive())
-                }
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-60 ${
-                  needsConsentRetry
-                    ? 'bg-rose-600 text-white hover:bg-rose-700'
-                    : 'bg-amber-500/20 text-amber-600 dark:text-amber-300 hover:bg-amber-500/30'
-                }`}
-              >
-                <RefreshCw className={`h-3 w-3 ${isAuthenticating ? 'animate-spin' : ''}`} />
-                {needsConsentRetry ? 'Grant Drive Permission' : 'Reconnect Drive'}
-              </button>
             </div>
           </div>
         )}

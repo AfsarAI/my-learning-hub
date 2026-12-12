@@ -1,6 +1,6 @@
 import type { Category, Settings } from '../types';
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'dark',

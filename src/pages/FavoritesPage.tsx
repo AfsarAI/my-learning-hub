@@ -150,7 +150,7 @@ export function FavoritesPage() {
                 <ListVideo className="h-4 w-4 text-rose-500" />
                 Favorite Playlists ({favPlaylists.length})
               </h2>
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 sm:gap-6">
                 {favPlaylists.map((playlist) => (
                   <PlaylistCard
                     key={playlist.id}
@@ -171,7 +171,7 @@ export function FavoritesPage() {
                 <PlaySquare className="h-4 w-4 text-emerald-500" />
                 Favorite Videos ({favVideos.length})
               </h2>
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 sm:gap-6">
                 {favVideos.map((video) => (
                   <VideoCard
                     key={video.id}

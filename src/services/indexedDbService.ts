@@ -12,6 +12,7 @@ import { validateImportedData } from '../utils/validation';
 const UI_PREFS_KEY = 'my_learning_hub_ui_prefs';
 const LAST_ACCOUNT_KEY = 'my_learning_hub_last_account';
 const ACTIVE_PROFILE_KEY = 'my_learning_hub_active_profile';
+const OAUTH_GRANT_KEY = 'my_learning_hub_oauth_grant';
 const GUEST_SESSION_KEY = 'my_learning_hub_guest_workspace';
 const GUEST_ACTIVE_KEY = 'my_learning_hub_guest_active';
 const GUEST_TOUR_KEY = 'my_learning_hub_guest_tour_done';
@@ -274,6 +275,58 @@ export function saveActiveUserProfile(account: RememberedAccount): void {
 export function clearActiveUserProfile(): void {
   try {
     window.localStorage.removeItem(ACTIVE_PROFILE_KEY);
+    window.localStorage.removeItem(OAUTH_GRANT_KEY);
+  } catch {
+    // Ignore errors
+  }
+}
+
+export interface PersistedOAuthGrant {
+  sub: string;
+  accessToken: string;
+  expiresAt: number;
+}
+
+export function loadPersistedTokenGrant(userSub: string): PersistedOAuthGrant | null {
+  if (!userSub) return null;
+  try {
+    const raw = window.localStorage.getItem(OAUTH_GRANT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedOAuthGrant>;
+    if (
+      parsed.sub !== userSub ||
+      typeof parsed.accessToken !== 'string' ||
+      !parsed.accessToken ||
+      typeof parsed.expiresAt !== 'number' ||
+      Date.now() >= parsed.expiresAt - 60_000
+    ) {
+      window.localStorage.removeItem(OAUTH_GRANT_KEY);
+      return null;
+    }
+    return {
+      sub: parsed.sub,
+      accessToken: parsed.accessToken,
+      expiresAt: parsed.expiresAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function savePersistedTokenGrant(grant: PersistedOAuthGrant): void {
+  if (!grant.sub || !grant.accessToken || Date.now() >= grant.expiresAt - 60_000) {
+    return;
+  }
+  try {
+    window.localStorage.setItem(OAUTH_GRANT_KEY, JSON.stringify(grant));
+  } catch {
+    // Ignore localStorage quota errors
+  }
+}
+
+export function clearPersistedTokenGrant(): void {
+  try {
+    window.localStorage.removeItem(OAUTH_GRANT_KEY);
   } catch {
     // Ignore errors
   }

@@ -127,7 +127,7 @@ export function ChannelCard({ channel, category, onEdit, onDelete }: ChannelCard
 
             <Link to={`/channel/${channel.id}`} className="block">
               <h3
-                className="truncate text-[15px] font-bold tracking-tight transition-colors group-hover:text-rose-500"
+                className="truncate text-base font-bold tracking-tight transition-colors group-hover:text-rose-500"
                 style={{ color: 'var(--text-primary)' }}
               >
                 {channel.name}
@@ -135,13 +135,13 @@ export function ChannelCard({ channel, category, onEdit, onDelete }: ChannelCard
             </Link>
 
             {(channel.handle || statsParts.length > 0) && (
-              <p className="mt-0.5 truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              <p className="mt-0.5 truncate text-[13px]" style={{ color: 'var(--text-muted)' }}>
                 {[channel.handle, ...statsParts].filter(Boolean).join(' • ')}
               </p>
             )}
 
             {channel.description && (
-              <p className="mt-2 line-clamp-2 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              <p className="mt-2 line-clamp-2 text-[13px] sm:text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                 {channel.description}
               </p>
             )}

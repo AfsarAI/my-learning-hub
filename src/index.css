@@ -33,14 +33,14 @@
 
 .dark {
   color-scheme: dark;
-  --bg-canvas: #09090b;
-  --bg-surface: #141418;
-  --bg-card: #141418;
-  --bg-elevated: #111115;
-  --bg-surface-hover: #1b1b22;
-  --bg-sidebar: #0e0e12;
-  --border-subtle: rgba(255, 255, 255, 0.075);
-  --border-strong: rgba(255, 255, 255, 0.16);
+  --bg-canvas: #0f0f0f;
+  --bg-surface: #18181b;
+  --bg-card: #18181b;
+  --bg-elevated: #141417;
+  --bg-surface-hover: #222227;
+  --bg-sidebar: #0f0f12;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.17);
   --text-primary: #fafafa;
   --text-secondary: #a1a1aa;
   --text-muted: #71717a;

@@ -9,24 +9,24 @@ export function ContinueLearning({ categoryFilter = 'all' }: { categoryFilter?: 
     categoryFilter === 'all'
       ? recentItems
       : recentItems.filter((item) => item.categoryId === categoryFilter)
-  ).slice(0, 4);
+  ).slice(0, 6);
 
   if (displayItems.length === 0) {
     return null;
   }
 
   return (
-    <section className="space-y-3.5">
+    <section className="space-y-4">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <History className="h-4 w-4 text-rose-500" />
-          <h2 className="text-sm font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+          <History className="h-4.5 w-4.5 text-rose-500" />
+          <h2 className="text-base sm:text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
             Continue Learning
           </h2>
         </div>
         <Link
           to="/recent"
-          className="inline-flex items-center gap-1 text-xs font-medium hover:underline"
+          className="inline-flex items-center gap-1 text-xs sm:text-sm font-medium hover:underline"
           style={{ color: 'var(--text-secondary)' }}
         >
           View history
@@ -34,7 +34,7 @@ export function ContinueLearning({ categoryFilter = 'all' }: { categoryFilter?: 
         </Link>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 sm:gap-6">
         {displayItems.map((item) => {
           const category = getCategoryById(item.categoryId);
           const to = item.activeVideoId
@@ -79,24 +79,24 @@ export function ContinueLearning({ categoryFilter = 'all' }: { categoryFilter?: 
                 )}
               </div>
 
-              <div className="p-3.5 flex flex-1 flex-col justify-between gap-2">
+              <div className="p-4 flex flex-1 flex-col justify-between gap-2.5">
                 <div>
-                  <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                  <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                     {category?.name ?? 'Uncategorized'}
                   </span>
                   <h3
-                    className="mt-0.5 line-clamp-2 text-xs font-semibold leading-snug"
+                    className="mt-1 line-clamp-2 text-[15px] sm:text-base font-semibold leading-snug transition-colors group-hover:text-rose-500"
                     style={{ color: 'var(--text-primary)' }}
                   >
                     {item.title}
                   </h3>
                   {item.subtitle && (
-                    <p className="mt-1 truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    <p className="mt-1 truncate text-[13px]" style={{ color: 'var(--text-muted)' }}>
                       {item.subtitle}
                     </p>
                   )}
                 </div>
-                <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                <div className="flex items-center justify-between text-xs pt-1" style={{ color: 'var(--text-muted)' }}>
                   <span>{formatRelativeTime(item.lastAccessedAt)}</span>
                   <span className="font-semibold text-rose-500">Resume →</span>
                 </div>

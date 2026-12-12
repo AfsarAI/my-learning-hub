@@ -1,10 +1,11 @@
 import { Loader2, Sparkles } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
 import { useLearning } from '../../context/LearningContext';
 import { fetchPlaylistWithItems } from '../../services/youtubeApiService';
 import type { Playlist } from '../../types';
 import { extractPlaylistId } from '../../utils/youtubeUrlParser';
+import { CategorySelectWithCreate } from '../common/CategorySelectWithCreate';
 import { Modal } from '../common/Modal';
 
 interface AddPlaylistModalProps {
@@ -27,9 +28,22 @@ export function AddPlaylistModal({
   const [description, setDescription] = useState('');
   const [error, setError] = useState('');
   const [syncing, setSyncing] = useState(false);
+  const wasOpenRef = useRef(false);
+  const lastEditIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      lastEditIdRef.current = null;
+      return;
+    }
+    const editId = editingPlaylist?.id ?? null;
+    const justOpened = !wasOpenRef.current;
+    const targetChanged = editId !== lastEditIdRef.current;
+    wasOpenRef.current = true;
+    lastEditIdRef.current = editId;
+    if (!justOpened && !targetChanged) return;
+
     if (editingPlaylist) {
       setUrlInput(`https://www.youtube.com/playlist?list=${editingPlaylist.playlistId}`);
       setTitle(editingPlaylist.title);
@@ -187,19 +201,12 @@ export function AddPlaylistModal({
           <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
             Category *
           </label>
-          <select
+          <CategorySelectWithCreate
             value={categoryId}
-            onChange={(e) => setCategoryId(e.target.value)}
+            onChange={setCategoryId}
             disabled={syncing}
-            className="input-field w-full rounded-lg px-3 py-2 text-sm"
-          >
-            {sortedCategories.length === 0 && <option value="">No categories available</option>}
-            {sortedCategories.map((cat) => (
-              <option key={cat.id} value={cat.id}>
-                {cat.name}
-              </option>
-            ))}
-          </select>
+            selectAriaLabel="Playlist category"
+          />
         </div>
 
         <div>

@@ -261,7 +261,7 @@ export function CategoryPage() {
               Playlists ({playlists.length})
             </h2>
           )}
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 sm:gap-6">
             {playlists.map((playlist) => (
               <PlaylistCard
                 key={playlist.id}
@@ -287,7 +287,7 @@ export function CategoryPage() {
               Videos ({videos.length})
             </h2>
           )}
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 sm:gap-6">
             {videos.map((video) => (
               <VideoCard
                 key={video.id}
@@ -315,7 +315,7 @@ export function CategoryPage() {
               Channels ({channels.length})
             </h2>
           )}
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 sm:gap-6">
             {channels.map((channel) => (
               <ChannelCard
                 key={channel.id}

@@ -165,6 +165,9 @@ export function validateActivityLog(raw: unknown): Record<string, DailyActivity>
     result[dateKey] = {
       opened: isNumber(entry.opened) && entry.opened >= 0 ? entry.opened : 0,
       completed: isNumber(entry.completed) && entry.completed >= 0 ? entry.completed : 0,
+      ...(isNumber(entry.studyMinutes) && entry.studyMinutes >= 0
+        ? { studyMinutes: Math.round(entry.studyMinutes) }
+        : {}),
     };
   }
   return result;

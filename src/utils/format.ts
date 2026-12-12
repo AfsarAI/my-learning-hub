@@ -89,6 +89,15 @@ export function formatTotalDuration(totalSeconds: number): string {
   return `${Math.max(1, minutes)}m`;
 }
 
+export function formatStudyMinutes(minutes?: number): string {
+  const total = Math.max(0, Math.round(minutes ?? 0));
+  if (total === 0) return '0m';
+  const hours = Math.floor(total / 60);
+  const mins = total % 60;
+  if (hours === 0) return `${mins}m`;
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+}
+
 export function getLocalDateKey(date = new Date()): string {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
@@ -96,18 +105,23 @@ export function getLocalDateKey(date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
-export function getLast7Days(): { key: string; label: string }[] {
-  const days: { key: string; label: string }[] = [];
+export function getLastNDays(count: number): { key: string; label: string; shortDate: string }[] {
+  const days: { key: string; label: string; shortDate: string }[] = [];
   const now = new Date();
-  for (let offset = 6; offset >= 0; offset--) {
+  for (let offset = count - 1; offset >= 0; offset--) {
     const d = new Date(now);
     d.setDate(now.getDate() - offset);
     days.push({
       key: getLocalDateKey(d),
       label: d.toLocaleDateString(undefined, { weekday: 'short' }),
+      shortDate: d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
     });
   }
   return days;
+}
+
+export function getLast7Days(): { key: string; label: string }[] {
+  return getLastNDays(7);
 }
 
 const COMPACT_NUMBER_FORMAT = new Intl.NumberFormat('en', {
