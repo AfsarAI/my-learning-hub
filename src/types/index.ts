@@ -20,6 +20,24 @@ export type CategoryIconName =
   | 'GraduationCap'
   | 'Compass';
 
+export interface GoogleUserProfile {
+  sub: string;
+  name: string;
+  given_name?: string;
+  email: string;
+  picture?: string;
+}
+
+export type AuthMode = 'unauthenticated' | 'guest' | 'authenticated';
+
+export type SyncStatus =
+  | 'idle'
+  | 'syncing'
+  | 'synced'
+  | 'paused_token_expired'
+  | 'error'
+  | 'guest';
+
 export interface Category {
   id: string;
   name: string;
@@ -99,22 +117,38 @@ export interface PlayerPreferences {
   showRelatedFromCategory: boolean;
 }
 
+export interface OnboardingPreferences {
+  completedTour: boolean;
+  dismissedAt?: string;
+}
+
 export interface Settings {
   theme: ThemeMode;
   sidebarCollapsed: boolean;
   defaultLandingPage: string;
+  displayName?: string;
   youtubeApiKey: string;
+  syncApiKeyToDrive: boolean;
   playerPreferences: PlayerPreferences;
+  onboarding: OnboardingPreferences;
 }
 
 export interface LearningHubData {
   schemaVersion: number;
+  updatedAt: string;
   categories: Category[];
   playlists: Playlist[];
   videos: Video[];
   channels: Channel[];
   activityLog: Record<string, DailyActivity>;
   settings: Settings;
+}
+
+export interface CloudConflictState {
+  sourceLabel: string;
+  localData: LearningHubData;
+  cloudData: LearningHubData;
+  cloudFileId: string;
 }
 
 export type YouTubeSearchType = 'all' | 'video' | 'playlist' | 'channel';

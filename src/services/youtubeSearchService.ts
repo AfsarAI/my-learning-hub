@@ -44,6 +44,7 @@ export interface SearchApiOptions {
   type: YouTubeSearchType;
   maxResults?: number;
   bypassCache?: boolean;
+  cacheScope?: string;
   signal?: AbortSignal;
 }
 
@@ -54,7 +55,7 @@ export interface SearchApiOutput {
 }
 
 /**
- * In-app YouTube Data API v3 `search.list` with LocalStorage caching.
+ * In-app YouTube Data API v3 `search.list` with per-user IndexedDB caching.
  * Triggered ONLY on explicit form submit (never on keystroke) to protect daily quota.
  */
 export async function searchYouTubeApi({
@@ -63,6 +64,7 @@ export async function searchYouTubeApi({
   type,
   maxResults = 15,
   bypassCache = false,
+  cacheScope = 'guest',
   signal,
 }: SearchApiOptions): Promise<SearchApiOutput> {
   const trimmedKey = apiKey.trim();
@@ -79,7 +81,7 @@ export async function searchYouTubeApi({
   }
 
   if (!bypassCache) {
-    const cached = getCachedSearchResults(trimmedQuery, type);
+    const cached = await getCachedSearchResults(trimmedQuery, type, cacheScope);
     if (cached) {
       return { results: cached.results, fromCache: true, cachedAt: cached.cachedAt };
     }
@@ -152,6 +154,6 @@ export async function searchYouTubeApi({
     });
   }
 
-  setCachedSearchResults(trimmedQuery, type, results);
+  await setCachedSearchResults(trimmedQuery, type, results, cacheScope);
   return { results, fromCache: false };
 }

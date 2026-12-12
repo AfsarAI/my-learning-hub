@@ -1,22 +1,36 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Cloud,
   Download,
+  ExternalLink,
   Info,
   KeyRound,
+  Loader2,
+  LogIn,
+  LogOut,
   Monitor,
   Moon,
+  RefreshCw,
+  ShieldCheck,
   Sun,
   Trash2,
   Upload,
+  User,
 } from 'lucide-react';
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { SyncStatusPill } from '../components/common/SyncStatusPill';
+import { useAuth } from '../context/AuthContext';
 import { useLearning } from '../context/LearningContext';
-import { getStorageUsageBytes } from '../services/storageService';
+import { testYouTubeApiKey } from '../services/youtubeApiService';
 import type { LearningHubData, ThemeMode } from '../types';
 import { exportDataAsJson, parseImportFile } from '../utils/exportImport';
+import { formatRelativeTime } from '../utils/format';
 
 const THEME_OPTIONS: { value: ThemeMode; label: string; icon: typeof Moon }[] = [
   { value: 'dark', label: 'Dark', icon: Moon },
@@ -25,15 +39,45 @@ const THEME_OPTIONS: { value: ThemeMode; label: string; icon: typeof Moon }[] = 
 ];
 
 export function SettingsPage() {
-  const { data, resolvedApi, updateSettings, importAllData, resetAllData } = useLearning();
+  const { authMode, user, isAuthenticating, signInWithGoogle, signOut } = useAuth();
+  const {
+    data,
+    firstName,
+    resolvedApi,
+    syncStatus,
+    lastSyncedAt,
+    syncNow,
+    updateSettings,
+    importAllData,
+    resetAllData,
+  } = useLearning();
+
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const [displayNameDraft, setDisplayNameDraft] = useState(data.settings.displayName ?? '');
   const [apiKeyDraft, setApiKeyDraft] = useState(data.settings.youtubeApiKey);
-  const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [testingKey, setTestingKey] = useState(false);
+  const [keyTestResult, setKeyTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(
+    null
+  );
   const [pendingImport, setPendingImport] = useState<LearningHubData | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 
-  const storageKb = (getStorageUsageBytes() / 1024).toFixed(1);
+  useEffect(() => {
+    setDisplayNameDraft(data.settings.displayName ?? '');
+    setApiKeyDraft(data.settings.youtubeApiKey);
+  }, [data.settings.displayName, data.settings.youtubeApiKey]);
+
+  const workspaceBytes = new Blob([JSON.stringify(data)]).size;
+  const workspaceKb = (workspaceBytes / 1024).toFixed(1);
+
+  const handleSaveProfileName = () => {
+    const trimmed = displayNameDraft.trim();
+    updateSettings({ displayName: trimmed || undefined });
+    toast.success(trimmed ? `Greeting updated to "${trimmed}"` : 'Greeting reset to account default');
+  };
 
   const handleExport = () => {
     exportDataAsJson(data);
@@ -61,19 +105,45 @@ export function SettingsPage() {
 
   const handleSaveApiKey = () => {
     const trimmed = apiKeyDraft.trim();
+    setKeyTestResult(null);
     updateSettings({ youtubeApiKey: trimmed });
     if (trimmed) {
-      toast.success('YouTube Data API v3 key saved');
+      toast.success(
+        authMode === 'authenticated' && data.settings.syncApiKeyToDrive
+          ? 'API key saved & queued for private Drive sync'
+          : 'YouTube Data API v3 key saved locally'
+      );
       setStatusMessage({
         type: 'success',
-        text: 'YouTube Data API v3 key saved locally in this browser.',
+        text: 'YouTube Data API v3 key saved.',
       });
     } else {
       toast.info('Local API key cleared');
       setStatusMessage({
         type: 'success',
-        text: 'Local YouTube Data API v3 key cleared.',
+        text: 'Personal YouTube Data API v3 key cleared.',
       });
+    }
+  };
+
+  const handleTestApiKey = async () => {
+    const candidate = apiKeyDraft.trim() || resolvedApi.apiKey;
+    if (!candidate) {
+      toast.error('Enter an API key above before testing.');
+      return;
+    }
+    setTestingKey(true);
+    setKeyTestResult(null);
+    try {
+      const result = await testYouTubeApiKey(candidate);
+      setKeyTestResult(result);
+      if (result.ok) {
+        toast.success(result.message);
+      } else {
+        toast.error(result.message);
+      }
+    } finally {
+      setTestingKey(false);
     }
   };
 
@@ -84,7 +154,7 @@ export function SettingsPage() {
           Settings
         </h1>
         <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
-          Customize appearance, manage LocalStorage backups, and configure YouTube Data API v3.
+          Manage your profile, Google Drive cloud sync, BYOK YouTube API setup, and backups.
         </p>
       </div>
 
@@ -105,10 +175,134 @@ export function SettingsPage() {
         </div>
       )}
 
+      {/* Account & Profile */}
+      <section className="surface-card rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            {user?.picture ? (
+              <img
+                src={user.picture}
+                alt={firstName}
+                className="h-10 w-10 rounded-full object-cover border"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              />
+            ) : (
+              <div
+                className="flex h-10 w-10 items-center justify-center rounded-full border"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  backgroundColor: 'var(--bg-canvas)',
+                  color: 'var(--text-muted)',
+                }}
+              >
+                <User className="h-4 w-4" />
+              </div>
+            )}
+            <div>
+              <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                {authMode === 'guest' ? 'Guest Explore Session' : user?.name || firstName}
+              </h2>
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                {authMode === 'guest'
+                  ? 'Sign in with Google to persist & sync your workspace permanently.'
+                  : user?.email}
+              </p>
+            </div>
+          </div>
+
+          {authMode === 'guest' ? (
+            <button
+              type="button"
+              disabled={isAuthenticating}
+              onClick={() => void signInWithGoogle()}
+              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold cursor-pointer disabled:opacity-60"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              Sign in with Google
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={signOut}
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
+            </button>
+          )}
+        </div>
+
+        <div className="pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+          <label
+            htmlFor="display-name-input"
+            className="mb-1.5 block text-xs font-medium"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            Dashboard Display Name (Greeting)
+          </label>
+          <div className="flex flex-col sm:flex-row gap-2 max-w-md">
+            <input
+              id="display-name-input"
+              name="displayName"
+              type="text"
+              value={displayNameDraft}
+              onChange={(e) => setDisplayNameDraft(e.target.value)}
+              placeholder={authMode === 'guest' ? 'Guest' : user?.given_name || 'Your first name'}
+              className="input-field flex-1 rounded-lg px-3 py-2 text-sm"
+            />
+            <button
+              type="button"
+              onClick={handleSaveProfileName}
+              className="btn-secondary rounded-lg px-4 py-2 text-xs font-medium cursor-pointer"
+            >
+              Save Name
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Google Drive Cloud Sync */}
+      <section className="surface-card rounded-xl p-5 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Cloud className="h-4 w-4 text-emerald-500" />
+            <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+              Google Drive Sync &amp; Local Cache
+            </h2>
+          </div>
+          <SyncStatusPill />
+        </div>
+
+        <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+          {authMode === 'authenticated'
+            ? 'Your workspace is mirrored locally in per-user IndexedDB for instant offline access and synced automatically to your private Google Drive appDataFolder (my-learning-hub-workspace.json).'
+            : 'In Guest Mode, changes stay temporarily in sessionStorage for this browser tab. Sign in with Google to unlock permanent IndexedDB + private Google Drive sync across devices.'}
+        </p>
+
+        {authMode === 'authenticated' && (
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <span className="font-mono-stats text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              {lastSyncedAt
+                ? `Last synced ${formatRelativeTime(lastSyncedAt)}`
+                : 'Awaiting first cloud sync'}
+            </span>
+            <button
+              type="button"
+              disabled={syncStatus === 'syncing'}
+              onClick={() => void syncNow()}
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+              Sync Now
+            </button>
+          </div>
+        )}
+      </section>
+
       {/* Appearance */}
       <section className="surface-card rounded-xl p-5 space-y-4">
         <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-          Appearance & Preferences
+          Appearance &amp; Preferences
         </h2>
 
         <div className="space-y-2">
@@ -139,10 +333,15 @@ export function SettingsPage() {
 
         <div className="grid gap-4 sm:grid-cols-2 pt-2">
           <div>
-            <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+            <label
+              htmlFor="default-landing-select"
+              className="mb-1.5 block text-xs font-medium"
+              style={{ color: 'var(--text-secondary)' }}
+            >
               Default Landing Page
             </label>
             <select
+              id="default-landing-select"
               value={data.settings.defaultLandingPage}
               onChange={(e) => updateSettings({ defaultLandingPage: e.target.value })}
               className="input-field w-full rounded-lg px-3 py-2 text-sm"
@@ -204,13 +403,13 @@ export function SettingsPage() {
         </div>
       </section>
 
-      {/* YouTube Data API v3 */}
-      <section className="surface-card rounded-xl p-5 space-y-3.5">
+      {/* YouTube Data API v3 (BYOK) */}
+      <section className="surface-card rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <KeyRound className="h-4 w-4 text-rose-500" />
             <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-              YouTube Data API v3 Configuration
+              YouTube Data API v3 (Bring Your Own Key)
             </h2>
           </div>
 
@@ -227,33 +426,155 @@ export function SettingsPage() {
               }`}
             />
             {resolvedApi.source === 'settings'
-              ? 'Active (LocalStorage)'
+              ? 'Active (Personal BYOK)'
               : resolvedApi.source === 'env'
-                ? 'Active (.env VITE_YOUTUBE_API_KEY)'
+                ? 'Active (.env fallback)'
                 : 'Not configured'}
           </span>
         </div>
 
         <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-          Enables full playlist video queues, video durations, and in-app YouTube search. Checks LocalStorage first, falling back to <code className="font-mono-stats px-1 py-0.5 rounded bg-black/10 dark:bg-white/10">VITE_YOUTUBE_API_KEY</code>. Because this is a frontend-only app, keys are visible in the browser — always restrict keys via <strong>HTTP referrers</strong> in Google Cloud Console.
+          External YouTube search and standard embedded playback work with <strong>0 API quota</strong>. Adding your own free Google Cloud YouTube Data API v3 key unlocks in-app search and full playlist video sync—keeping this platform 100% free while giving your account its own <strong>10,000 free daily quota units</strong> from Google.
         </p>
 
-        <div className="flex flex-col sm:flex-row gap-2">
-          <input
-            type="password"
-            value={apiKeyDraft}
-            onChange={(e) => setApiKeyDraft(e.target.value)}
-            placeholder="AIza... (overrides VITE_YOUTUBE_API_KEY if set)"
-            className="input-field flex-1 rounded-lg px-3 py-2 text-sm font-mono-stats"
-          />
+        {/* Collapsible 4-Step Setup Guide */}
+        <div
+          className="rounded-xl border overflow-hidden"
+          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+        >
           <button
             type="button"
-            onClick={handleSaveApiKey}
-            className="btn-primary rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
+            onClick={() => setGuideOpen((prev) => !prev)}
+            aria-expanded={guideOpen}
+            className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-semibold cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+            style={{ color: 'var(--text-primary)' }}
           >
-            Save API Key
+            <span>4-Step Interactive Setup Guide (Free Google Cloud Key)</span>
+            {guideOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
           </button>
+
+          {guideOpen && (
+            <ol
+              className="space-y-2.5 border-t px-4 py-3.5 text-xs leading-relaxed"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+            >
+              <li>
+                <strong>Step 1:</strong> Open{' '}
+                <a
+                  href="https://console.cloud.google.com/projectcreate"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-medium underline hover:opacity-80"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  Google Cloud Console
+                  <ExternalLink className="h-3 w-3" />
+                </a>{' '}
+                and create a new project (e.g., <code className="font-mono-stats">My Learning Hub</code>).
+              </li>
+              <li>
+                <strong>Step 2:</strong> Go to <strong>APIs &amp; Services → Library</strong>, search for{' '}
+                <a
+                  href="https://console.cloud.google.com/apis/library/youtube.googleapis.com"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-medium underline hover:opacity-80"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  YouTube Data API v3
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+                , and click <strong>Enable</strong>.
+              </li>
+              <li>
+                <strong>Step 3:</strong> Go to <strong>APIs &amp; Services → Credentials → Create Credentials → API Key</strong>.
+              </li>
+              <li>
+                <strong>Step 4:</strong> Click <strong>Edit API key</strong>, restrict it to <strong>YouTube Data API v3</strong>, and optionally add{' '}
+                <code className="font-mono-stats px-1 py-0.5 rounded bg-black/15 dark:bg-white/10">
+                  https://my-learning-hub-steel.vercel.app/*
+                </code>{' '}
+                under Website Restrictions—then paste your key below.
+              </li>
+            </ol>
+          )}
         </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleSaveApiKey();
+          }}
+          className="space-y-3"
+        >
+          <div className="flex flex-col sm:flex-row gap-2">
+            <label htmlFor="youtube-byok-key" className="sr-only">
+              YouTube Data API v3 Key
+            </label>
+            <input
+              id="youtube-byok-key"
+              name="youtubeApiKey"
+              type="password"
+              autoComplete="off"
+              value={apiKeyDraft}
+              onChange={(e) => {
+                setApiKeyDraft(e.target.value);
+                if (keyTestResult) setKeyTestResult(null);
+              }}
+              placeholder="AIza... (paste your personal YouTube Data API v3 key)"
+              className="input-field flex-1 rounded-lg px-3 py-2 text-sm font-mono-stats"
+            />
+            <button
+              type="button"
+              disabled={testingKey}
+              onClick={() => void handleTestApiKey()}
+              className="btn-secondary inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium cursor-pointer disabled:opacity-60"
+            >
+              {testingKey && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              Test API Key
+            </button>
+            <button
+              type="submit"
+              className="btn-primary rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
+            >
+              Save Key
+            </button>
+          </div>
+
+          {keyTestResult && (
+            <div
+              className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+                keyTestResult.ok
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500'
+                  : 'border-rose-500/30 bg-rose-500/10 text-rose-500'
+              }`}
+            >
+              {keyTestResult.ok ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              )}
+              <span>{keyTestResult.message}</span>
+            </div>
+          )}
+
+          {authMode === 'authenticated' && (
+            <label className="flex items-start gap-2.5 text-xs cursor-pointer pt-1" style={{ color: 'var(--text-secondary)' }}>
+              <input
+                type="checkbox"
+                checked={data.settings.syncApiKeyToDrive}
+                onChange={(e) => updateSettings({ syncApiKeyToDrive: e.target.checked })}
+                className="mt-0.5 rounded border-zinc-500 text-rose-600 focus:ring-rose-500"
+              />
+              <span>
+                Sync my YouTube API key privately inside my Google Drive <code className="font-mono-stats">appDataFolder</code>
+                <span className="block text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                  Stored strictly inside your own private Drive appDataFolder so you don&apos;t need to re-enter it on other devices. Never shared with anyone.
+                </span>
+              </span>
+            </label>
+          )}
+        </form>
       </section>
 
       {/* Data Backup & Storage */}
@@ -261,10 +582,10 @@ export function SettingsPage() {
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-              Data Backup & LocalStorage
+              JSON Backup &amp; Workspace Stats
             </h2>
             <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-              All data lives strictly inside your browser (<span className="font-mono-stats">{storageKb} KB</span> used). Export regularly to back up or migrate between devices.
+              Current workspace size: <span className="font-mono-stats">{workspaceKb} KB</span>. Export a portable JSON snapshot anytime.
             </p>
           </div>
           <span
@@ -338,17 +659,26 @@ export function SettingsPage() {
         </div>
       </section>
 
-      {/* About */}
-      <section className="surface-card rounded-xl p-5 space-y-2">
+      {/* About & Legal Links */}
+      <section className="surface-card rounded-xl p-5 space-y-3">
         <div className="flex items-center gap-2">
           <Info className="h-4 w-4" style={{ color: 'var(--text-muted)' }} />
           <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-            About My Learning Hub
+            About &amp; Privacy
           </h2>
         </div>
         <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-          My Learning Hub is a personal, distraction-free YouTube study workspace built with React, TypeScript, Vite, and Tailwind CSS. No backend, no database, no algorithmic feed — only the playlists, videos, and channels you explicitly curate.
+          My Learning Hub is a 100% client-side, distraction-free YouTube study workspace with zero developer database. Your data lives inside your browser IndexedDB and your private Google Drive <code className="font-mono-stats">appDataFolder</code>.
         </p>
+        <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
+          <Link to="/privacy" className="inline-flex items-center gap-1 font-medium hover:underline" style={{ color: 'var(--text-primary)' }}>
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
+            Privacy Policy
+          </Link>
+          <Link to="/terms" className="font-medium hover:underline" style={{ color: 'var(--text-secondary)' }}>
+            Terms of Service
+          </Link>
+        </div>
       </section>
 
       {/* Confirm Import */}
@@ -369,7 +699,7 @@ export function SettingsPage() {
         title="Replace Existing Data?"
         message={
           pendingImport
-            ? `This backup contains ${pendingImport.categories.length} categories, ${pendingImport.playlists.length} playlists, ${pendingImport.videos.length} videos, and ${pendingImport.channels.length} channels. Importing will replace your current dashboard data.`
+            ? `This backup contains ${pendingImport.categories.length} categories, ${pendingImport.playlists.length} playlists, ${pendingImport.videos.length} videos, and ${pendingImport.channels.length} channels. Importing will replace your current workspace data.`
             : ''
         }
         confirmLabel="Replace & Import"
@@ -383,14 +713,15 @@ export function SettingsPage() {
         onConfirm={() => {
           resetAllData();
           setApiKeyDraft('');
+          setKeyTestResult(null);
           toast.success('Workspace reset to defaults');
           setStatusMessage({
             type: 'success',
-            text: 'All application data has been cleared and reset to default categories.',
+            text: 'All workspace data has been cleared and reset to default categories.',
           });
         }}
-        title="Clear All Application Data?"
-        message="This will permanently delete all your saved playlists, videos, channels, custom categories, and settings from this browser. Export a backup first if you want to keep your data."
+        title="Clear All Workspace Data?"
+        message="This will remove your saved playlists, videos, channels, and custom categories from this workspace (and sync the clean reset to Google Drive if signed in). Export a JSON backup first if needed."
         confirmLabel="Clear Everything"
       />
     </div>

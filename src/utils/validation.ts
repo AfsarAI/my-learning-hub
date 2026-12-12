@@ -6,6 +6,7 @@ import type {
   Channel,
   DailyActivity,
   LearningHubData,
+  OnboardingPreferences,
   Playlist,
   PlaylistItem,
   Settings,
@@ -155,20 +156,37 @@ export function validateActivityLog(raw: unknown): Record<string, DailyActivity>
   return result;
 }
 
+export function validateOnboarding(raw: unknown): OnboardingPreferences {
+  if (!isObject(raw)) return { completedTour: false };
+  return {
+    completedTour: isBoolean(raw.completedTour) ? raw.completedTour : false,
+    dismissedAt: isString(raw.dismissedAt) ? raw.dismissedAt : undefined,
+  };
+}
+
 export function validateSettings(raw: unknown): Settings {
-  if (!isObject(raw)) return { ...DEFAULT_SETTINGS };
+  if (!isObject(raw)) {
+    return {
+      ...DEFAULT_SETTINGS,
+      playerPreferences: { ...DEFAULT_SETTINGS.playerPreferences },
+      onboarding: { ...DEFAULT_SETTINGS.onboarding },
+    };
+  }
   const playerPrefs = isObject(raw.playerPreferences) ? raw.playerPreferences : {};
   return {
     theme: isValidTheme(raw.theme) ? raw.theme : DEFAULT_SETTINGS.theme,
     sidebarCollapsed: isBoolean(raw.sidebarCollapsed) ? raw.sidebarCollapsed : DEFAULT_SETTINGS.sidebarCollapsed,
     defaultLandingPage: isString(raw.defaultLandingPage) ? raw.defaultLandingPage : DEFAULT_SETTINGS.defaultLandingPage,
+    displayName: isString(raw.displayName) && raw.displayName.trim() ? raw.displayName.trim() : undefined,
     youtubeApiKey: isString(raw.youtubeApiKey) ? raw.youtubeApiKey : '',
+    syncApiKeyToDrive: isBoolean(raw.syncApiKeyToDrive) ? raw.syncApiKeyToDrive : true,
     playerPreferences: {
       autoplay: isBoolean(playerPrefs.autoplay) ? playerPrefs.autoplay : false,
       showRelatedFromCategory: isBoolean(playerPrefs.showRelatedFromCategory)
         ? playerPrefs.showRelatedFromCategory
         : true,
     },
+    onboarding: validateOnboarding(raw.onboarding),
   };
 }
 
@@ -206,11 +224,13 @@ export function validateImportedData(raw: unknown): ValidationResult {
 
   const activityLog = validateActivityLog(raw.activityLog);
   const settings = validateSettings(raw.settings);
+  const updatedAt = isString(raw.updatedAt) ? raw.updatedAt : new Date().toISOString();
 
   return {
     valid: true,
     data: {
       schemaVersion: SCHEMA_VERSION,
+      updatedAt,
       categories,
       playlists,
       videos,

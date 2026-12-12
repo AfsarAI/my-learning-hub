@@ -344,3 +344,40 @@ export async function fetchVideoMetadata(
     durationFormatted: duration.formatted,
   };
 }
+
+/**
+ * Performs a lightweight 1-unit `videos.list` check to verify whether a BYOK
+ * YouTube Data API v3 key is valid and permitted on this origin.
+ */
+export async function testYouTubeApiKey(apiKey: string): Promise<{ ok: boolean; message: string }> {
+  const key = apiKey.trim();
+  if (!key) {
+    return { ok: false, message: 'Please enter an API key first.' };
+  }
+
+  try {
+    const params = new URLSearchParams({
+      part: 'id',
+      id: 'dQw4w9WgXcQ',
+      key,
+    });
+    const res = await fetch(`${YOUTUBE_API_BASE}/videos?${params.toString()}`);
+    const json = (await res.json()) as VideosListResponse;
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        message: formatYouTubeApiError(res.status, json, 'API key test failed'),
+      };
+    }
+    return {
+      ok: true,
+      message: 'Key Valid — YouTube Data API v3 responded cleanly.',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Network error testing YouTube API key.',
+    };
+  }
+}

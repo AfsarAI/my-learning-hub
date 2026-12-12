@@ -6,6 +6,8 @@ import {
   History,
   LayoutDashboard,
   ListVideo,
+  LogIn,
+  LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   Play,
@@ -14,8 +16,10 @@ import {
   Search,
   Settings,
   Tv,
+  User,
   X,
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { useLearning } from '../../context/LearningContext';
 import { getCategoryAccent } from '../../utils/categoryAccents';
 import { getCategoryIcon } from '../../utils/icons';
@@ -40,7 +44,8 @@ const PRIMARY_NAV = [
 ];
 
 export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: SidebarProps) {
-  const { data, sortedCategories, getCategoryCounts, updateSettings } = useLearning();
+  const { authMode, user, signInWithGoogle, signOut } = useAuth();
+  const { data, firstName, sortedCategories, getCategoryCounts, updateSettings } = useLearning();
   const collapsed = data.settings.sidebarCollapsed;
   const location = useLocation();
 
@@ -235,6 +240,92 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
               )}
             </div>
           </div>
+        </div>
+
+        {/* User Profile / Session Footer */}
+        <div
+          className="shrink-0 p-2.5"
+          style={{ borderTop: '1px solid var(--border-subtle)' }}
+        >
+          {isCollapsed ? (
+            <div className="flex flex-col items-center gap-2">
+              {user?.picture ? (
+                <img
+                  src={user.picture}
+                  alt={firstName}
+                  className="h-7 w-7 rounded-full object-cover border"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                />
+              ) : (
+                <div
+                  className="flex h-7 w-7 items-center justify-center rounded-full border"
+                  style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+                >
+                  <User className="h-3.5 w-3.5" />
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={authMode === 'guest' ? () => void signInWithGoogle() : signOut}
+                title={authMode === 'guest' ? 'Sign in with Google' : 'Sign out'}
+                aria-label={authMode === 'guest' ? 'Sign in with Google' : 'Sign out'}
+                className="rounded-lg p-1.5 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {authMode === 'guest' ? <LogIn className="h-4 w-4" /> : <LogOut className="h-4 w-4" />}
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                {user?.picture ? (
+                  <img
+                    src={user.picture}
+                    alt={firstName}
+                    className="h-7 w-7 shrink-0 rounded-full object-cover border"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  />
+                ) : (
+                  <div
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      backgroundColor: 'var(--bg-surface)',
+                      color: 'var(--text-muted)',
+                    }}
+                  >
+                    <User className="h-3.5 w-3.5" />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    {authMode === 'guest' ? 'Guest Explorer' : firstName}
+                  </p>
+                  <p className="truncate text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                    {authMode === 'guest' ? 'Temporary session' : user?.email}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (isMobile) onCloseMobile();
+                  if (authMode === 'guest') {
+                    void signInWithGoogle();
+                  } else {
+                    signOut();
+                  }
+                }}
+                title={authMode === 'guest' ? 'Sign in with Google' : 'Sign out'}
+                aria-label={authMode === 'guest' ? 'Sign in with Google' : 'Sign out'}
+                className="shrink-0 rounded-md p-1.5 transition-colors hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {authMode === 'guest' ? <LogIn className="h-3.5 w-3.5" /> : <LogOut className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );

@@ -1,15 +1,20 @@
 import type { Category, Settings } from '../types';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'dark',
   sidebarCollapsed: false,
   defaultLandingPage: '/',
+  displayName: undefined,
   youtubeApiKey: '',
+  syncApiKeyToDrive: true,
   playerPreferences: {
     autoplay: false,
     showRelatedFromCategory: true,
+  },
+  onboarding: {
+    completedTour: false,
   },
 };
 

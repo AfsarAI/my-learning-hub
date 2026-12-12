@@ -19,6 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { EmptyState } from '../components/common/EmptyState';
+import { useAuth } from '../context/AuthContext';
 import { useLearning } from '../context/LearningContext';
 import { fetchPlaylistWithItems } from '../services/youtubeApiService';
 import { searchYouTubeApi } from '../services/youtubeSearchService';
@@ -36,6 +37,7 @@ const SEARCH_FILTERS: { key: YouTubeSearchType; label: string; icon: typeof Laye
 ];
 
 export function SearchPage() {
+  const { user } = useAuth();
   const {
     data,
     sortedCategories,
@@ -90,6 +92,7 @@ export function SearchPage() {
           type: filterType,
           maxResults: 15,
           bypassCache,
+          cacheScope: user?.sub ?? 'guest',
           signal: controller.signal,
         });
         setApiResults(output.results);
@@ -103,7 +106,7 @@ export function SearchPage() {
         setApiLoading(false);
       }
     },
-    [resolvedApi.apiKey]
+    [resolvedApi.apiKey, user?.sub]
   );
 
   // Trigger initial search ONLY if navigated here with `?q=...&mode=youtube`

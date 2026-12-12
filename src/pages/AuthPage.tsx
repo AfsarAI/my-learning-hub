@@ -1,0 +1,211 @@
+import { motion } from 'framer-motion';
+import {
+  AlertCircle,
+  Cloud,
+  Compass,
+  Loader2,
+  Lock,
+  Moon,
+  Play,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+} from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
+import { useLearning } from '../context/LearningContext';
+
+function GoogleLogo() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+      />
+    </svg>
+  );
+}
+
+const HIGHLIGHTS = [
+  { icon: Sparkles, label: 'Zero Recommendations' },
+  { icon: Cloud, label: 'Synced Across Devices via Your Google Drive' },
+  { icon: Lock, label: '100% Private — We Never See Your Data' },
+];
+
+export function AuthPage() {
+  const {
+    isGoogleConfigured,
+    isAuthenticating,
+    authError,
+    signInWithGoogle,
+    enterGuestMode,
+  } = useAuth();
+  const { data, updateSettings } = useLearning();
+
+  const isDark =
+    data.settings.theme === 'dark' ||
+    (data.settings.theme === 'system' &&
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches);
+
+  return (
+    <div
+      className="flex min-h-screen flex-col justify-between px-4 py-6 sm:px-8"
+      style={{ backgroundColor: 'var(--bg-canvas)' }}
+    >
+      {/* Top Bar */}
+      <header className="mx-auto flex w-full max-w-5xl items-center justify-between">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-rose-600 text-white shadow-xs">
+            <Play className="h-3.5 w-3.5 fill-current ml-0.5" />
+          </div>
+          <span className="text-sm font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+            My Learning Hub
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => updateSettings({ theme: isDark ? 'light' : 'dark' })}
+          aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+          className="btn-secondary rounded-lg p-2 cursor-pointer"
+        >
+          {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+        </button>
+      </header>
+
+      {/* Main Centered Auth Card */}
+      <main className="mx-auto my-10 w-full max-w-xl">
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22 }}
+          className="surface-card rounded-2xl p-7 sm:p-10 shadow-2xl space-y-7"
+        >
+          <div className="space-y-3 text-center">
+            <div
+              className="mx-auto inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium"
+              style={{
+                backgroundColor: 'var(--bg-canvas)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
+              Local-First • Private Google Drive Sync
+            </div>
+
+            <h1
+              className="text-2xl sm:text-3xl font-bold tracking-tight leading-tight"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              Your distraction-free YouTube learning workspace
+            </h1>
+
+            <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              Organize courses, playlists, and channels into a focused study curriculum—stored exclusively in your browser and your own Google Drive.
+            </p>
+          </div>
+
+          {/* 3 Compact Highlight Badges */}
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {HIGHLIGHTS.map(({ icon: Icon, label }) => (
+              <span
+                key={label}
+                className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+                {label}
+              </span>
+            ))}
+          </div>
+
+          {/* Error or Missing Client ID Developer Callout */}
+          {!isGoogleConfigured && (
+            <div
+              className="rounded-xl border border-amber-500/30 bg-amber-500/8 p-3.5 text-xs leading-relaxed"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <p className="font-semibold text-amber-500">Google OAuth setup required for Cloud Sign-In</p>
+              <p className="mt-1">
+                Set <code className="font-mono-stats px-1 py-0.5 rounded bg-black/15 dark:bg-white/10">VITE_GOOGLE_CLIENT_ID</code> in <code className="font-mono-stats">.env.local</code> or Vercel Environment Variables. You can still explore everything immediately in Guest Mode below.
+              </p>
+            </div>
+          )}
+
+          {authError && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs text-rose-500">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{authError}</span>
+            </div>
+          )}
+
+          {/* Actions */}
+          <div className="space-y-3.5 pt-1">
+            <button
+              type="button"
+              onClick={() => void signInWithGoogle()}
+              disabled={isAuthenticating}
+              className="btn-primary flex w-full items-center justify-center gap-2.5 rounded-xl px-5 py-3 text-sm font-semibold shadow-sm cursor-pointer disabled:opacity-60"
+            >
+              {isAuthenticating ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <GoogleLogo />
+              )}
+              <span>{isAuthenticating ? 'Connecting to Google...' : 'Continue with Google'}</span>
+            </button>
+
+            <div className="text-center space-y-1.5 pt-1">
+              <button
+                type="button"
+                onClick={enterGuestMode}
+                disabled={isAuthenticating}
+                className="btn-secondary inline-flex w-full items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-xs font-medium cursor-pointer disabled:opacity-60"
+              >
+                <Compass className="h-3.5 w-3.5" />
+                Continue as Guest (Explore Mode)
+              </button>
+              <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                Try the dashboard without signing in. Guest data is temporary and will not sync across devices.
+              </p>
+            </div>
+          </div>
+        </motion.div>
+      </main>
+
+      {/* Public Legal Footer */}
+      <footer
+        className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-3 pt-4 text-xs"
+        style={{ color: 'var(--text-muted)' }}
+      >
+        <span>100% client-side • Zero tracking • No external database</span>
+        <div className="flex items-center gap-4">
+          <Link to="/privacy" className="hover:underline" style={{ color: 'var(--text-secondary)' }}>
+            Privacy Policy
+          </Link>
+          <Link to="/terms" className="hover:underline" style={{ color: 'var(--text-secondary)' }}>
+            Terms of Service
+          </Link>
+        </div>
+      </footer>
+    </div>
+  );
+}

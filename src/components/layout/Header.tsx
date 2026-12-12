@@ -1,6 +1,8 @@
 import { ListVideo, Menu, Moon, Plus, Search, Sun, Tv } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { useAuth } from '../../context/AuthContext';
 import { useLearning } from '../../context/LearningContext';
+import { SyncStatusPill } from '../common/SyncStatusPill';
 
 interface HeaderProps {
   onOpenMobileMenu: () => void;
@@ -15,7 +17,8 @@ export function Header({
   onOpenAddVideo,
   onOpenAddChannel,
 }: HeaderProps) {
-  const { data, resolvedApi, updateSettings } = useLearning();
+  const { user } = useAuth();
+  const { data, firstName, updateSettings } = useLearning();
   const navigate = useNavigate();
 
   const isDark =
@@ -36,7 +39,7 @@ export function Header({
         borderBottom: '1px solid var(--border-subtle)',
       }}
     >
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2.5 min-w-0">
         <button
           type="button"
           onClick={onOpenMobileMenu}
@@ -46,7 +49,7 @@ export function Header({
           <Menu className="h-4 w-4" />
         </button>
         <span
-          className="text-sm font-semibold tracking-tight lg:hidden"
+          className="truncate text-sm font-semibold tracking-tight lg:hidden"
           style={{ color: 'var(--text-primary)' }}
         >
           My Learning Hub
@@ -73,22 +76,10 @@ export function Header({
           </kbd>
         </button>
 
-        {resolvedApi.source !== 'none' && (
-          <span
-            className="hidden xl:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium"
-            style={{
-              borderColor: 'var(--border-subtle)',
-              backgroundColor: 'var(--bg-surface)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-            YouTube API Connected
-          </span>
-        )}
+        <SyncStatusPill />
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 shrink-0">
         <button
           type="button"
           onClick={onOpenAddChannel}
@@ -122,6 +113,22 @@ export function Header({
         >
           {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
         </button>
+        {user?.picture && (
+          <button
+            type="button"
+            onClick={() => navigate('/settings')}
+            title={`${firstName} (${user.email})`}
+            aria-label="Open account settings"
+            className="hidden md:block rounded-full cursor-pointer"
+          >
+            <img
+              src={user.picture}
+              alt={firstName}
+              className="h-7 w-7 rounded-full object-cover border"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            />
+          </button>
+        )}
       </div>
     </header>
   );

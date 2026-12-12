@@ -1,4 +1,6 @@
 import { Calendar, ListVideo, Plus } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
+import { useLearning } from '../../context/LearningContext';
 import { formatHeaderDate, getTimeGreeting } from '../../utils/format';
 
 interface WelcomeSectionProps {
@@ -7,8 +9,15 @@ interface WelcomeSectionProps {
 }
 
 export function WelcomeSection({ onOpenAddPlaylist, onOpenAddVideo }: WelcomeSectionProps) {
+  const { authMode } = useAuth();
+  const { firstName } = useLearning();
   const greeting = getTimeGreeting();
   const dateLabel = formatHeaderDate();
+
+  const headline =
+    authMode === 'guest' && firstName === 'Guest'
+      ? 'Welcome, Guest!'
+      : `Welcome back, ${firstName}!`;
 
   return (
     <section className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
@@ -27,7 +36,7 @@ export function WelcomeSection({ onOpenAddPlaylist, onOpenAddVideo }: WelcomeSec
           <span>{greeting}</span>
         </div>
         <h1 className="text-2xl sm:text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-          Welcome back, Afsar!
+          {headline}
         </h1>
         <p className="mt-1 text-sm" style={{ color: 'var(--text-secondary)' }}>
           Your learning space. Your goals. Zero distractions.

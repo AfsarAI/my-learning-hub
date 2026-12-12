@@ -4,16 +4,32 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import { toast } from 'sonner';
 import {
-  clearStoredData,
-  createInitialData,
-  loadData,
-  saveData,
-} from '../services/storageService';
+  downloadWorkspace,
+  DriveAuthError,
+  findWorkspaceFile,
+  uploadWorkspace,
+} from '../services/googleDriveService';
+import {
+  clearGuestWorkspace,
+  clearLegacyLocalStorageData,
+  clearUserWorkspaceFromIdb,
+  loadDriveMetaFromIdb,
+  loadGuestWorkspace,
+  loadUiPrefs,
+  loadUserWorkspaceFromIdb,
+  readLegacyLocalStorageData,
+  saveDriveMetaToIdb,
+  saveGuestWorkspace,
+  saveUiPrefs,
+  saveUserWorkspaceToIdb,
+} from '../services/indexedDbService';
+import { clearUserSearchCache, createInitialData } from '../services/storageService';
 import {
   fetchPlaylistWithItems,
   resolveYouTubeApiKey,
@@ -24,15 +40,19 @@ import type {
   CategoryAccent,
   CategoryIconName,
   Channel,
+  CloudConflictState,
   LearningHubData,
   Playlist,
   PlaylistItem,
   RecentItem,
   Settings,
+  SyncStatus,
   Video,
 } from '../types';
 import { generateId, getLocalDateKey } from '../utils/format';
+import { hasUserContent, mergeWorkspaces } from '../utils/mergeWorkspace';
 import { getVideoThumbnailUrl } from '../utils/youtubeUrlParser';
+import { useAuth } from './AuthContext';
 
 interface CreateCategoryInput {
   name: string;
@@ -118,6 +138,12 @@ interface UpdateChannelInput {
 
 interface LearningContextValue {
   data: LearningHubData;
+  isHydrating: boolean;
+  syncStatus: SyncStatus;
+  lastSyncedAt: string | null;
+  syncError: string | null;
+  conflictState: CloudConflictState | null;
+  firstName: string;
   resolvedApi: ResolvedApiKey;
   storageNotice: string | null;
   dismissNotice: () => void;
@@ -135,6 +161,11 @@ interface LearningContextValue {
     completedItems: number;
     completionPercent: number;
   };
+
+  // Sync & Conflict resolution
+  syncNow: () => Promise<void>;
+  handleReconnectDrive: () => Promise<void>;
+  resolveConflict: (choice: 'merge' | 'cloud' | 'local') => Promise<void>;
 
   // Categories CRUD
   addCategory: (input: CreateCategoryInput) => Category;
@@ -173,6 +204,8 @@ interface LearningContextValue {
 
 const LearningContext = createContext<LearningContextValue | null>(null);
 
+const CLOUD_SYNC_DEBOUNCE_MS = 2500;
+
 function bumpActivity(
   log: LearningHubData['activityLog'],
   field: 'opened' | 'completed',
@@ -190,25 +223,313 @@ function bumpActivity(
 }
 
 export function LearningProvider({ children }: { children: ReactNode }) {
-  const [initialLoad] = useState(() => loadData());
-  const [data, setData] = useState<LearningHubData>(initialLoad.data);
-  const [storageNotice, setStorageNotice] = useState<string | null>(initialLoad.warning ?? null);
+  const { authMode, user, getValidToken, reconnectDrive } = useAuth();
 
-  const commit = useCallback((updater: (prev: LearningHubData) => LearningHubData) => {
-    setData((prev) => {
-      const next = updater(prev);
-      const result = saveData(next);
-      if (!result.ok && result.error) {
-        setStorageNotice(result.error);
+  const [data, setData] = useState<LearningHubData>(() => createInitialData());
+  const [isHydrating, setIsHydrating] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [conflictState, setConflictState] = useState<CloudConflictState | null>(null);
+  const [storageNotice, setStorageNotice] = useState<string | null>(null);
+
+  const dataRef = useRef<LearningHubData>(data);
+  dataRef.current = data;
+
+  const prevAuthModeRef = useRef(authMode);
+  const guestUpgradeSnapshotRef = useRef<LearningHubData | null>(null);
+  const driveFileIdRef = useRef<string | undefined>(undefined);
+  const syncTimerRef = useRef<number | null>(null);
+
+  // Capture guest edits right when transitioning from guest -> authenticated
+  if (prevAuthModeRef.current === 'guest' && authMode === 'authenticated') {
+    if (hasUserContent(dataRef.current)) {
+      guestUpgradeSnapshotRef.current = dataRef.current;
+    }
+  }
+  prevAuthModeRef.current = authMode;
+
+  const performDriveUpload = useCallback(
+    async (payload: LearningHubData, explicitToken?: string | null) => {
+      if (authMode !== 'authenticated' || !user) return;
+      setSyncStatus('syncing');
+      setSyncError(null);
+
+      try {
+        const token = explicitToken ?? (await getValidToken());
+        if (!token) {
+          setSyncStatus('paused_token_expired');
+          await saveDriveMetaToIdb(user.sub, {
+            fileId: driveFileIdRef.current,
+            lastSyncedAt: lastSyncedAt ?? undefined,
+            hasPendingChanges: true,
+          });
+          return;
+        }
+
+        const meta = await uploadWorkspace(token, payload, driveFileIdRef.current);
+        driveFileIdRef.current = meta.id;
+        const syncedTime = meta.modifiedTime || new Date().toISOString();
+        setLastSyncedAt(syncedTime);
+        setSyncStatus('synced');
+        await saveDriveMetaToIdb(user.sub, {
+          fileId: meta.id,
+          lastSyncedAt: syncedTime,
+          hasPendingChanges: false,
+        });
+      } catch (err) {
+        if (err instanceof DriveAuthError) {
+          setSyncStatus('paused_token_expired');
+          setSyncError(err.message);
+        } else {
+          setSyncStatus('error');
+          setSyncError(err instanceof Error ? err.message : 'Google Drive sync failed.');
+        }
+        await saveDriveMetaToIdb(user.sub, {
+          fileId: driveFileIdRef.current,
+          lastSyncedAt: lastSyncedAt ?? undefined,
+          hasPendingChanges: true,
+        });
       }
-      return next;
-    });
-  }, []);
-
-  const resolvedApi = useMemo(
-    () => resolveYouTubeApiKey(data.settings.youtubeApiKey),
-    [data.settings.youtubeApiKey]
+    },
+    [authMode, user, getValidToken, lastSyncedAt]
   );
+
+  // Hydrate workspace whenever authMode or user.sub changes
+  useEffect(() => {
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+
+    if (authMode === 'unauthenticated') {
+      driveFileIdRef.current = undefined;
+      guestUpgradeSnapshotRef.current = null;
+      setConflictState(null);
+      setLastSyncedAt(null);
+      setSyncError(null);
+      setSyncStatus('idle');
+      setIsHydrating(false);
+      // Clear active private workspace from memory on sign out
+      setData(createInitialData());
+      return;
+    }
+
+    if (authMode === 'guest') {
+      driveFileIdRef.current = undefined;
+      setConflictState(null);
+      setLastSyncedAt(null);
+      setSyncError(null);
+      setSyncStatus('guest');
+      const guestData = loadGuestWorkspace() ?? createInitialData();
+      setData(guestData);
+      saveGuestWorkspace(guestData);
+      setIsHydrating(false);
+      return;
+    }
+
+    // Authenticated Google user
+    if (!user) return;
+    let cancelled = false;
+
+    const hydrateAuthenticated = async () => {
+      setIsHydrating(true);
+      setSyncError(null);
+      setSyncStatus('syncing');
+
+      try {
+        const guestSnapshot = guestUpgradeSnapshotRef.current;
+        guestUpgradeSnapshotRef.current = null;
+        clearGuestWorkspace();
+
+        const [idbData, driveMeta] = await Promise.all([
+          loadUserWorkspaceFromIdb(user.sub),
+          loadDriveMetaFromIdb(user.sub),
+        ]);
+
+        if (cancelled) return;
+        driveFileIdRef.current = driveMeta.fileId;
+        if (driveMeta.lastSyncedAt) {
+          setLastSyncedAt(driveMeta.lastSyncedAt);
+        }
+
+        // Instant offline-first render from IndexedDB cache if available
+        if (idbData) {
+          setData(idbData);
+        } else if (guestSnapshot) {
+          setData(guestSnapshot);
+        }
+
+        const token = await getValidToken();
+        if (!token || cancelled) {
+          if (!idbData && !guestSnapshot) {
+            setData(createInitialData());
+          }
+          setSyncStatus('paused_token_expired');
+          setIsHydrating(false);
+          return;
+        }
+
+        const cloudFile = await findWorkspaceFile(token);
+        if (cancelled) return;
+
+        if (cloudFile) {
+          driveFileIdRef.current = cloudFile.id;
+          const cloudData = await downloadWorkspace(token, cloudFile.id);
+          if (cancelled) return;
+
+          // Guest-to-Google upgrade conflict
+          if (guestSnapshot && hasUserContent(guestSnapshot)) {
+            setData(cloudData);
+            setConflictState({
+              sourceLabel: 'Guest Explore Session',
+              localData: guestSnapshot,
+              cloudData,
+              cloudFileId: cloudFile.id,
+            });
+            setSyncStatus('synced');
+            setIsHydrating(false);
+            return;
+          }
+
+          // Local IndexedDB had unsaved offline edits
+          if (idbData && driveMeta.hasPendingChanges) {
+            if (new Date(idbData.updatedAt).getTime() > new Date(cloudData.updatedAt).getTime()) {
+              setData(idbData);
+              setConflictState({
+                sourceLabel: 'Offline Local Cache',
+                localData: idbData,
+                cloudData,
+                cloudFileId: cloudFile.id,
+              });
+              setSyncStatus('idle');
+              setIsHydrating(false);
+              return;
+            }
+          }
+
+          // Preserve local BYOK API key if cloud copy stripped it (syncApiKeyToDrive === false)
+          const mergedLocalKey =
+            !cloudData.settings.syncApiKeyToDrive && idbData?.settings.youtubeApiKey
+              ? {
+                  ...cloudData,
+                  settings: {
+                    ...cloudData.settings,
+                    youtubeApiKey: idbData.settings.youtubeApiKey,
+                  },
+                }
+              : cloudData;
+
+          setData(mergedLocalKey);
+          await saveUserWorkspaceToIdb(user.sub, mergedLocalKey);
+          const syncedAt = cloudFile.modifiedTime || new Date().toISOString();
+          setLastSyncedAt(syncedAt);
+          setSyncStatus('synced');
+          await saveDriveMetaToIdb(user.sub, {
+            fileId: cloudFile.id,
+            lastSyncedAt: syncedAt,
+            hasPendingChanges: false,
+          });
+        } else {
+          // Brand new Google Drive workspace — check guest snapshot, IDB, or legacy v1/v2 localStorage
+          const legacyData = readLegacyLocalStorageData();
+          const initialChoice =
+            guestSnapshot ??
+            idbData ??
+            (legacyData && hasUserContent(legacyData) ? legacyData : null) ??
+            createInitialData();
+
+          if (legacyData && hasUserContent(legacyData) && initialChoice === legacyData) {
+            clearLegacyLocalStorageData();
+            toast.success('Migrated your previous local library to Google Drive');
+          }
+
+          setData(initialChoice);
+          await saveUserWorkspaceToIdb(user.sub, initialChoice);
+          await performDriveUpload(initialChoice, token);
+        }
+      } catch (err) {
+        if (cancelled) return;
+        if (err instanceof DriveAuthError) {
+          setSyncStatus('paused_token_expired');
+          setSyncError(err.message);
+        } else {
+          setSyncStatus('error');
+          setSyncError(err instanceof Error ? err.message : 'Unable to sync with Google Drive.');
+        }
+      } finally {
+        if (!cancelled) {
+          setIsHydrating(false);
+        }
+      }
+    };
+
+    void hydrateAuthenticated();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authMode, user, getValidToken, performDriveUpload]);
+
+  const commit = useCallback(
+    (updater: (prev: LearningHubData) => LearningHubData) => {
+      setData((prev) => {
+        const updated = updater(prev);
+        const next: LearningHubData = {
+          ...updated,
+          updatedAt: new Date().toISOString(),
+        };
+
+        // Always persist non-sensitive UI prefs to Tier 3 localStorage
+        saveUiPrefs({
+          theme: next.settings.theme,
+          sidebarCollapsed: next.settings.sidebarCollapsed,
+        });
+
+        if (authMode === 'guest') {
+          saveGuestWorkspace(next);
+          return next;
+        }
+
+        if (authMode === 'authenticated' && user) {
+          // Tier 2: Immediate IndexedDB mirror
+          void saveUserWorkspaceToIdb(user.sub, next);
+          void saveDriveMetaToIdb(user.sub, {
+            fileId: driveFileIdRef.current,
+            lastSyncedAt: lastSyncedAt ?? undefined,
+            hasPendingChanges: true,
+          });
+
+          // Tier 1: Debounced Google Drive appDataFolder write (2.5s)
+          if (syncTimerRef.current !== null) {
+            window.clearTimeout(syncTimerRef.current);
+          }
+          syncTimerRef.current = window.setTimeout(() => {
+            syncTimerRef.current = null;
+            void performDriveUpload(next);
+          }, CLOUD_SYNC_DEBOUNCE_MS);
+        }
+
+        return next;
+      });
+    },
+    [authMode, user, lastSyncedAt, performDriveUpload]
+  );
+
+  // Also sync lightweight Tier 3 UI prefs on initial load / theme toggle
+  useEffect(() => {
+    const uiPrefs = loadUiPrefs();
+    if (authMode === 'unauthenticated') {
+      setData((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          theme: uiPrefs.theme,
+          sidebarCollapsed: uiPrefs.sidebarCollapsed,
+        },
+      }));
+    }
+  }, [authMode]);
 
   // Apply theme class to document element
   useEffect(() => {
@@ -232,6 +553,80 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     media.addEventListener('change', listener);
     return () => media.removeEventListener('change', listener);
   }, [data.settings.theme]);
+
+  const syncNow = useCallback(async () => {
+    if (authMode !== 'authenticated' || !user) return;
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+    let token = await getValidToken();
+    if (!token) {
+      token = await reconnectDrive();
+    }
+    if (!token) return;
+    await performDriveUpload(dataRef.current, token);
+    toast.success('Synced to Google Drive');
+  }, [authMode, user, getValidToken, reconnectDrive, performDriveUpload]);
+
+  const handleReconnectDrive = useCallback(async () => {
+    const token = await reconnectDrive();
+    if (!token) return;
+    await performDriveUpload(dataRef.current, token);
+    toast.success('Google Drive reconnected and synced');
+  }, [reconnectDrive, performDriveUpload]);
+
+  const resolveConflict = useCallback(
+    async (choice: 'merge' | 'cloud' | 'local') => {
+      if (!conflictState || !user) return;
+      const { localData, cloudData, cloudFileId } = conflictState;
+      driveFileIdRef.current = cloudFileId;
+
+      let chosen: LearningHubData;
+      if (choice === 'merge') {
+        chosen = mergeWorkspaces(cloudData, localData);
+      } else if (choice === 'cloud') {
+        chosen = cloudData;
+      } else {
+        chosen = { ...localData, updatedAt: new Date().toISOString() };
+      }
+
+      setConflictState(null);
+      setData(chosen);
+      await saveUserWorkspaceToIdb(user.sub, chosen);
+
+      if (choice === 'cloud') {
+        setSyncStatus('synced');
+        await saveDriveMetaToIdb(user.sub, {
+          fileId: cloudFileId,
+          lastSyncedAt: new Date().toISOString(),
+          hasPendingChanges: false,
+        });
+        toast.success('Loaded your Google Drive backup');
+      } else {
+        await performDriveUpload(chosen);
+        toast.success(
+          choice === 'merge'
+            ? 'Merged local changes with Google Drive'
+            : 'Updated Google Drive with local workspace'
+        );
+      }
+    },
+    [conflictState, user, performDriveUpload]
+  );
+
+  const resolvedApi = useMemo(
+    () => resolveYouTubeApiKey(data.settings.youtubeApiKey),
+    [data.settings.youtubeApiKey]
+  );
+
+  const firstName = useMemo(() => {
+    if (data.settings.displayName?.trim()) return data.settings.displayName.trim();
+    if (authMode === 'guest') return 'Guest';
+    if (user?.given_name?.trim()) return user.given_name.trim();
+    if (user?.name?.trim()) return user.name.trim().split(/\s+/)[0];
+    return 'Learner';
+  }, [data.settings.displayName, authMode, user]);
 
   const sortedCategories = useMemo(
     () => [...data.categories].sort((a, b) => a.order - b.order),
@@ -551,7 +946,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       const target = data.playlists.find((p) => p.id === playlistInternalId);
       if (!target) return null;
       if (!resolvedApi.apiKey) {
-        toast.error('YouTube Data API v3 key required. Add it in Settings or .env.local.');
+        toast.error('YouTube Data API v3 key required. Add it in Settings.');
         return null;
       }
 
@@ -793,30 +1188,47 @@ export function LearningProvider({ children }: { children: ReactNode }) {
             ...prev.settings.playerPreferences,
             ...(partial.playerPreferences ?? {}),
           },
+          onboarding: {
+            ...prev.settings.onboarding,
+            ...(partial.onboarding ?? {}),
+          },
         },
       }));
     },
     [commit]
   );
 
-  const importAllData = useCallback((nextData: LearningHubData) => {
-    setData(nextData);
-    const result = saveData(nextData);
-    if (!result.ok && result.error) {
-      setStorageNotice(result.error);
-    }
-  }, []);
+  const importAllData = useCallback(
+    (nextData: LearningHubData) => {
+      commit(() => nextData);
+    },
+    [commit]
+  );
 
   const resetAllData = useCallback(() => {
-    clearStoredData();
     const initial = createInitialData();
-    setData(initial);
-    saveData(initial);
-  }, []);
+    if (authMode === 'guest') {
+      clearGuestWorkspace();
+      setData(initial);
+      saveGuestWorkspace(initial);
+      return;
+    }
+    if (authMode === 'authenticated' && user) {
+      void clearUserWorkspaceFromIdb(user.sub);
+      void clearUserSearchCache(user.sub);
+      commit(() => initial);
+    }
+  }, [authMode, user, commit]);
 
   const value = useMemo<LearningContextValue>(
     () => ({
       data,
+      isHydrating,
+      syncStatus,
+      lastSyncedAt,
+      syncError,
+      conflictState,
+      firstName,
       resolvedApi,
       storageNotice,
       dismissNotice: () => setStorageNotice(null),
@@ -824,6 +1236,9 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       recentItems,
       getCategoryById,
       getCategoryCounts,
+      syncNow,
+      handleReconnectDrive,
+      resolveConflict,
       addCategory,
       updateCategory,
       deleteCategory,
@@ -851,12 +1266,21 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     }),
     [
       data,
+      isHydrating,
+      syncStatus,
+      lastSyncedAt,
+      syncError,
+      conflictState,
+      firstName,
       resolvedApi,
       storageNotice,
       sortedCategories,
       recentItems,
       getCategoryById,
       getCategoryCounts,
+      syncNow,
+      handleReconnectDrive,
+      resolveConflict,
       addCategory,
       updateCategory,
       deleteCategory,
