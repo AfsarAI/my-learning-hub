@@ -19,6 +19,7 @@ import {
   clearGuestWorkspace,
   clearLegacyLocalStorageData,
   clearUserWorkspaceFromIdb,
+  isGuestTourCompleted,
   loadDriveMetaFromIdb,
   loadGuestWorkspace,
   loadUiPrefs,
@@ -28,6 +29,7 @@ import {
   saveGuestWorkspace,
   saveUiPrefs,
   saveUserWorkspaceToIdb,
+  setGuestTourCompleted,
 } from '../services/indexedDbService';
 import { clearUserSearchCache, createInitialData } from '../services/storageService';
 import {
@@ -148,6 +150,15 @@ interface LearningContextValue {
   storageNotice: string | null;
   dismissNotice: () => void;
 
+  // Interactive Tour, Command Palette, & Shortcuts
+  tourOpen: boolean;
+  openTour: () => void;
+  closeTour: (markCompleted?: boolean) => void;
+  commandPaletteOpen: boolean;
+  setCommandPaletteOpen: (open: boolean) => void;
+  shortcutsOpen: boolean;
+  setShortcutsOpen: (open: boolean) => void;
+
   // Derived helpers
   sortedCategories: Category[];
   recentItems: RecentItem[];
@@ -191,6 +202,9 @@ interface LearningContextValue {
   toggleVideoCompleted: (id: string) => void;
   markVideoAccessed: (id: string) => void;
 
+  // Video Study Notes
+  saveVideoNote: (videoId: string, content: string) => void;
+
   // Channels CRUD
   addChannel: (input: CreateChannelInput) => { channel?: Channel; duplicate?: boolean };
   updateChannel: (id: string, input: UpdateChannelInput) => void;
@@ -232,6 +246,10 @@ export function LearningProvider({ children }: { children: ReactNode }) {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [conflictState, setConflictState] = useState<CloudConflictState | null>(null);
   const [storageNotice, setStorageNotice] = useState<string | null>(null);
+
+  const [tourOpen, setTourOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const dataRef = useRef<LearningHubData>(data);
   dataRef.current = data;
@@ -310,7 +328,9 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       setSyncError(null);
       setSyncStatus('idle');
       setIsHydrating(false);
-      // Clear active private workspace from memory on sign out
+      setTourOpen(false);
+      setCommandPaletteOpen(false);
+      setShortcutsOpen(false);
       setData(createInitialData());
       return;
     }
@@ -325,10 +345,14 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       setData(guestData);
       saveGuestWorkspace(guestData);
       setIsHydrating(false);
+
+      // Launch tour once per guest session if not yet completed
+      if (!isGuestTourCompleted()) {
+        setTourOpen(true);
+      }
       return;
     }
 
-    // Authenticated Google user
     if (!user) return;
     let cancelled = false;
 
@@ -353,7 +377,6 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           setLastSyncedAt(driveMeta.lastSyncedAt);
         }
 
-        // Instant offline-first render from IndexedDB cache if available
         if (idbData) {
           setData(idbData);
         } else if (guestSnapshot) {
@@ -362,11 +385,15 @@ export function LearningProvider({ children }: { children: ReactNode }) {
 
         const token = await getValidToken();
         if (!token || cancelled) {
+          const fallback = idbData ?? guestSnapshot ?? createInitialData();
           if (!idbData && !guestSnapshot) {
-            setData(createInitialData());
+            setData(fallback);
           }
           setSyncStatus('paused_token_expired');
           setIsHydrating(false);
+          if (!fallback.settings.onboarding.completedTour) {
+            setTourOpen(true);
+          }
           return;
         }
 
@@ -378,7 +405,6 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           const cloudData = await downloadWorkspace(token, cloudFile.id);
           if (cancelled) return;
 
-          // Guest-to-Google upgrade conflict
           if (guestSnapshot && hasUserContent(guestSnapshot)) {
             setData(cloudData);
             setConflictState({
@@ -392,7 +418,6 @@ export function LearningProvider({ children }: { children: ReactNode }) {
             return;
           }
 
-          // Local IndexedDB had unsaved offline edits
           if (idbData && driveMeta.hasPendingChanges) {
             if (new Date(idbData.updatedAt).getTime() > new Date(cloudData.updatedAt).getTime()) {
               setData(idbData);
@@ -408,7 +433,6 @@ export function LearningProvider({ children }: { children: ReactNode }) {
             }
           }
 
-          // Preserve local BYOK API key if cloud copy stripped it (syncApiKeyToDrive === false)
           const mergedLocalKey =
             !cloudData.settings.syncApiKeyToDrive && idbData?.settings.youtubeApiKey
               ? {
@@ -430,8 +454,11 @@ export function LearningProvider({ children }: { children: ReactNode }) {
             lastSyncedAt: syncedAt,
             hasPendingChanges: false,
           });
+
+          if (!mergedLocalKey.settings.onboarding.completedTour) {
+            setTourOpen(true);
+          }
         } else {
-          // Brand new Google Drive workspace — check guest snapshot, IDB, or legacy v1/v2 localStorage
           const legacyData = readLegacyLocalStorageData();
           const initialChoice =
             guestSnapshot ??
@@ -447,6 +474,10 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           setData(initialChoice);
           await saveUserWorkspaceToIdb(user.sub, initialChoice);
           await performDriveUpload(initialChoice, token);
+
+          if (!initialChoice.settings.onboarding.completedTour) {
+            setTourOpen(true);
+          }
         }
       } catch (err) {
         if (cancelled) return;
@@ -480,7 +511,6 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           updatedAt: new Date().toISOString(),
         };
 
-        // Always persist non-sensitive UI prefs to Tier 3 localStorage
         saveUiPrefs({
           theme: next.settings.theme,
           sidebarCollapsed: next.settings.sidebarCollapsed,
@@ -492,7 +522,6 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         }
 
         if (authMode === 'authenticated' && user) {
-          // Tier 2: Immediate IndexedDB mirror
           void saveUserWorkspaceToIdb(user.sub, next);
           void saveDriveMetaToIdb(user.sub, {
             fileId: driveFileIdRef.current,
@@ -500,7 +529,6 @@ export function LearningProvider({ children }: { children: ReactNode }) {
             hasPendingChanges: true,
           });
 
-          // Tier 1: Debounced Google Drive appDataFolder write (2.5s)
           if (syncTimerRef.current !== null) {
             window.clearTimeout(syncTimerRef.current);
           }
@@ -516,7 +544,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     [authMode, user, lastSyncedAt, performDriveUpload]
   );
 
-  // Also sync lightweight Tier 3 UI prefs on initial load / theme toggle
+  // Sync lightweight Tier 3 UI prefs when unauthenticated
   useEffect(() => {
     const uiPrefs = loadUiPrefs();
     if (authMode === 'unauthenticated') {
@@ -553,6 +581,34 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     media.addEventListener('change', listener);
     return () => media.removeEventListener('change', listener);
   }, [data.settings.theme]);
+
+  const openTour = useCallback(() => {
+    setTourOpen(true);
+  }, []);
+
+  const closeTour = useCallback(
+    (markCompleted = true) => {
+      setTourOpen(false);
+      if (!markCompleted) return;
+      if (authMode === 'guest') {
+        setGuestTourCompleted(true);
+        return;
+      }
+      if (authMode === 'authenticated') {
+        commit((prev) => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            onboarding: {
+              completedTour: true,
+              dismissedAt: new Date().toISOString(),
+            },
+          },
+        }));
+      }
+    },
+    [authMode, commit]
+  );
 
   const syncNow = useCallback(async () => {
     if (authMode !== 'authenticated' || !user) return;
@@ -610,6 +666,10 @@ export function LearningProvider({ children }: { children: ReactNode }) {
             ? 'Merged local changes with Google Drive'
             : 'Updated Google Drive with local workspace'
         );
+      }
+
+      if (!chosen.settings.onboarding.completedTour) {
+        setTourOpen(true);
       }
     },
     [conflictState, user, performDriveUpload]
@@ -1114,6 +1174,29 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     [commit]
   );
 
+  const saveVideoNote = useCallback(
+    (videoId: string, content: string) => {
+      const trimmedId = videoId.trim();
+      if (!trimmedId) return;
+      commit((prev) => {
+        const nextNotes = { ...prev.videoNotes };
+        if (!content.trim()) {
+          delete nextNotes[trimmedId];
+        } else {
+          nextNotes[trimmedId] = {
+            content,
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        return {
+          ...prev,
+          videoNotes: nextNotes,
+        };
+      });
+    },
+    [commit]
+  );
+
   // Channels CRUD
   const addChannel = useCallback(
     (input: CreateChannelInput) => {
@@ -1209,6 +1292,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     const initial = createInitialData();
     if (authMode === 'guest') {
       clearGuestWorkspace();
+      setGuestTourCompleted(true);
       setData(initial);
       saveGuestWorkspace(initial);
       return;
@@ -1232,6 +1316,13 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       resolvedApi,
       storageNotice,
       dismissNotice: () => setStorageNotice(null),
+      tourOpen,
+      openTour,
+      closeTour,
+      commandPaletteOpen,
+      setCommandPaletteOpen,
+      shortcutsOpen,
+      setShortcutsOpen,
       sortedCategories,
       recentItems,
       getCategoryById,
@@ -1257,6 +1348,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       toggleVideoWatchLater,
       toggleVideoCompleted,
       markVideoAccessed,
+      saveVideoNote,
       addChannel,
       updateChannel,
       deleteChannel,
@@ -1274,6 +1366,11 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       firstName,
       resolvedApi,
       storageNotice,
+      tourOpen,
+      openTour,
+      closeTour,
+      commandPaletteOpen,
+      shortcutsOpen,
       sortedCategories,
       recentItems,
       getCategoryById,
@@ -1299,6 +1396,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       toggleVideoWatchLater,
       toggleVideoCompleted,
       markVideoAccessed,
+      saveVideoNote,
       addChannel,
       updateChannel,
       deleteChannel,

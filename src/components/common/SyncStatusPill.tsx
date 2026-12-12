@@ -14,10 +14,11 @@ export function SyncStatusPill() {
         onClick={() => void signInWithGoogle()}
         disabled={isAuthenticating}
         title="Guest Mode — click to sign in with Google and save to Drive"
-        className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-500 transition-colors hover:bg-amber-500/18 cursor-pointer disabled:opacity-60"
+        className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-500 transition-colors hover:bg-amber-500/18 cursor-pointer disabled:opacity-60"
       >
         <Compass className="h-3 w-3 shrink-0" />
-        <span>Guest Mode (Unsaved)</span>
+        <span className="sm:hidden">Guest</span>
+        <span className="hidden sm:inline">Guest Mode (Unsaved)</span>
       </button>
     );
   }
@@ -47,7 +48,7 @@ export function SyncStatusPill() {
         onClick={() => void handleReconnectDrive()}
         disabled={isAuthenticating}
         title={syncError || 'Google Drive session expired. Click to resume cloud sync.'}
-        className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/12 px-2.5 py-1 text-[11px] font-semibold text-amber-500 transition-colors hover:bg-amber-500/20 cursor-pointer"
+        className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-amber-500/40 bg-amber-500/12 px-2.5 py-1 text-[11px] font-semibold text-amber-500 transition-colors hover:bg-amber-500/20 cursor-pointer"
       >
         <AlertTriangle className="h-3 w-3 shrink-0" />
         <span>Reconnect Drive</span>
@@ -61,7 +62,7 @@ export function SyncStatusPill() {
         type="button"
         onClick={() => void syncNow()}
         title={syncError || 'Cloud sync error. Click to retry.'}
-        className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-500 transition-colors hover:bg-rose-500/18 cursor-pointer"
+        className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-500 transition-colors hover:bg-rose-500/18 cursor-pointer"
       >
         <AlertTriangle className="h-3 w-3 shrink-0" />
         <span>Sync Error • Retry</span>

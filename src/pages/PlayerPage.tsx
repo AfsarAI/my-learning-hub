@@ -6,20 +6,26 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   ExternalLink,
   Heart,
   KeyRound,
   ListVideo,
   Loader2,
+  Maximize2,
+  Minimize2,
+  NotebookPen,
   Play,
   PlaySquare,
+  Plus,
   RefreshCw,
   Search,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { EmptyState } from '../components/common/EmptyState';
+import { FocusTimerPill } from '../components/common/FocusTimerPill';
 import { YouTubePlayer } from '../components/player/YouTubePlayer';
 import { useLearning } from '../context/LearningContext';
 import { fetchPlaylistWithItems, fetchVideoMetadata } from '../services/youtubeApiService';
@@ -47,6 +53,9 @@ export function PlayerPage() {
     data,
     sortedCategories,
     resolvedApi,
+    tourOpen,
+    commandPaletteOpen,
+    shortcutsOpen,
     getCategoryById,
     markVideoAccessed,
     markPlaylistAccessed,
@@ -56,6 +65,7 @@ export function PlayerPage() {
     togglePlaylistFavorite,
     togglePlaylistItemCompleted,
     syncPlaylistById,
+    saveVideoNote,
     addVideo,
     addPlaylist,
   } = useLearning();
@@ -85,6 +95,9 @@ export function PlayerPage() {
   const [syncing, setSyncing] = useState(false);
   const [saveCategoryId, setSaveCategoryId] = useState(sortedCategories[0]?.id ?? '');
   const [savedNowId, setSavedNowId] = useState<string | null>(null);
+  const [zenMode, setZenMode] = useState(false);
+  const [rightTab, setRightTab] = useState<'queue' | 'notes'>('queue');
+  const noteTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   const category = savedVideo
     ? getCategoryById(savedVideo.categoryId)
@@ -210,6 +223,104 @@ export function PlayerPage() {
     setSearchParams({ v: videoId }, { replace: true });
     if (isSavedPlaylist && savedPlaylist) {
       markPlaylistAccessed(savedPlaylist.id, videoId);
+    }
+  };
+
+  // Compute active study-note key safely above early returns
+  const isPlaylistModeComputed = isSavedPlaylist || isExternalPlaylist;
+  const activeNoteKey = isSavedVideo && savedVideo
+    ? savedVideo.videoId
+    : isExternalVideo && id
+      ? id
+      : isPlaylistModeComputed
+        ? activePlaylistItem
+          ? activePlaylistItem.videoId
+          : id
+            ? `playlist:${savedPlaylist?.playlistId ?? id}`
+            : ''
+        : '';
+
+  const savedNote = activeNoteKey ? data.videoNotes[activeNoteKey] : undefined;
+  const [noteDraft, setNoteDraft] = useState(savedNote?.content ?? '');
+  const [noteSaveState, setNoteSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
+
+  // Sync draft when switching videos/resources
+  useEffect(() => {
+    setNoteDraft(savedNote?.content ?? '');
+    setNoteSaveState('idle');
+  }, [activeNoteKey, savedNote?.content]);
+
+  // Debounced autosave for per-video study notes
+  useEffect(() => {
+    if (!activeNoteKey) return;
+    const storedContent = savedNote?.content ?? '';
+    if (noteDraft === storedContent) return;
+
+    setNoteSaveState('saving');
+    const timer = window.setTimeout(() => {
+      saveVideoNote(activeNoteKey, noteDraft);
+      setNoteSaveState('saved');
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [activeNoteKey, noteDraft, savedNote?.content, saveVideoNote]);
+
+  // Zen Mode hotkeys: Z toggles Zen Focus Mode, Esc exits Zen Mode
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && zenMode && !tourOpen && !commandPaletteOpen && !shortcutsOpen) {
+        event.preventDefault();
+        setZenMode(false);
+        return;
+      }
+
+      if (
+        event.key.toLowerCase() === 'z' &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !tourOpen &&
+        !commandPaletteOpen &&
+        !shortcutsOpen
+      ) {
+        const target = event.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target?.isContentEditable
+        ) {
+          return;
+        }
+        event.preventDefault();
+        setZenMode((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [zenMode, tourOpen, commandPaletteOpen, shortcutsOpen]);
+
+  const handleInsertNoteMarker = () => {
+    const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const prefix = noteDraft.length === 0 || noteDraft.endsWith('\n') ? '' : '\n';
+    const insertion = `${prefix}[${stamp}] `;
+    setNoteDraft((prev) => `${prev}${insertion}`);
+    requestAnimationFrame(() => {
+      const el = noteTextareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  };
+
+  const handleCopyNotes = async () => {
+    if (!noteDraft.trim()) return;
+    try {
+      await navigator.clipboard.writeText(noteDraft);
+      toast.success('Study notes copied to clipboard');
+    } catch {
+      toast.error('Unable to copy to clipboard');
     }
   };
 
@@ -373,93 +484,168 @@ export function PlayerPage() {
 
   const relatedVideos = isSavedVideo ? siblingVideos.filter((v) => v.id !== id) : [];
   const relatedPlaylists = isSavedVideo ? siblingPlaylists : [];
+  const hasSavedNoteText = Boolean((savedNote?.content ?? '').trim());
 
-  const showRightPanel =
-    isPlaylistMode ||
-    (data.settings.playerPreferences.showRelatedFromCategory &&
-      (relatedVideos.length > 0 || relatedPlaylists.length > 0));
-
-  return (
-    <div className="space-y-5 pb-10">
-      {/* Top Breadcrumb Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-          <Link
-            to={category ? `/category/${category.id}` : isExternalVideo || isExternalPlaylist ? '/search' : '/'}
-            className="inline-flex items-center gap-1.5 font-medium transition-colors hover:underline"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            {category
-              ? `Back to ${category.name}`
-              : isExternalVideo || isExternalPlaylist
-                ? 'Back to Search'
-                : 'Back to Dashboard'}
-          </Link>
-          <span>/</span>
-          <span className="truncate max-w-[220px] sm:max-w-md" style={{ color: 'var(--text-primary)' }}>
-            {isPlaylistMode ? savedPlaylist?.title || extTitle || 'Playlist' : 'Player'}
-          </span>
+  const studyNotesPanel = (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+          <NotebookPen className="h-3.5 w-3.5 text-emerald-500" />
+          <span>Synced privately to your workspace</span>
         </div>
 
-        <div className="flex items-center gap-2">
-          {(isExternalVideo || isExternalPlaylist) && sortedCategories.length > 0 && (
-            <div className="flex items-center gap-1.5">
-              {savedNowId || alreadySavedVideo || alreadySavedPlaylist ? (
-                <Link
-                  to={`/watch/${isExternalVideo ? 'video' : 'playlist'}/${
-                    savedNowId ?? alreadySavedVideo?.id ?? alreadySavedPlaylist?.id
-                  }`}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-500"
-                >
-                  <Check className="h-3.5 w-3.5" />
-                  Saved in Library
-                </Link>
-              ) : (
-                <>
-                  <select
-                    value={saveCategoryId}
-                    onChange={(e) => setSaveCategoryId(e.target.value)}
-                    className="input-field rounded-lg px-2.5 py-1.5 text-xs"
-                    aria-label="Category to save into"
-                  >
-                    {sortedCategories.map((cat) => (
-                      <option key={cat.id} value={cat.id}>
-                        {cat.name}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={handleSaveExternal}
-                    className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer"
-                  >
-                    <BookmarkPlus className="h-3.5 w-3.5" />
-                    Save to Category
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-
-          <a
-            href={openOnYouTubeUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
-          >
-            Open on YouTube
-            <ExternalLink className="h-3.5 w-3.5" />
-          </a>
-        </div>
+        <span className="font-mono-stats text-[10px]" style={{ color: 'var(--text-muted)' }}>
+          {noteSaveState === 'saving'
+            ? 'Saving...'
+            : noteSaveState === 'saved'
+              ? 'Saved'
+              : noteDraft.length > 0
+                ? `${noteDraft.length} chars`
+                : 'Ready'}
+        </span>
       </div>
 
-      {/* Two-column Split Layout (Desktop ~68-70% Left / ~30-32% Right) */}
-      <div
-        className={`grid gap-6 items-start ${
-          showRightPanel ? 'lg:grid-cols-[minmax(0,2.15fr)_minmax(320px,1fr)]' : ''
-        }`}
-      >
+      <textarea
+        ref={noteTextareaRef}
+        id="video-study-notes"
+        name="videoStudyNotes"
+        rows={9}
+        value={noteDraft}
+        onChange={(e) => setNoteDraft(e.target.value)}
+        placeholder="Write key takeaways, code snippets, formulas, or timestamps for this lecture..."
+        className="input-field w-full resize-y rounded-lg p-3 text-xs leading-relaxed"
+      />
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={handleInsertNoteMarker}
+          className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+        >
+          <Plus className="h-3 w-3" />
+          Timestamp Note
+        </button>
+
+        {noteDraft.trim().length > 0 && (
+          <button
+            type="button"
+            onClick={() => void handleCopyNotes()}
+            className="btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+          >
+            <Copy className="h-3 w-3" />
+            Copy
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div
+      className={
+        zenMode
+          ? 'fixed inset-0 z-50 overflow-y-auto px-4 py-4 sm:px-6 lg:px-10'
+          : 'space-y-5 pb-10'
+      }
+      style={zenMode ? { backgroundColor: 'var(--bg-canvas)' } : undefined}
+    >
+      <div className={zenMode ? 'mx-auto max-w-[1520px] space-y-4 pb-8' : 'space-y-5'}>
+        {/* Top Breadcrumb Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+            {!zenMode && (
+              <>
+                <Link
+                  to={category ? `/category/${category.id}` : isExternalVideo || isExternalPlaylist ? '/search' : '/'}
+                  className="inline-flex items-center gap-1.5 font-medium transition-colors hover:underline"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  {category
+                    ? `Back to ${category.name}`
+                    : isExternalVideo || isExternalPlaylist
+                      ? 'Back to Search'
+                      : 'Back to Dashboard'}
+                </Link>
+                <span>/</span>
+              </>
+            )}
+            <span className="truncate max-w-[220px] sm:max-w-md" style={{ color: 'var(--text-primary)' }}>
+              {isPlaylistMode ? savedPlaylist?.title || extTitle || 'Playlist' : playerTitle || 'Player'}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {(isExternalVideo || isExternalPlaylist) && sortedCategories.length > 0 && (
+              <div className="flex items-center gap-1.5">
+                {savedNowId || alreadySavedVideo || alreadySavedPlaylist ? (
+                  <Link
+                    to={`/watch/${isExternalVideo ? 'video' : 'playlist'}/${
+                      savedNowId ?? alreadySavedVideo?.id ?? alreadySavedPlaylist?.id
+                    }`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-500"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    Saved in Library
+                  </Link>
+                ) : (
+                  <>
+                    <select
+                      value={saveCategoryId}
+                      onChange={(e) => setSaveCategoryId(e.target.value)}
+                      className="input-field rounded-lg px-2.5 py-1.5 text-xs"
+                      aria-label="Category to save into"
+                    >
+                      {sortedCategories.map((cat) => (
+                        <option key={cat.id} value={cat.id}>
+                          {cat.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={handleSaveExternal}
+                      className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                    >
+                      <BookmarkPlus className="h-3.5 w-3.5" />
+                      Save to Category
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+            <FocusTimerPill />
+
+            <button
+              type="button"
+              onClick={() => setZenMode((prev) => !prev)}
+              title={zenMode ? 'Exit Zen Focus Mode (Esc or Z)' : 'Enter Zen Focus Mode (Z)'}
+              aria-pressed={zenMode}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                zenMode
+                  ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950'
+                  : 'btn-secondary'
+              }`}
+            >
+              {zenMode ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+              <span>{zenMode ? 'Exit Zen' : 'Zen Focus'}</span>
+            </button>
+
+            <a
+              href={openOnYouTubeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+            >
+              Open on YouTube
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          </div>
+        </div>
+
+        {/* Two-column Split Layout (Desktop ~68-70% Left / ~30-32% Right) */}
+        <div className="grid gap-6 items-start lg:grid-cols-[minmax(0,2.15fr)_minmax(320px,1fr)]">
         {/* Left: Player + Metadata & Controls */}
         <div className="space-y-4 min-w-0">
           <YouTubePlayer
@@ -631,274 +817,354 @@ export function PlayerPage() {
           </div>
         </div>
 
-        {/* Right Column: Sticky Playlist Queue OR Category Up Next */}
-        {showRightPanel && (
-          <aside className="lg:sticky lg:top-20">
-            {isPlaylistMode ? (
-              <div className="surface-card flex flex-col overflow-hidden rounded-xl lg:max-h-[calc(100vh-6.5rem)]">
-                {/* Queue Header */}
-                <div
-                  className="p-4 space-y-3 shrink-0 border-b"
-                  style={{ borderColor: 'var(--border-subtle)' }}
+        {/* Right Column: Sticky Playlist Queue + Study Notes OR Video Study Notes + Category Up Next */}
+        <aside className={zenMode ? 'lg:sticky lg:top-4 space-y-4' : 'lg:sticky lg:top-20 space-y-4'}>
+          {isPlaylistMode ? (
+            <div className="surface-card flex flex-col overflow-hidden rounded-xl lg:max-h-[calc(100vh-6.5rem)]">
+              {/* Queue / Notes Segmented Tabs */}
+              <div
+                className="flex items-center gap-1 p-2 border-b shrink-0"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: 'var(--border-subtle)',
+                }}
+                role="tablist"
+                aria-label="Player workspace tabs"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={rightTab === 'queue'}
+                  onClick={() => setRightTab('queue')}
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    rightTab === 'queue'
+                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                      : 'hover:bg-black/5 dark:hover:bg-white/5'
+                  }`}
+                  style={rightTab === 'queue' ? undefined : { color: 'var(--text-secondary)' }}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-rose-500">
-                        <ListVideo className="h-3.5 w-3.5" />
-                        <span>Playlist Queue</span>
-                      </div>
-                      <h2
-                        className="mt-1 line-clamp-2 text-sm font-semibold leading-snug"
-                        style={{ color: 'var(--text-primary)' }}
-                      >
-                        {savedPlaylist?.title || extTitle || 'YouTube Playlist'}
-                      </h2>
-                    </div>
-
-                    {isSavedPlaylist && resolvedApi.apiKey && (
-                      <button
-                        type="button"
-                        onClick={handleSyncPlaylist}
-                        disabled={syncing}
-                        title="Sync / Refresh playlist videos"
-                        className="btn-secondary shrink-0 rounded-lg p-1.5 cursor-pointer disabled:opacity-50"
-                      >
-                        <RefreshCw
-                          className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-emerald-500' : ''}`}
-                        />
-                      </button>
-                    )}
-                  </div>
-
+                  <ListVideo className="h-3.5 w-3.5" />
+                  Queue
                   {playlistItems.length > 0 && (
-                    <>
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span style={{ color: 'var(--text-muted)' }}>Completion</span>
-                          <span className="font-mono-stats font-medium" style={{ color: 'var(--text-primary)' }}>
-                            {completedInPlaylist} / {playlistItems.length} completed — {playlistProgressPct}%
-                          </span>
-                        </div>
-                        <div
-                          className="h-1.5 w-full overflow-hidden rounded-full"
-                          style={{ backgroundColor: 'var(--bg-canvas)' }}
-                        >
-                          <div
-                            className="h-full rounded-full bg-emerald-500 transition-all duration-300"
-                            style={{ width: `${playlistProgressPct}%` }}
-                          />
-                        </div>
-                      </div>
-
-                      <div className="relative">
-                        <Search
-                          className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5"
-                          style={{ color: 'var(--text-muted)' }}
-                        />
-                        <input
-                          type="text"
-                          value={queueFilter}
-                          onChange={(e) => setQueueFilter(e.target.value)}
-                          placeholder="Filter playlist videos..."
-                          className="input-field w-full rounded-lg pl-8 pr-3 py-1.5 text-xs"
-                        />
-                      </div>
-                    </>
+                    <span className="font-mono-stats text-[10px] opacity-75">
+                      ({playlistItems.length})
+                    </span>
                   )}
+                </button>
+
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={rightTab === 'notes'}
+                  onClick={() => setRightTab('notes')}
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    rightTab === 'notes'
+                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                      : 'hover:bg-black/5 dark:hover:bg-white/5'
+                  }`}
+                  style={rightTab === 'notes' ? undefined : { color: 'var(--text-secondary)' }}
+                >
+                  <NotebookPen className="h-3.5 w-3.5" />
+                  Study Notes
+                  {hasSavedNoteText && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-label="Has saved note" />
+                  )}
+                </button>
+              </div>
+
+              {rightTab === 'notes' ? (
+                <div className="p-4 overflow-y-auto">
+                  <h2 className="mb-2 text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                    Notes for: {playerTitle || 'Current Lesson'}
+                  </h2>
+                  {studyNotesPanel}
                 </div>
+              ) : (
+                <>
+                  {/* Queue Header */}
+                  <div
+                    className="p-4 space-y-3 shrink-0 border-b"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-[11px] font-medium text-rose-500">
+                          <ListVideo className="h-3.5 w-3.5" />
+                          <span>Playlist Queue</span>
+                        </div>
+                        <h2
+                          className="mt-1 line-clamp-2 text-sm font-semibold leading-snug"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {savedPlaylist?.title || extTitle || 'YouTube Playlist'}
+                        </h2>
+                      </div>
 
-                {/* Queue List Body */}
-                <div className="flex-1 overflow-y-auto p-2 space-y-1">
-                  {extLoading && (
-                    <div className="flex items-center justify-center gap-2 py-10 text-xs" style={{ color: 'var(--text-muted)' }}>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Loading playlist videos...
-                    </div>
-                  )}
-
-                  {!extLoading && playlistItems.length === 0 && (
-                    <div className="p-4 text-center space-y-3">
-                      <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                        {resolvedApi.apiKey
-                          ? 'This playlist has not been synced yet. Sync now to load every video, duration, and progress checkbox.'
-                          : 'Add a YouTube Data API v3 key in Settings (or VITE_YOUTUBE_API_KEY in .env.local) to display the full interactive video queue here.'}
-                      </p>
-                      {isSavedPlaylist && resolvedApi.apiKey ? (
+                      {isSavedPlaylist && resolvedApi.apiKey && (
                         <button
                           type="button"
                           onClick={handleSyncPlaylist}
                           disabled={syncing}
-                          className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold cursor-pointer"
+                          title="Sync / Refresh playlist videos"
+                          className="btn-secondary shrink-0 rounded-lg p-1.5 cursor-pointer disabled:opacity-50"
                         >
-                          <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                          {syncing ? 'Syncing...' : 'Sync Playlist Videos'}
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-emerald-500' : ''}`}
+                          />
                         </button>
-                      ) : !resolvedApi.apiKey ? (
-                        <Link
-                          to="/settings"
-                          className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
-                        >
-                          <KeyRound className="h-3.5 w-3.5" />
-                          Configure API Key
-                        </Link>
-                      ) : null}
+                      )}
                     </div>
-                  )}
 
-                  {filteredQueueItems.map((item) => {
-                    const isActive = item.videoId === activePlaylistVideoId;
-                    return (
-                      <div
-                        key={item.id}
-                        className={`group flex items-center gap-2.5 rounded-lg border p-2 transition-colors ${
-                          isActive
-                            ? 'border-rose-500/35 bg-rose-500/10'
-                            : 'border-transparent hover:bg-black/5 dark:hover:bg-white/5'
-                        }`}
-                      >
-                        {/* Index or active indicator */}
-                        <button
-                          type="button"
-                          onClick={() => handleSelectPlaylistVideo(item.videoId)}
-                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
-                        >
-                          <span className="font-mono-stats w-5 shrink-0 text-center text-[11px]">
-                            {isActive ? (
-                              <Play className="mx-auto h-3 w-3 fill-rose-500 text-rose-500" />
-                            ) : (
-                              <span style={{ color: 'var(--text-muted)' }}>
-                                {String(item.position + 1).padStart(2, '0')}
-                              </span>
-                            )}
-                          </span>
-
-                          {/* Thumb + duration */}
+                    {playlistItems.length > 0 && (
+                      <>
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span style={{ color: 'var(--text-muted)' }}>Completion</span>
+                            <span className="font-mono-stats font-medium" style={{ color: 'var(--text-primary)' }}>
+                              {completedInPlaylist} / {playlistItems.length} completed — {playlistProgressPct}%
+                            </span>
+                          </div>
                           <div
-                            className="relative h-12 w-21 shrink-0 overflow-hidden rounded-md border"
-                            style={{
-                              backgroundColor: 'var(--bg-canvas)',
-                              borderColor: 'var(--border-subtle)',
-                            }}
+                            className="h-1.5 w-full overflow-hidden rounded-full"
+                            style={{ backgroundColor: 'var(--bg-canvas)' }}
                           >
-                            <img
-                              src={item.thumbnailUrl || getVideoThumbnailUrl(item.videoId, 'mqdefault')}
-                              alt={item.title}
-                              loading="lazy"
-                              className="h-full w-full object-cover"
+                            <div
+                              className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                              style={{ width: `${playlistProgressPct}%` }}
                             />
-                            {item.durationFormatted && (
-                              <span className="font-mono-stats absolute right-1 bottom-1 rounded bg-black/85 px-1 py-0.2 text-[10px] text-white">
-                                {item.durationFormatted}
-                              </span>
-                            )}
                           </div>
+                        </div>
 
-                          <div className="min-w-0 flex-1">
-                            <p
-                              className={`line-clamp-2 text-xs font-medium leading-snug ${
-                                item.completed && !isActive ? 'opacity-65' : ''
-                              }`}
-                              style={{ color: isActive ? 'var(--text-primary)' : 'var(--text-primary)' }}
-                            >
-                              {item.title}
-                            </p>
-                            {item.channelTitle && (
-                              <p className="mt-0.5 truncate text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                                {item.channelTitle}
-                              </p>
-                            )}
-                          </div>
-                        </button>
+                        <div className="relative">
+                          <Search
+                            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5"
+                            style={{ color: 'var(--text-muted)' }}
+                          />
+                          <input
+                            type="text"
+                            value={queueFilter}
+                            onChange={(e) => setQueueFilter(e.target.value)}
+                            placeholder="Filter playlist videos..."
+                            className="input-field w-full rounded-lg pl-8 pr-3 py-1.5 text-xs"
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
 
-                        {/* Completion Checkbox */}
-                        {isSavedPlaylist && savedPlaylist && (
+                  {/* Queue List Body */}
+                  <div className="flex-1 overflow-y-auto p-2 space-y-1">
+                    {extLoading && (
+                      <div className="flex items-center justify-center gap-2 py-10 text-xs" style={{ color: 'var(--text-muted)' }}>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Loading playlist videos...
+                      </div>
+                    )}
+
+                    {!extLoading && playlistItems.length === 0 && (
+                      <div className="p-4 text-center space-y-3">
+                        <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                          {resolvedApi.apiKey
+                            ? 'This playlist has not been synced yet. Sync now to load every video, duration, and progress checkbox.'
+                            : 'Add a YouTube Data API v3 key in Settings (or VITE_YOUTUBE_API_KEY in .env.local) to display the full interactive video queue here.'}
+                        </p>
+                        {isSavedPlaylist && resolvedApi.apiKey ? (
                           <button
                             type="button"
-                            onClick={() => togglePlaylistItemCompleted(savedPlaylist.id, item.videoId)}
-                            title={item.completed ? 'Mark incomplete' : 'Mark completed'}
-                            aria-label={`Toggle completion for ${item.title}`}
-                            className={`shrink-0 rounded-md p-1.5 transition-colors cursor-pointer ${
-                              item.completed
-                                ? 'text-emerald-500 hover:bg-emerald-500/10'
-                                : 'opacity-45 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10'
-                            }`}
-                            style={item.completed ? undefined : { color: 'var(--text-muted)' }}
+                            onClick={handleSyncPlaylist}
+                            disabled={syncing}
+                            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold cursor-pointer"
                           >
-                            <CheckCircle2 className="h-4 w-4" />
+                            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                            {syncing ? 'Syncing...' : 'Sync Playlist Videos'}
                           </button>
-                        )}
+                        ) : !resolvedApi.apiKey ? (
+                          <Link
+                            to="/settings"
+                            className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
+                          >
+                            <KeyRound className="h-3.5 w-3.5" />
+                            Configure API Key
+                          </Link>
+                        ) : null}
                       </div>
-                    );
-                  })}
+                    )}
 
-                  {playlistItems.length > 0 && filteredQueueItems.length === 0 && (
-                    <p className="py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                      No videos match &ldquo;{queueFilter}&rdquo;.
-                    </p>
+                    {filteredQueueItems.map((item) => {
+                      const isActive = item.videoId === activePlaylistVideoId;
+                      return (
+                        <div
+                          key={item.id}
+                          className={`group flex items-center gap-2.5 rounded-lg border p-2 transition-colors ${
+                            isActive
+                              ? 'border-rose-500/35 bg-rose-500/10'
+                              : 'border-transparent hover:bg-black/5 dark:hover:bg-white/5'
+                          }`}
+                        >
+                          {/* Index or active indicator */}
+                          <button
+                            type="button"
+                            onClick={() => handleSelectPlaylistVideo(item.videoId)}
+                            className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                          >
+                            <span className="font-mono-stats w-5 shrink-0 text-center text-[11px]">
+                              {isActive ? (
+                                <Play className="mx-auto h-3 w-3 fill-rose-500 text-rose-500" />
+                              ) : (
+                                <span style={{ color: 'var(--text-muted)' }}>
+                                  {String(item.position + 1).padStart(2, '0')}
+                                </span>
+                              )}
+                            </span>
+
+                            {/* Thumb + duration */}
+                            <div
+                              className="relative h-12 w-21 shrink-0 overflow-hidden rounded-md border"
+                              style={{
+                                backgroundColor: 'var(--bg-canvas)',
+                                borderColor: 'var(--border-subtle)',
+                              }}
+                            >
+                              <img
+                                src={item.thumbnailUrl || getVideoThumbnailUrl(item.videoId, 'mqdefault')}
+                                alt={item.title}
+                                loading="lazy"
+                                className="h-full w-full object-cover"
+                              />
+                              {item.durationFormatted && (
+                                <span className="font-mono-stats absolute right-1 bottom-1 rounded bg-black/85 px-1 py-0.2 text-[10px] text-white">
+                                  {item.durationFormatted}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="min-w-0 flex-1">
+                              <p
+                                className={`line-clamp-2 text-xs font-medium leading-snug ${
+                                  item.completed && !isActive ? 'opacity-65' : ''
+                                }`}
+                                style={{ color: 'var(--text-primary)' }}
+                              >
+                                {item.title}
+                              </p>
+                              {item.channelTitle && (
+                                <p className="mt-0.5 truncate text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                  {item.channelTitle}
+                                </p>
+                              )}
+                            </div>
+                          </button>
+
+                          {/* Completion Checkbox */}
+                          {isSavedPlaylist && savedPlaylist && (
+                            <button
+                              type="button"
+                              onClick={() => togglePlaylistItemCompleted(savedPlaylist.id, item.videoId)}
+                              title={item.completed ? 'Mark incomplete' : 'Mark completed'}
+                              aria-label={`Toggle completion for ${item.title}`}
+                              className={`shrink-0 rounded-md p-1.5 transition-colors cursor-pointer ${
+                                item.completed
+                                  ? 'text-emerald-500 hover:bg-emerald-500/10'
+                                  : 'opacity-45 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10'
+                              }`}
+                              style={item.completed ? undefined : { color: 'var(--text-muted)' }}
+                            >
+                              <CheckCircle2 className="h-4 w-4" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {playlistItems.length > 0 && filteredQueueItems.length === 0 && (
+                      <p className="py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                        No videos match &ldquo;{queueFilter}&rdquo;.
+                      </p>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="surface-card rounded-xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                    Study Notes
+                  </h2>
+                  {hasSavedNoteText && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-500">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                      Saved
+                    </span>
                   )}
                 </div>
+                {studyNotesPanel}
               </div>
-            ) : (
-              /* Single Video Mode: Related saved resources from same category */
-              <div className="surface-card rounded-xl p-4 space-y-3">
-                <h2 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                  More in {category?.name ?? 'this category'}
-                </h2>
-                <div className="space-y-2">
-                  {relatedPlaylists.map((p) => (
-                    <Link
-                      key={`rel-pl-${p.id}`}
-                      to={`/watch/playlist/${p.id}`}
-                      className="surface-card-hover flex items-center gap-3 rounded-lg p-2"
-                    >
-                      <div
-                        className="flex h-12 w-21 shrink-0 items-center justify-center rounded-md overflow-hidden"
-                        style={{ backgroundColor: 'var(--bg-canvas)' }}
-                      >
-                        {p.thumbnailUrl ? (
-                          <img src={p.thumbnailUrl} alt={p.title} className="h-full w-full object-cover" />
-                        ) : (
-                          <ListVideo className="h-4 w-4" style={{ color: 'var(--text-muted)' }} />
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <span className="text-[10px] font-medium uppercase tracking-wider text-rose-500">
-                          Playlist
-                        </span>
-                        <p className="line-clamp-2 text-xs font-medium leading-snug" style={{ color: 'var(--text-primary)' }}>
-                          {p.title}
-                        </p>
-                      </div>
-                    </Link>
-                  ))}
 
-                  {relatedVideos.map((v) => (
-                    <Link
-                      key={`rel-vid-${v.id}`}
-                      to={`/watch/video/${v.id}`}
-                      className="surface-card-hover flex items-center gap-3 rounded-lg p-2"
-                    >
-                      <img
-                        src={getVideoThumbnailUrl(v.videoId, 'mqdefault')}
-                        alt={v.title}
-                        loading="lazy"
-                        className="h-12 w-21 shrink-0 rounded-md object-cover"
-                      />
-                      <div className="min-w-0">
-                        <span className="text-[10px] font-medium uppercase tracking-wider text-emerald-500">
-                          Video
-                        </span>
-                        <p className="line-clamp-2 text-xs font-medium leading-snug" style={{ color: 'var(--text-primary)' }}>
-                          {v.title}
-                        </p>
-                      </div>
-                    </Link>
-                  ))}
-                </div>
-              </div>
-            )}
-          </aside>
-        )}
+              {data.settings.playerPreferences.showRelatedFromCategory &&
+                (relatedPlaylists.length > 0 || relatedVideos.length > 0) && (
+                  <div className="surface-card rounded-xl p-4 space-y-3">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                      More in {category?.name ?? 'this category'}
+                    </h2>
+                    <div className="space-y-2">
+                      {relatedPlaylists.map((p) => (
+                        <Link
+                          key={`rel-pl-${p.id}`}
+                          to={`/watch/playlist/${p.id}`}
+                          className="surface-card-hover flex items-center gap-3 rounded-lg p-2"
+                        >
+                          <div
+                            className="flex h-12 w-21 shrink-0 items-center justify-center rounded-md overflow-hidden"
+                            style={{ backgroundColor: 'var(--bg-canvas)' }}
+                          >
+                            {p.thumbnailUrl ? (
+                              <img src={p.thumbnailUrl} alt={p.title} className="h-full w-full object-cover" />
+                            ) : (
+                              <ListVideo className="h-4 w-4" style={{ color: 'var(--text-muted)' }} />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-medium uppercase tracking-wider text-rose-500">
+                              Playlist
+                            </span>
+                            <p className="line-clamp-2 text-xs font-medium leading-snug" style={{ color: 'var(--text-primary)' }}>
+                              {p.title}
+                            </p>
+                          </div>
+                        </Link>
+                      ))}
+
+                      {relatedVideos.map((v) => (
+                        <Link
+                          key={`rel-vid-${v.id}`}
+                          to={`/watch/video/${v.id}`}
+                          className="surface-card-hover flex items-center gap-3 rounded-lg p-2"
+                        >
+                          <img
+                            src={getVideoThumbnailUrl(v.videoId, 'mqdefault')}
+                            alt={v.title}
+                            loading="lazy"
+                            className="h-12 w-21 shrink-0 rounded-md object-cover"
+                          />
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-medium uppercase tracking-wider text-emerald-500">
+                              Video
+                            </span>
+                            <p className="line-clamp-2 text-xs font-medium leading-snug" style={{ color: 'var(--text-primary)' }}>
+                              {v.title}
+                            </p>
+                          </div>
+                        </Link>
+                      ))}
+                    </div>
+                  </div>
+                )}
+            </>
+          )}
+        </aside>
+      </div>
       </div>
     </div>
   );

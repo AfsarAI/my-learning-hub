@@ -68,7 +68,7 @@ export function QuickSearch() {
   };
 
   return (
-    <section className="relative space-y-2.5">
+    <section data-tour="search" className="relative space-y-2.5">
       <div className="surface-card rounded-xl p-2 sm:p-2.5 shadow-sm">
         <form onSubmit={handleSubmit} className="flex flex-col gap-2 sm:flex-row sm:items-center">
           {/* Segmented Scope Toggle */}

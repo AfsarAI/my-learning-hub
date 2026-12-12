@@ -112,6 +112,11 @@ export interface DailyActivity {
   completed: number;
 }
 
+export interface VideoNote {
+  content: string;
+  updatedAt: string;
+}
+
 export interface PlayerPreferences {
   autoplay: boolean;
   showRelatedFromCategory: boolean;
@@ -141,6 +146,7 @@ export interface LearningHubData {
   videos: Video[];
   channels: Channel[];
   activityLog: Record<string, DailyActivity>;
+  videoNotes: Record<string, VideoNote>;
   settings: Settings;
 }
 

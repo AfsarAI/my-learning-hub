@@ -21,7 +21,7 @@ export function WelcomeSection({ onOpenAddPlaylist, onOpenAddVideo }: WelcomeSec
 
   return (
     <section className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-      <div>
+      <div data-tour="welcome">
         <div
           className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium mb-3"
           style={{
@@ -43,7 +43,7 @@ export function WelcomeSection({ onOpenAddPlaylist, onOpenAddVideo }: WelcomeSec
         </p>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div data-tour="add-actions" className="flex flex-wrap items-center gap-2">
         <button
           type="button"
           onClick={onOpenAddVideo}

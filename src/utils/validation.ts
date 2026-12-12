@@ -12,6 +12,7 @@ import type {
   Settings,
   ThemeMode,
   Video,
+  VideoNote,
 } from '../types';
 import { CATEGORY_ACCENTS } from './categoryAccents';
 import { CATEGORY_ICON_MAP } from './icons';
@@ -156,6 +157,21 @@ export function validateActivityLog(raw: unknown): Record<string, DailyActivity>
   return result;
 }
 
+export function validateVideoNotes(raw: unknown): Record<string, VideoNote> {
+  if (!isObject(raw)) return {};
+  const result: Record<string, VideoNote> = {};
+  const now = new Date().toISOString();
+  for (const [videoId, entry] of Object.entries(raw)) {
+    if (!videoId.trim() || !isObject(entry) || !isString(entry.content)) continue;
+    if (!entry.content.trim()) continue;
+    result[videoId] = {
+      content: entry.content,
+      updatedAt: isString(entry.updatedAt) ? entry.updatedAt : now,
+    };
+  }
+  return result;
+}
+
 export function validateOnboarding(raw: unknown): OnboardingPreferences {
   if (!isObject(raw)) return { completedTour: false };
   return {
@@ -223,6 +239,7 @@ export function validateImportedData(raw: unknown): ValidationResult {
     : [];
 
   const activityLog = validateActivityLog(raw.activityLog);
+  const videoNotes = validateVideoNotes(raw.videoNotes);
   const settings = validateSettings(raw.settings);
   const updatedAt = isString(raw.updatedAt) ? raw.updatedAt : new Date().toISOString();
 
@@ -236,6 +253,7 @@ export function validateImportedData(raw: unknown): ValidationResult {
       videos,
       channels,
       activityLog,
+      videoNotes,
       settings,
     },
   };

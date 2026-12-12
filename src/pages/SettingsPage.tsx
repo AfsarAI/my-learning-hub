@@ -4,10 +4,12 @@ import {
   ChevronDown,
   ChevronUp,
   Cloud,
+  Compass,
   Download,
   ExternalLink,
   Info,
   KeyRound,
+  Keyboard,
   Loader2,
   LogIn,
   LogOut,
@@ -39,13 +41,15 @@ const THEME_OPTIONS: { value: ThemeMode; label: string; icon: typeof Moon }[] = 
 ];
 
 export function SettingsPage() {
-  const { authMode, user, isAuthenticating, signInWithGoogle, signOut } = useAuth();
+  const { authMode, user, isAuthenticating, signInWithGoogle, exitGuestMode, signOut } = useAuth();
   const {
     data,
     firstName,
     resolvedApi,
     syncStatus,
     lastSyncedAt,
+    openTour,
+    setShortcutsOpen,
     syncNow,
     updateSettings,
     importAllData,
@@ -211,20 +215,30 @@ export function SettingsPage() {
           </div>
 
           {authMode === 'guest' ? (
-            <button
-              type="button"
-              disabled={isAuthenticating}
-              onClick={() => void signInWithGoogle()}
-              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold cursor-pointer disabled:opacity-60"
-            >
-              <LogIn className="h-3.5 w-3.5" />
-              Sign in with Google
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isAuthenticating}
+                onClick={() => void signInWithGoogle()}
+                className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                Sign in with Google
+              </button>
+              <button
+                type="button"
+                onClick={exitGuestMode}
+                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium hover:text-rose-500 cursor-pointer"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Exit Guest Mode
+              </button>
+            </div>
           ) : (
             <button
               type="button"
               onClick={signOut}
-              className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium cursor-pointer"
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium hover:text-rose-500 cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" />
               Sign Out
@@ -670,8 +684,24 @@ export function SettingsPage() {
         <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
           My Learning Hub is a 100% client-side, distraction-free YouTube study workspace with zero developer database. Your data lives inside your browser IndexedDB and your private Google Drive <code className="font-mono-stats">appDataFolder</code>.
         </p>
-        <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
-          <Link to="/privacy" className="inline-flex items-center gap-1 font-medium hover:underline" style={{ color: 'var(--text-primary)' }}>
+        <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
+          <button
+            type="button"
+            onClick={openTour}
+            className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
+          >
+            <Compass className="h-3.5 w-3.5" />
+            Replay App Tour
+          </button>
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen(true)}
+            className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
+          >
+            <Keyboard className="h-3.5 w-3.5" />
+            Keyboard Shortcuts
+          </button>
+          <Link to="/privacy" className="inline-flex items-center gap-1 font-medium hover:underline sm:ml-auto" style={{ color: 'var(--text-primary)' }}>
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
             Privacy Policy
           </Link>

@@ -20,6 +20,7 @@ export function createInitialData(): LearningHubData {
     videos: [],
     channels: [],
     activityLog: {},
+    videoNotes: {},
     settings: {
       ...DEFAULT_SETTINGS,
       theme: uiPrefs.theme,

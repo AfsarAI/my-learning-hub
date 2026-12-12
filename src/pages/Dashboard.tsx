@@ -10,6 +10,7 @@ import { ContinueLearning } from '../components/dashboard/ContinueLearning';
 import { LearningProgressOverview } from '../components/dashboard/LearningProgressOverview';
 import { QuickAccess } from '../components/dashboard/QuickAccess';
 import { QuickSearch } from '../components/dashboard/QuickSearch';
+import { StudyStreaksCard } from '../components/dashboard/StudyStreaksCard';
 import { WelcomeSection } from '../components/dashboard/WelcomeSection';
 import { AddPlaylistModal } from '../components/playlists/AddPlaylistModal';
 import { AddVideoModal } from '../components/videos/AddVideoModal';
@@ -41,7 +42,7 @@ export function Dashboard() {
       <ContinueLearning />
 
       {/* My Learning Categories */}
-      <section className="space-y-4">
+      <section data-tour="categories" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
@@ -117,6 +118,10 @@ export function Dashboard() {
           </div>
         )}
       </section>
+
+      <div data-tour="streaks-analytics">
+        <StudyStreaksCard />
+      </div>
 
       <LearningProgressOverview />
 

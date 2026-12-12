@@ -1,11 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { AlertCircle, Compass, Loader2, LogIn, X } from 'lucide-react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { AlertCircle, Compass, Loader2, LogIn, LogOut, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useLearning } from '../../context/LearningContext';
 import { CategoryModal } from '../categories/CategoryModal';
 import { ChannelModal } from '../channels/ChannelModal';
+import { CommandPalette } from '../common/CommandPalette';
 import { ConflictResolutionModal } from '../common/ConflictResolutionModal';
+import { ShortcutsModal } from '../common/ShortcutsModal';
+import { AppTour } from '../onboarding/AppTour';
 import { AddPlaylistModal } from '../playlists/AddPlaylistModal';
 import { AddVideoModal } from '../videos/AddVideoModal';
 import { Header } from './Header';
@@ -16,35 +18,57 @@ interface MainLayoutProps {
 }
 
 export function MainLayout({ children }: MainLayoutProps) {
-  const { authMode, isAuthenticating, signInWithGoogle } = useAuth();
-  const { isHydrating, storageNotice, dismissNotice } = useLearning();
+  const { authMode, isAuthenticating, signInWithGoogle, exitGuestMode } = useAuth();
+  const {
+    isHydrating,
+    storageNotice,
+    dismissNotice,
+    tourOpen,
+    commandPaletteOpen,
+    setCommandPaletteOpen,
+    shortcutsOpen,
+    setShortcutsOpen,
+  } = useLearning();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [addCategoryOpen, setAddCategoryOpen] = useState(false);
   const [addPlaylistOpen, setAddPlaylistOpen] = useState(false);
   const [addVideoOpen, setAddVideoOpen] = useState(false);
   const [addChannelOpen, setAddChannelOpen] = useState(false);
-  const navigate = useNavigate();
-  const location = useLocation();
 
-  // Global Cmd/Ctrl + K shortcut to focus Search
+  // Global Cmd/Ctrl + K Command Palette & '?' Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        const searchEl = document.getElementById('global-quick-search') as HTMLInputElement | null;
-        if (searchEl) {
-          searchEl.focus();
-          searchEl.select();
+        event.stopImmediatePropagation();
+        setCommandPaletteOpen(!commandPaletteOpen);
+        return;
+      }
+
+      if (
+        event.key === '?' &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !tourOpen
+      ) {
+        const target = event.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target?.isContentEditable
+        ) {
           return;
         }
-        if (location.pathname !== '/search') {
-          navigate('/search');
-        }
+        event.preventDefault();
+        setShortcutsOpen(!shortcutsOpen);
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [location.pathname, navigate]);
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
+  }, [commandPaletteOpen, setCommandPaletteOpen, shortcutsOpen, setShortcutsOpen, tourOpen]);
 
   return (
     <div className="flex min-h-screen w-full" style={{ backgroundColor: 'var(--bg-canvas)' }}>
@@ -72,15 +96,25 @@ export function MainLayout({ children }: MainLayoutProps) {
                   <strong>Guest Mode</strong> — Your changes won&apos;t be saved permanently.
                 </span>
               </div>
-              <button
-                type="button"
-                disabled={isAuthenticating}
-                onClick={() => void signInWithGoogle()}
-                className="inline-flex items-center gap-1.5 rounded-md bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-600 dark:text-amber-300 hover:bg-amber-500/30 transition-colors cursor-pointer disabled:opacity-60"
-              >
-                <LogIn className="h-3 w-3" />
-                Sign in with Google to Save
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isAuthenticating}
+                  onClick={() => void signInWithGoogle()}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-600 dark:text-amber-300 hover:bg-amber-500/30 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <LogIn className="h-3 w-3" />
+                  Sign in with Google to Save
+                </button>
+                <button
+                  type="button"
+                  onClick={exitGuestMode}
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 px-2.5 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-200 hover:bg-amber-500/15 transition-colors cursor-pointer"
+                >
+                  <LogOut className="h-3 w-3" />
+                  Exit Guest
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -114,11 +148,17 @@ export function MainLayout({ children }: MainLayoutProps) {
         )}
       </div>
 
-      {/* Global quick-add & sync conflict modals */}
+      {/* Global quick-add, command palette, shortcuts, tour & conflict modals */}
       <CategoryModal isOpen={addCategoryOpen} onClose={() => setAddCategoryOpen(false)} />
       <AddPlaylistModal isOpen={addPlaylistOpen} onClose={() => setAddPlaylistOpen(false)} />
       <AddVideoModal isOpen={addVideoOpen} onClose={() => setAddVideoOpen(false)} />
       <ChannelModal isOpen={addChannelOpen} onClose={() => setAddChannelOpen(false)} />
+      <CommandPalette
+        onOpenAddPlaylist={() => setAddPlaylistOpen(true)}
+        onOpenAddVideo={() => setAddVideoOpen(true)}
+      />
+      <ShortcutsModal />
+      <AppTour />
       <ConflictResolutionModal />
     </div>
   );

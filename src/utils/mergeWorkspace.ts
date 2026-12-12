@@ -1,5 +1,13 @@
 import { SCHEMA_VERSION } from '../data/defaultCategories';
-import type { Category, Channel, DailyActivity, LearningHubData, Playlist, Video } from '../types';
+import type {
+  Category,
+  Channel,
+  DailyActivity,
+  LearningHubData,
+  Playlist,
+  Video,
+  VideoNote,
+} from '../types';
 
 /**
  * Checks whether a workspace has user-added content beyond the empty default categories.
@@ -10,6 +18,7 @@ export function hasUserContent(data: LearningHubData): boolean {
     data.videos.length > 0 ||
     data.channels.length > 0 ||
     Object.keys(data.activityLog).length > 0 ||
+    Object.keys(data.videoNotes).length > 0 ||
     Boolean(data.settings.youtubeApiKey.trim())
   );
 }
@@ -121,6 +130,18 @@ export function mergeWorkspaces(
       : entry;
   }
 
+  // 6. Merge videoNotes keeping newest updatedAt
+  const videoNotes: Record<string, VideoNote> = { ...cloud.videoNotes };
+  for (const [videoId, localNote] of Object.entries(local.videoNotes)) {
+    const cloudNote = videoNotes[videoId];
+    if (
+      !cloudNote ||
+      new Date(localNote.updatedAt).getTime() > new Date(cloudNote.updatedAt).getTime()
+    ) {
+      videoNotes[videoId] = localNote;
+    }
+  }
+
   return {
     schemaVersion: SCHEMA_VERSION,
     updatedAt: new Date().toISOString(),
@@ -129,6 +150,7 @@ export function mergeWorkspaces(
     videos: Array.from(videosByExternalId.values()),
     channels: Array.from(channelsByUrl.values()),
     activityLog,
+    videoNotes,
     settings: {
       ...cloud.settings,
       youtubeApiKey: cloud.settings.youtubeApiKey || local.settings.youtubeApiKey,

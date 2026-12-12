@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { toast } from 'sonner';
 import {
   fetchGoogleUserProfile,
   getGoogleClientId,
@@ -31,6 +32,7 @@ interface AuthContextValue {
   signInWithGoogle: () => Promise<boolean>;
   reconnectDrive: () => Promise<string | null>;
   enterGuestMode: () => void;
+  exitGuestMode: () => void;
   signOut: () => void;
 }
 
@@ -59,7 +61,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     if (!isGoogleConfigured) return null;
 
-    // Attempt silent GIS refresh when token expired or is near expiry
     try {
       const refreshed = await requestGoogleToken('');
       accessTokenRef.current = refreshed.accessToken;
@@ -88,6 +89,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const message =
         err instanceof Error ? err.message : 'Unable to sign in with Google.';
       setAuthError(message);
+      toast.error(message);
       return false;
     } finally {
       setIsAuthenticating(false);
@@ -128,6 +130,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAuthMode('guest');
   }, []);
 
+  const exitGuestMode = useCallback(() => {
+    accessTokenRef.current = null;
+    tokenExpiresAtRef.current = 0;
+    clearGuestWorkspace();
+    setUser(null);
+    setAuthError(null);
+    setAuthMode('unauthenticated');
+    toast.success('Exited Guest Mode');
+  }, []);
+
   const signOut = useCallback(() => {
     const token = accessTokenRef.current;
     revokeGoogleToken(token);
@@ -137,6 +149,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
     setAuthError(null);
     setAuthMode('unauthenticated');
+    toast.success('Signed out cleanly');
   }, []);
 
   const value = useMemo<AuthContextValue>(
@@ -151,6 +164,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signInWithGoogle,
       reconnectDrive,
       enterGuestMode,
+      exitGuestMode,
       signOut,
     }),
     [
@@ -164,6 +178,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signInWithGoogle,
       reconnectDrive,
       enterGuestMode,
+      exitGuestMode,
       signOut,
     ]
   );

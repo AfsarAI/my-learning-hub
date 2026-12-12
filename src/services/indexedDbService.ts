@@ -5,6 +5,7 @@ import { validateImportedData } from '../utils/validation';
 const UI_PREFS_KEY = 'my_learning_hub_ui_prefs';
 const GUEST_SESSION_KEY = 'my_learning_hub_guest_workspace';
 const GUEST_ACTIVE_KEY = 'my_learning_hub_guest_active';
+const GUEST_TOUR_KEY = 'my_learning_hub_guest_tour_done';
 const LEGACY_LOCAL_STORAGE_KEY = 'my_learning_hub_data';
 
 export interface UiPrefs {
@@ -95,6 +96,26 @@ export function setGuestSessionActive(active: boolean): void {
   }
 }
 
+export function isGuestTourCompleted(): boolean {
+  try {
+    return window.sessionStorage.getItem(GUEST_TOUR_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setGuestTourCompleted(done: boolean): void {
+  try {
+    if (done) {
+      window.sessionStorage.setItem(GUEST_TOUR_KEY, '1');
+    } else {
+      window.sessionStorage.removeItem(GUEST_TOUR_KEY);
+    }
+  } catch {
+    // Ignore sessionStorage errors
+  }
+}
+
 export function loadGuestWorkspace(): LearningHubData | null {
   try {
     const raw = window.sessionStorage.getItem(GUEST_SESSION_KEY);
@@ -119,6 +140,7 @@ export function clearGuestWorkspace(): void {
   try {
     window.sessionStorage.removeItem(GUEST_SESSION_KEY);
     window.sessionStorage.removeItem(GUEST_ACTIVE_KEY);
+    window.sessionStorage.removeItem(GUEST_TOUR_KEY);
   } catch {
     // Ignore sessionStorage errors
   }
