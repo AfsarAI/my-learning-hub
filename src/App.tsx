@@ -1,0 +1,74 @@
+import { MotionConfig } from 'framer-motion';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { Toaster } from 'sonner';
+import { MainLayout } from './components/layout/MainLayout';
+import { LearningProvider, useLearning } from './context/LearningContext';
+import { CategoriesPage } from './pages/CategoriesPage';
+import { CategoryPage } from './pages/CategoryPage';
+import { ChannelsPage } from './pages/ChannelsPage';
+import { Dashboard } from './pages/Dashboard';
+import { FavoritesPage } from './pages/FavoritesPage';
+import { PlayerPage } from './pages/PlayerPage';
+import { PlaylistsPage } from './pages/PlaylistsPage';
+import { RecentPage } from './pages/RecentPage';
+import { SavedVideosPage } from './pages/SavedVideosPage';
+import { SearchPage } from './pages/SearchPage';
+import { SettingsPage } from './pages/SettingsPage';
+import { WatchLaterPage } from './pages/WatchLaterPage';
+
+function AppRoutes() {
+  const { data } = useLearning();
+  const resolvedTheme =
+    data.settings.theme === 'system'
+      ? typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
+        ? 'dark'
+        : 'light'
+      : data.settings.theme;
+
+  return (
+    <>
+      <BrowserRouter>
+        <MainLayout>
+          <Routes>
+            <Route path="/" element={<Dashboard />} />
+            <Route path="/categories" element={<CategoriesPage />} />
+            <Route path="/category/:id" element={<CategoryPage />} />
+            <Route path="/playlists" element={<PlaylistsPage />} />
+            <Route path="/videos" element={<SavedVideosPage />} />
+            <Route path="/channels" element={<ChannelsPage />} />
+            <Route path="/watch-later" element={<WatchLaterPage />} />
+            <Route path="/recent" element={<RecentPage />} />
+            <Route path="/favorites" element={<FavoritesPage />} />
+            <Route path="/search" element={<SearchPage />} />
+            <Route path="/watch/:type/:id" element={<PlayerPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </MainLayout>
+      </BrowserRouter>
+      <Toaster
+        position="bottom-right"
+        theme={resolvedTheme}
+        toastOptions={{
+          style: {
+            background: 'var(--bg-surface)',
+            border: '1px solid var(--border-strong)',
+            color: 'var(--text-primary)',
+          },
+        }}
+      />
+    </>
+  );
+}
+
+export function App() {
+  return (
+    <MotionConfig reducedMotion="user">
+      <LearningProvider>
+        <AppRoutes />
+      </LearningProvider>
+    </MotionConfig>
+  );
+}
+
+export default App;

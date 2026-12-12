@@ -1,0 +1,222 @@
+import { DEFAULT_SETTINGS, SCHEMA_VERSION } from '../data/defaultCategories';
+import type {
+  Category,
+  CategoryAccent,
+  CategoryIconName,
+  Channel,
+  DailyActivity,
+  LearningHubData,
+  Playlist,
+  PlaylistItem,
+  Settings,
+  ThemeMode,
+  Video,
+} from '../types';
+import { CATEGORY_ACCENTS } from './categoryAccents';
+import { CATEGORY_ICON_MAP } from './icons';
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === 'string';
+}
+
+function isBoolean(value: unknown): value is boolean {
+  return typeof value === 'boolean';
+}
+
+function isNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isValidTheme(value: unknown): value is ThemeMode {
+  return value === 'dark' || value === 'light' || value === 'system';
+}
+
+function isValidIcon(value: unknown): value is CategoryIconName {
+  return isString(value) && value in CATEGORY_ICON_MAP;
+}
+
+function isValidAccent(value: unknown): value is CategoryAccent {
+  return isString(value) && value in CATEGORY_ACCENTS;
+}
+
+export function validateCategory(raw: unknown): Category | null {
+  if (!isObject(raw)) return null;
+  if (!isString(raw.id) || !isString(raw.name) || !raw.name.trim()) return null;
+  const now = new Date().toISOString();
+  return {
+    id: raw.id,
+    name: raw.name.trim(),
+    icon: isValidIcon(raw.icon) ? raw.icon : 'BookOpen',
+    accent: isValidAccent(raw.accent) ? raw.accent : undefined,
+    description: isString(raw.description) ? raw.description : '',
+    createdAt: isString(raw.createdAt) ? raw.createdAt : now,
+    updatedAt: isString(raw.updatedAt) ? raw.updatedAt : now,
+    order: isNumber(raw.order) ? raw.order : 0,
+  };
+}
+
+export function validatePlaylistItem(raw: unknown, fallbackIndex = 0): PlaylistItem | null {
+  if (!isObject(raw)) return null;
+  if (!isString(raw.videoId) || !raw.videoId.trim()) return null;
+  return {
+    id: isString(raw.id) && raw.id ? raw.id : raw.videoId,
+    videoId: raw.videoId.trim(),
+    title: isString(raw.title) && raw.title.trim() ? raw.title.trim() : `Video (${raw.videoId})`,
+    channelTitle: isString(raw.channelTitle) ? raw.channelTitle : '',
+    thumbnailUrl: isString(raw.thumbnailUrl) ? raw.thumbnailUrl : '',
+    durationSeconds: isNumber(raw.durationSeconds) ? raw.durationSeconds : 0,
+    durationFormatted: isString(raw.durationFormatted) ? raw.durationFormatted : '',
+    position: isNumber(raw.position) ? raw.position : fallbackIndex,
+    completed: isBoolean(raw.completed) ? raw.completed : false,
+  };
+}
+
+export function validatePlaylist(raw: unknown): Playlist | null {
+  if (!isObject(raw)) return null;
+  if (!isString(raw.id) || !isString(raw.playlistId) || !isString(raw.categoryId)) return null;
+  const now = new Date().toISOString();
+  const items = Array.isArray(raw.items)
+    ? raw.items
+        .map((item, idx) => validatePlaylistItem(item, idx))
+        .filter((item): item is PlaylistItem => item !== null)
+    : undefined;
+
+  return {
+    id: raw.id,
+    title: isString(raw.title) && raw.title.trim() ? raw.title.trim() : `Playlist (${raw.playlistId})`,
+    playlistId: raw.playlistId.trim(),
+    thumbnailUrl: isString(raw.thumbnailUrl) && raw.thumbnailUrl.trim() ? raw.thumbnailUrl.trim() : undefined,
+    channelTitle: isString(raw.channelTitle) && raw.channelTitle.trim() ? raw.channelTitle.trim() : undefined,
+    videoCount: isNumber(raw.videoCount) ? raw.videoCount : items?.length,
+    items,
+    skippedUnavailableCount: isNumber(raw.skippedUnavailableCount) ? raw.skippedUnavailableCount : undefined,
+    lastSyncedAt: isString(raw.lastSyncedAt) ? raw.lastSyncedAt : undefined,
+    lastWatchedVideoId: isString(raw.lastWatchedVideoId) ? raw.lastWatchedVideoId : undefined,
+    categoryId: raw.categoryId,
+    description: isString(raw.description) ? raw.description : '',
+    isFavorite: isBoolean(raw.isFavorite) ? raw.isFavorite : false,
+    createdAt: isString(raw.createdAt) ? raw.createdAt : now,
+    updatedAt: isString(raw.updatedAt) ? raw.updatedAt : now,
+    lastAccessedAt: isString(raw.lastAccessedAt) ? raw.lastAccessedAt : undefined,
+  };
+}
+
+export function validateVideo(raw: unknown): Video | null {
+  if (!isObject(raw)) return null;
+  if (!isString(raw.id) || !isString(raw.videoId) || !isString(raw.categoryId)) return null;
+  const now = new Date().toISOString();
+  return {
+    id: raw.id,
+    title: isString(raw.title) && raw.title.trim() ? raw.title.trim() : `Video (${raw.videoId})`,
+    videoId: raw.videoId.trim(),
+    channelTitle: isString(raw.channelTitle) && raw.channelTitle.trim() ? raw.channelTitle.trim() : undefined,
+    durationSeconds: isNumber(raw.durationSeconds) ? raw.durationSeconds : undefined,
+    durationFormatted: isString(raw.durationFormatted) && raw.durationFormatted.trim() ? raw.durationFormatted.trim() : undefined,
+    completed: isBoolean(raw.completed) ? raw.completed : false,
+    categoryId: raw.categoryId,
+    description: isString(raw.description) ? raw.description : '',
+    isFavorite: isBoolean(raw.isFavorite) ? raw.isFavorite : false,
+    isWatchLater: isBoolean(raw.isWatchLater) ? raw.isWatchLater : false,
+    createdAt: isString(raw.createdAt) ? raw.createdAt : now,
+    updatedAt: isString(raw.updatedAt) ? raw.updatedAt : now,
+    lastAccessedAt: isString(raw.lastAccessedAt) ? raw.lastAccessedAt : undefined,
+  };
+}
+
+export function validateChannel(raw: unknown): Channel | null {
+  if (!isObject(raw)) return null;
+  if (!isString(raw.id) || !isString(raw.name) || !isString(raw.channelUrl) || !isString(raw.categoryId)) return null;
+  const now = new Date().toISOString();
+  return {
+    id: raw.id,
+    name: raw.name.trim(),
+    channelUrl: raw.channelUrl.trim(),
+    categoryId: raw.categoryId,
+    description: isString(raw.description) ? raw.description : '',
+    createdAt: isString(raw.createdAt) ? raw.createdAt : now,
+    updatedAt: isString(raw.updatedAt) ? raw.updatedAt : now,
+  };
+}
+
+export function validateActivityLog(raw: unknown): Record<string, DailyActivity> {
+  if (!isObject(raw)) return {};
+  const result: Record<string, DailyActivity> = {};
+  for (const [dateKey, entry] of Object.entries(raw)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || !isObject(entry)) continue;
+    result[dateKey] = {
+      opened: isNumber(entry.opened) && entry.opened >= 0 ? entry.opened : 0,
+      completed: isNumber(entry.completed) && entry.completed >= 0 ? entry.completed : 0,
+    };
+  }
+  return result;
+}
+
+export function validateSettings(raw: unknown): Settings {
+  if (!isObject(raw)) return { ...DEFAULT_SETTINGS };
+  const playerPrefs = isObject(raw.playerPreferences) ? raw.playerPreferences : {};
+  return {
+    theme: isValidTheme(raw.theme) ? raw.theme : DEFAULT_SETTINGS.theme,
+    sidebarCollapsed: isBoolean(raw.sidebarCollapsed) ? raw.sidebarCollapsed : DEFAULT_SETTINGS.sidebarCollapsed,
+    defaultLandingPage: isString(raw.defaultLandingPage) ? raw.defaultLandingPage : DEFAULT_SETTINGS.defaultLandingPage,
+    youtubeApiKey: isString(raw.youtubeApiKey) ? raw.youtubeApiKey : '',
+    playerPreferences: {
+      autoplay: isBoolean(playerPrefs.autoplay) ? playerPrefs.autoplay : false,
+      showRelatedFromCategory: isBoolean(playerPrefs.showRelatedFromCategory)
+        ? playerPrefs.showRelatedFromCategory
+        : true,
+    },
+  };
+}
+
+export interface ValidationResult {
+  valid: boolean;
+  data?: LearningHubData;
+  error?: string;
+}
+
+export function validateImportedData(raw: unknown): ValidationResult {
+  if (!isObject(raw)) {
+    return { valid: false, error: 'Backup file must be a JSON object.' };
+  }
+
+  if (!Array.isArray(raw.categories)) {
+    return { valid: false, error: 'Backup file is missing a valid "categories" array.' };
+  }
+
+  const categories = raw.categories
+    .map(validateCategory)
+    .filter((c): c is Category => c !== null)
+    .sort((a, b) => a.order - b.order);
+
+  const playlists = Array.isArray(raw.playlists)
+    ? raw.playlists.map(validatePlaylist).filter((p): p is Playlist => p !== null)
+    : [];
+
+  const videos = Array.isArray(raw.videos)
+    ? raw.videos.map(validateVideo).filter((v): v is Video => v !== null)
+    : [];
+
+  const channels = Array.isArray(raw.channels)
+    ? raw.channels.map(validateChannel).filter((c): c is Channel => c !== null)
+    : [];
+
+  const activityLog = validateActivityLog(raw.activityLog);
+  const settings = validateSettings(raw.settings);
+
+  return {
+    valid: true,
+    data: {
+      schemaVersion: SCHEMA_VERSION,
+      categories,
+      playlists,
+      videos,
+      channels,
+      activityLog,
+      settings,
+    },
+  };
+}

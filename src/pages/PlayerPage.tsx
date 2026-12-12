@@ -1,0 +1,905 @@
+import {
+  ArrowLeft,
+  BookmarkPlus,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  ExternalLink,
+  Heart,
+  KeyRound,
+  ListVideo,
+  Loader2,
+  Play,
+  PlaySquare,
+  RefreshCw,
+  Search,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { toast } from 'sonner';
+import { EmptyState } from '../components/common/EmptyState';
+import { YouTubePlayer } from '../components/player/YouTubePlayer';
+import { useLearning } from '../context/LearningContext';
+import { fetchPlaylistWithItems, fetchVideoMetadata } from '../services/youtubeApiService';
+import type { PlaylistItem } from '../types';
+import {
+  getVideoThumbnailUrl,
+  getYouTubePlaylistUrl,
+  getYouTubeVideoUrl,
+} from '../utils/youtubeUrlParser';
+
+interface ExternalLocationState {
+  title?: string;
+  channelTitle?: string;
+  thumbnailUrl?: string;
+  description?: string;
+}
+
+export function PlayerPage() {
+  const { type, id } = useParams<{ type: string; id: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const {
+    data,
+    sortedCategories,
+    resolvedApi,
+    getCategoryById,
+    markVideoAccessed,
+    markPlaylistAccessed,
+    toggleVideoFavorite,
+    toggleVideoWatchLater,
+    toggleVideoCompleted,
+    togglePlaylistFavorite,
+    togglePlaylistItemCompleted,
+    syncPlaylistById,
+    addVideo,
+    addPlaylist,
+  } = useLearning();
+
+  // Support both saved routes (`/watch/video/:id`, `/watch/playlist/:id`)
+  // and external search preview routes (`/watch/external-video/:id`, `/watch/external-playlist/:id`)
+  const isSavedVideo = type === 'video';
+  const isSavedPlaylist = type === 'playlist';
+  const isExternalVideo = type === 'external-video';
+  const isExternalPlaylist = type === 'external-playlist';
+
+  const savedVideo = isSavedVideo ? data.videos.find((v) => v.id === id) : undefined;
+  const savedPlaylist = isSavedPlaylist ? data.playlists.find((p) => p.id === id) : undefined;
+
+  const locationState = (location.state as ExternalLocationState | null) ?? null;
+
+  // External preview state (for unsaved Play Now from Search)
+  const [extTitle, setExtTitle] = useState(locationState?.title ?? '');
+  const [extChannel, setExtChannel] = useState(locationState?.channelTitle ?? '');
+  const [extDuration, setExtDuration] = useState('');
+  const [extDurationSec, setExtDurationSec] = useState(0);
+  const [extItems, setExtItems] = useState<PlaylistItem[]>([]);
+  const [extThumb, setExtThumb] = useState(locationState?.thumbnailUrl ?? '');
+  const [extLoading, setExtLoading] = useState(false);
+
+  const [queueFilter, setQueueFilter] = useState('');
+  const [syncing, setSyncing] = useState(false);
+  const [saveCategoryId, setSaveCategoryId] = useState(sortedCategories[0]?.id ?? '');
+  const [savedNowId, setSavedNowId] = useState<string | null>(null);
+
+  const category = savedVideo
+    ? getCategoryById(savedVideo.categoryId)
+    : savedPlaylist
+      ? getCategoryById(savedPlaylist.categoryId)
+      : undefined;
+
+  // Check if external item happens to already exist in library
+  const alreadySavedVideo = isExternalVideo
+    ? data.videos.find((v) => v.videoId === id)
+    : undefined;
+  const alreadySavedPlaylist = isExternalPlaylist
+    ? data.playlists.find((p) => p.playlistId === id)
+    : undefined;
+
+  // Fetch metadata for unsaved external preview if API key is present
+  useEffect(() => {
+    if (!id || (!isExternalVideo && !isExternalPlaylist)) return;
+    setSavedNowId(null);
+
+    if (!resolvedApi.apiKey) return;
+    let cancelled = false;
+    setExtLoading(true);
+
+    if (isExternalVideo) {
+      fetchVideoMetadata(id, resolvedApi.apiKey)
+        .then((meta) => {
+          if (cancelled || !meta) return;
+          setExtTitle(meta.title);
+          setExtChannel(meta.channelTitle);
+          setExtDuration(meta.durationFormatted);
+          setExtDurationSec(meta.durationSeconds);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setExtLoading(false);
+        });
+    } else if (isExternalPlaylist) {
+      fetchPlaylistWithItems(id, resolvedApi.apiKey)
+        .then((bundle) => {
+          if (cancelled) return;
+          setExtTitle(bundle.title);
+          setExtChannel(bundle.channelTitle);
+          setExtThumb(bundle.thumbnailUrl);
+          setExtItems(bundle.items);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setExtLoading(false);
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [type, id, isExternalVideo, isExternalPlaylist, resolvedApi.apiKey]);
+
+  // Active playlist items (saved or external preview)
+  const playlistItems = useMemo<PlaylistItem[]>(() => {
+    if (isSavedPlaylist && savedPlaylist?.items) return savedPlaylist.items;
+    if (isExternalPlaylist) return extItems;
+    return [];
+  }, [isSavedPlaylist, savedPlaylist, isExternalPlaylist, extItems]);
+
+  // Active videoId inside playlist
+  const requestedVideoParam = searchParams.get('v');
+  const savedLastWatchedId = savedPlaylist?.lastWatchedVideoId;
+  const activePlaylistVideoId = useMemo(() => {
+    if (playlistItems.length === 0) return null;
+    if (requestedVideoParam && playlistItems.some((item) => item.videoId === requestedVideoParam)) {
+      return requestedVideoParam;
+    }
+    if (
+      savedLastWatchedId &&
+      playlistItems.some((item) => item.videoId === savedLastWatchedId)
+    ) {
+      return savedLastWatchedId;
+    }
+    return playlistItems[0]?.videoId ?? null;
+  }, [playlistItems, requestedVideoParam, savedLastWatchedId]);
+
+  const activePlaylistIndex = useMemo(() => {
+    if (!activePlaylistVideoId) return -1;
+    return playlistItems.findIndex((item) => item.videoId === activePlaylistVideoId);
+  }, [playlistItems, activePlaylistVideoId]);
+
+  const activePlaylistItem = activePlaylistIndex >= 0 ? playlistItems[activePlaylistIndex] : null;
+
+  // Record access timestamp for saved video or saved playlist
+  useEffect(() => {
+    if (!id) return;
+    if (isSavedVideo && savedVideo) {
+      markVideoAccessed(savedVideo.id);
+    } else if (isSavedPlaylist && savedPlaylist) {
+      markPlaylistAccessed(savedPlaylist.id, activePlaylistVideoId ?? undefined);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [type, id, activePlaylistVideoId]);
+
+  // Category siblings (used when watching a single saved video)
+  const siblingVideos = useMemo(() => {
+    if (!category) return [];
+    return data.videos.filter((v) => v.categoryId === category.id);
+  }, [data.videos, category]);
+
+  const siblingPlaylists = useMemo(() => {
+    if (!category) return [];
+    return data.playlists.filter((p) => p.categoryId === category.id);
+  }, [data.playlists, category]);
+
+  // Filtered queue items for playlist search
+  const filteredQueueItems = useMemo(() => {
+    const q = queueFilter.trim().toLowerCase();
+    if (!q) return playlistItems;
+    return playlistItems.filter(
+      (item) =>
+        item.title.toLowerCase().includes(q) ||
+        item.channelTitle.toLowerCase().includes(q)
+    );
+  }, [playlistItems, queueFilter]);
+
+  const handleSelectPlaylistVideo = (videoId: string) => {
+    setSearchParams({ v: videoId }, { replace: true });
+    if (isSavedPlaylist && savedPlaylist) {
+      markPlaylistAccessed(savedPlaylist.id, videoId);
+    }
+  };
+
+  const handleSyncPlaylist = async () => {
+    if (!savedPlaylist) return;
+    setSyncing(true);
+    try {
+      await syncPlaylistById(savedPlaylist.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to sync playlist');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleSaveExternal = () => {
+    const targetCat = saveCategoryId || sortedCategories[0]?.id;
+    if (!targetCat || !id) return;
+
+    if (isExternalVideo) {
+      const res = addVideo({
+        videoId: id,
+        title: extTitle || `Video (${id})`,
+        channelTitle: extChannel || undefined,
+        durationSeconds: extDurationSec || undefined,
+        durationFormatted: extDuration || undefined,
+        categoryId: targetCat,
+        description: locationState?.description ?? '',
+      });
+      if (res.video) {
+        setSavedNowId(res.video.id);
+        toast.success(`Saved to ${getCategoryById(targetCat)?.name ?? 'category'}`);
+      } else if (res.duplicate) {
+        toast.info('Already saved in your library');
+      }
+    } else if (isExternalPlaylist) {
+      const res = addPlaylist({
+        playlistId: id,
+        title: extTitle || `Playlist (${id})`,
+        channelTitle: extChannel || undefined,
+        thumbnailUrl: extThumb || undefined,
+        videoCount: extItems.length || undefined,
+        items: extItems.length > 0 ? extItems : undefined,
+        lastSyncedAt: extItems.length > 0 ? new Date().toISOString() : undefined,
+        categoryId: targetCat,
+        description: locationState?.description ?? '',
+      });
+      if (res.playlist) {
+        setSavedNowId(res.playlist.id);
+        toast.success(`Saved playlist to ${getCategoryById(targetCat)?.name ?? 'category'}`);
+      } else if (res.duplicate) {
+        toast.info('Already saved in your library');
+      }
+    }
+  };
+
+  // Validate route
+  if (
+    (!isSavedVideo && !isSavedPlaylist && !isExternalVideo && !isExternalPlaylist) ||
+    (isSavedVideo && !savedVideo) ||
+    (isSavedPlaylist && !savedPlaylist) ||
+    !id
+  ) {
+    return (
+      <div className="py-10">
+        <EmptyState
+          icon={PlaySquare}
+          title="Resource not found"
+          description="This video or playlist may have been removed from your Learning Hub."
+          action={
+            <Link to="/" className="btn-primary rounded-lg px-4 py-2 text-xs font-semibold">
+              Back to Dashboard
+            </Link>
+          }
+        />
+      </div>
+    );
+  }
+
+  // Compute player target & action bar metadata
+  const isPlaylistMode = isSavedPlaylist || isExternalPlaylist;
+
+  let embedType: 'video' | 'playlist' = 'video';
+  let embedId = id;
+  let playerTitle = '';
+  let playerChannel = '';
+  let playerDuration = '';
+  let openOnYouTubeUrl = '';
+
+  if (isSavedVideo && savedVideo) {
+    embedType = 'video';
+    embedId = savedVideo.videoId;
+    playerTitle = savedVideo.title;
+    playerChannel = savedVideo.channelTitle ?? '';
+    playerDuration = savedVideo.durationFormatted ?? '';
+    openOnYouTubeUrl = getYouTubeVideoUrl(savedVideo.videoId);
+  } else if (isExternalVideo) {
+    embedType = 'video';
+    embedId = id;
+    playerTitle = extTitle || `YouTube Video (${id})`;
+    playerChannel = extChannel;
+    playerDuration = extDuration;
+    openOnYouTubeUrl = getYouTubeVideoUrl(id);
+  } else if (isPlaylistMode) {
+    const playlistExternalId = savedPlaylist?.playlistId ?? id;
+    if (activePlaylistItem) {
+      embedType = 'video';
+      embedId = activePlaylistItem.videoId;
+      playerTitle = activePlaylistItem.title;
+      playerChannel = activePlaylistItem.channelTitle || savedPlaylist?.channelTitle || extChannel;
+      playerDuration = activePlaylistItem.durationFormatted;
+      openOnYouTubeUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(
+        activePlaylistItem.videoId
+      )}&list=${encodeURIComponent(playlistExternalId)}`;
+    } else {
+      embedType = 'playlist';
+      embedId = playlistExternalId;
+      playerTitle = savedPlaylist?.title || extTitle || `YouTube Playlist (${playlistExternalId})`;
+      playerChannel = savedPlaylist?.channelTitle || extChannel;
+      openOnYouTubeUrl = getYouTubePlaylistUrl(playlistExternalId);
+    }
+  }
+
+  // Previous / Next handlers
+  let hasPrev = false;
+  let hasNext = false;
+  let onPrev = () => {};
+  let onNext = () => {};
+
+  if (isPlaylistMode && playlistItems.length > 0 && activePlaylistIndex >= 0) {
+    hasPrev = activePlaylistIndex > 0;
+    hasNext = activePlaylistIndex < playlistItems.length - 1;
+    onPrev = () => {
+      if (hasPrev) handleSelectPlaylistVideo(playlistItems[activePlaylistIndex - 1].videoId);
+    };
+    onNext = () => {
+      if (hasNext) handleSelectPlaylistVideo(playlistItems[activePlaylistIndex + 1].videoId);
+    };
+  } else if (isSavedVideo && siblingVideos.length > 1) {
+    const idx = siblingVideos.findIndex((v) => v.id === savedVideo?.id);
+    hasPrev = idx > 0;
+    hasNext = idx >= 0 && idx < siblingVideos.length - 1;
+    onPrev = () => {
+      if (hasPrev) navigate(`/watch/video/${siblingVideos[idx - 1].id}`);
+    };
+    onNext = () => {
+      if (hasNext) navigate(`/watch/video/${siblingVideos[idx + 1].id}`);
+    };
+  }
+
+  // Playlist progress metrics
+  const completedInPlaylist = playlistItems.filter((i) => i.completed).length;
+  const playlistProgressPct =
+    playlistItems.length > 0 ? Math.round((completedInPlaylist / playlistItems.length) * 100) : 0;
+
+  const isCurrentCompleted = isSavedVideo
+    ? Boolean(savedVideo?.completed)
+    : isSavedPlaylist && activePlaylistItem
+      ? activePlaylistItem.completed
+      : false;
+
+  const relatedVideos = isSavedVideo ? siblingVideos.filter((v) => v.id !== id) : [];
+  const relatedPlaylists = isSavedVideo ? siblingPlaylists : [];
+
+  const showRightPanel =
+    isPlaylistMode ||
+    (data.settings.playerPreferences.showRelatedFromCategory &&
+      (relatedVideos.length > 0 || relatedPlaylists.length > 0));
+
+  return (
+    <div className="space-y-5 pb-10">
+      {/* Top Breadcrumb Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+          <Link
+            to={category ? `/category/${category.id}` : isExternalVideo || isExternalPlaylist ? '/search' : '/'}
+            className="inline-flex items-center gap-1.5 font-medium transition-colors hover:underline"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            {category
+              ? `Back to ${category.name}`
+              : isExternalVideo || isExternalPlaylist
+                ? 'Back to Search'
+                : 'Back to Dashboard'}
+          </Link>
+          <span>/</span>
+          <span className="truncate max-w-[220px] sm:max-w-md" style={{ color: 'var(--text-primary)' }}>
+            {isPlaylistMode ? savedPlaylist?.title || extTitle || 'Playlist' : 'Player'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {(isExternalVideo || isExternalPlaylist) && sortedCategories.length > 0 && (
+            <div className="flex items-center gap-1.5">
+              {savedNowId || alreadySavedVideo || alreadySavedPlaylist ? (
+                <Link
+                  to={`/watch/${isExternalVideo ? 'video' : 'playlist'}/${
+                    savedNowId ?? alreadySavedVideo?.id ?? alreadySavedPlaylist?.id
+                  }`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-500"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  Saved in Library
+                </Link>
+              ) : (
+                <>
+                  <select
+                    value={saveCategoryId}
+                    onChange={(e) => setSaveCategoryId(e.target.value)}
+                    className="input-field rounded-lg px-2.5 py-1.5 text-xs"
+                    aria-label="Category to save into"
+                  >
+                    {sortedCategories.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleSaveExternal}
+                    className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                  >
+                    <BookmarkPlus className="h-3.5 w-3.5" />
+                    Save to Category
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          <a
+            href={openOnYouTubeUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+          >
+            Open on YouTube
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        </div>
+      </div>
+
+      {/* Two-column Split Layout (Desktop ~68-70% Left / ~30-32% Right) */}
+      <div
+        className={`grid gap-6 items-start ${
+          showRightPanel ? 'lg:grid-cols-[minmax(0,2.15fr)_minmax(320px,1fr)]' : ''
+        }`}
+      >
+        {/* Left: Player + Metadata & Controls */}
+        <div className="space-y-4 min-w-0">
+          <YouTubePlayer
+            type={embedType}
+            externalId={embedId}
+            title={playerTitle}
+            autoplay={data.settings.playerPreferences.autoplay}
+            externalOpenUrl={openOnYouTubeUrl}
+          />
+
+          {/* Action Bar Card */}
+          <div className="surface-card rounded-xl p-5 space-y-4">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div className="space-y-1.5 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  {category && (
+                    <Link
+                      to={`/category/${category.id}`}
+                      className="rounded-md border px-2 py-0.5 text-[11px] font-medium hover:opacity-80"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        backgroundColor: 'var(--bg-canvas)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      {category.name}
+                    </Link>
+                  )}
+                  {isPlaylistMode && activePlaylistIndex >= 0 && (
+                    <span className="font-mono-stats inline-flex items-center gap-1 rounded-md bg-rose-500/12 px-2 py-0.5 text-[11px] font-medium text-rose-500">
+                      <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+                      Video {activePlaylistIndex + 1} of {playlistItems.length}
+                    </span>
+                  )}
+                  {playerDuration && (
+                    <span
+                      className="font-mono-stats rounded-md border px-2 py-0.5 text-[11px]"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      {playerDuration}
+                    </span>
+                  )}
+                </div>
+
+                <h1
+                  className="text-lg sm:text-xl font-bold tracking-tight leading-snug"
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  {playerTitle}
+                </h1>
+
+                {playerChannel && (
+                  <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    {playerChannel}
+                  </p>
+                )}
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {(isSavedVideo || (isSavedPlaylist && activePlaylistItem)) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isSavedVideo && savedVideo) {
+                        toggleVideoCompleted(savedVideo.id);
+                        toast.success(
+                          savedVideo.completed ? 'Marked as incomplete' : 'Video marked as completed'
+                        );
+                      } else if (isSavedPlaylist && savedPlaylist && activePlaylistItem) {
+                        togglePlaylistItemCompleted(savedPlaylist.id, activePlaylistItem.videoId);
+                        toast.success(
+                          activePlaylistItem.completed
+                            ? 'Marked as incomplete'
+                            : 'Lesson marked as completed'
+                        );
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                      isCurrentCompleted
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-500'
+                        : 'btn-primary border-transparent'
+                    }`}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {isCurrentCompleted ? 'Completed' : 'Mark Completed'}
+                  </button>
+                )}
+
+                {(isSavedVideo || isSavedPlaylist) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      savedVideo
+                        ? toggleVideoFavorite(savedVideo.id)
+                        : togglePlaylistFavorite(savedPlaylist!.id)
+                    }
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                      (savedVideo ?? savedPlaylist)?.isFavorite
+                        ? 'border-rose-500/40 bg-rose-500/10 text-rose-500'
+                        : 'btn-secondary'
+                    }`}
+                  >
+                    <Heart
+                      className={`h-3.5 w-3.5 ${
+                        (savedVideo ?? savedPlaylist)?.isFavorite ? 'fill-current' : ''
+                      }`}
+                    />
+                    {(savedVideo ?? savedPlaylist)?.isFavorite ? 'Favorited' : 'Favorite'}
+                  </button>
+                )}
+
+                {isSavedVideo && savedVideo && (
+                  <button
+                    type="button"
+                    onClick={() => toggleVideoWatchLater(savedVideo.id)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                      savedVideo.isWatchLater
+                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-500'
+                        : 'btn-secondary'
+                    }`}
+                  >
+                    <Clock className="h-3.5 w-3.5" />
+                    {savedVideo.isWatchLater ? 'Queued' : 'Watch Later'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {(savedVideo?.description || savedPlaylist?.description) && (
+              <p
+                className="text-xs sm:text-sm leading-relaxed whitespace-pre-line pt-2 border-t"
+                style={{ color: 'var(--text-secondary)', borderColor: 'var(--border-subtle)' }}
+              >
+                {savedVideo?.description || savedPlaylist?.description}
+              </p>
+            )}
+
+            {/* Prev / Next Navigation Bar */}
+            {(hasPrev || hasNext) && (
+              <div
+                className="flex items-center justify-between gap-3 pt-3 border-t"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <button
+                  type="button"
+                  disabled={!hasPrev}
+                  onClick={onPrev}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                  Previous Video
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!hasNext}
+                  onClick={onNext}
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  Next Video
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Right Column: Sticky Playlist Queue OR Category Up Next */}
+        {showRightPanel && (
+          <aside className="lg:sticky lg:top-20">
+            {isPlaylistMode ? (
+              <div className="surface-card flex flex-col overflow-hidden rounded-xl lg:max-h-[calc(100vh-6.5rem)]">
+                {/* Queue Header */}
+                <div
+                  className="p-4 space-y-3 shrink-0 border-b"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-rose-500">
+                        <ListVideo className="h-3.5 w-3.5" />
+                        <span>Playlist Queue</span>
+                      </div>
+                      <h2
+                        className="mt-1 line-clamp-2 text-sm font-semibold leading-snug"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {savedPlaylist?.title || extTitle || 'YouTube Playlist'}
+                      </h2>
+                    </div>
+
+                    {isSavedPlaylist && resolvedApi.apiKey && (
+                      <button
+                        type="button"
+                        onClick={handleSyncPlaylist}
+                        disabled={syncing}
+                        title="Sync / Refresh playlist videos"
+                        className="btn-secondary shrink-0 rounded-lg p-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-emerald-500' : ''}`}
+                        />
+                      </button>
+                    )}
+                  </div>
+
+                  {playlistItems.length > 0 && (
+                    <>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span style={{ color: 'var(--text-muted)' }}>Completion</span>
+                          <span className="font-mono-stats font-medium" style={{ color: 'var(--text-primary)' }}>
+                            {completedInPlaylist} / {playlistItems.length} completed — {playlistProgressPct}%
+                          </span>
+                        </div>
+                        <div
+                          className="h-1.5 w-full overflow-hidden rounded-full"
+                          style={{ backgroundColor: 'var(--bg-canvas)' }}
+                        >
+                          <div
+                            className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                            style={{ width: `${playlistProgressPct}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="relative">
+                        <Search
+                          className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5"
+                          style={{ color: 'var(--text-muted)' }}
+                        />
+                        <input
+                          type="text"
+                          value={queueFilter}
+                          onChange={(e) => setQueueFilter(e.target.value)}
+                          placeholder="Filter playlist videos..."
+                          className="input-field w-full rounded-lg pl-8 pr-3 py-1.5 text-xs"
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Queue List Body */}
+                <div className="flex-1 overflow-y-auto p-2 space-y-1">
+                  {extLoading && (
+                    <div className="flex items-center justify-center gap-2 py-10 text-xs" style={{ color: 'var(--text-muted)' }}>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Loading playlist videos...
+                    </div>
+                  )}
+
+                  {!extLoading && playlistItems.length === 0 && (
+                    <div className="p-4 text-center space-y-3">
+                      <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                        {resolvedApi.apiKey
+                          ? 'This playlist has not been synced yet. Sync now to load every video, duration, and progress checkbox.'
+                          : 'Add a YouTube Data API v3 key in Settings (or VITE_YOUTUBE_API_KEY in .env.local) to display the full interactive video queue here.'}
+                      </p>
+                      {isSavedPlaylist && resolvedApi.apiKey ? (
+                        <button
+                          type="button"
+                          onClick={handleSyncPlaylist}
+                          disabled={syncing}
+                          className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold cursor-pointer"
+                        >
+                          <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                          {syncing ? 'Syncing...' : 'Sync Playlist Videos'}
+                        </button>
+                      ) : !resolvedApi.apiKey ? (
+                        <Link
+                          to="/settings"
+                          className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
+                        >
+                          <KeyRound className="h-3.5 w-3.5" />
+                          Configure API Key
+                        </Link>
+                      ) : null}
+                    </div>
+                  )}
+
+                  {filteredQueueItems.map((item) => {
+                    const isActive = item.videoId === activePlaylistVideoId;
+                    return (
+                      <div
+                        key={item.id}
+                        className={`group flex items-center gap-2.5 rounded-lg border p-2 transition-colors ${
+                          isActive
+                            ? 'border-rose-500/35 bg-rose-500/10'
+                            : 'border-transparent hover:bg-black/5 dark:hover:bg-white/5'
+                        }`}
+                      >
+                        {/* Index or active indicator */}
+                        <button
+                          type="button"
+                          onClick={() => handleSelectPlaylistVideo(item.videoId)}
+                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                        >
+                          <span className="font-mono-stats w-5 shrink-0 text-center text-[11px]">
+                            {isActive ? (
+                              <Play className="mx-auto h-3 w-3 fill-rose-500 text-rose-500" />
+                            ) : (
+                              <span style={{ color: 'var(--text-muted)' }}>
+                                {String(item.position + 1).padStart(2, '0')}
+                              </span>
+                            )}
+                          </span>
+
+                          {/* Thumb + duration */}
+                          <div
+                            className="relative h-12 w-21 shrink-0 overflow-hidden rounded-md border"
+                            style={{
+                              backgroundColor: 'var(--bg-canvas)',
+                              borderColor: 'var(--border-subtle)',
+                            }}
+                          >
+                            <img
+                              src={item.thumbnailUrl || getVideoThumbnailUrl(item.videoId, 'mqdefault')}
+                              alt={item.title}
+                              loading="lazy"
+                              className="h-full w-full object-cover"
+                            />
+                            {item.durationFormatted && (
+                              <span className="font-mono-stats absolute right-1 bottom-1 rounded bg-black/85 px-1 py-0.2 text-[10px] text-white">
+                                {item.durationFormatted}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <p
+                              className={`line-clamp-2 text-xs font-medium leading-snug ${
+                                item.completed && !isActive ? 'opacity-65' : ''
+                              }`}
+                              style={{ color: isActive ? 'var(--text-primary)' : 'var(--text-primary)' }}
+                            >
+                              {item.title}
+                            </p>
+                            {item.channelTitle && (
+                              <p className="mt-0.5 truncate text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                {item.channelTitle}
+                              </p>
+                            )}
+                          </div>
+                        </button>
+
+                        {/* Completion Checkbox */}
+                        {isSavedPlaylist && savedPlaylist && (
+                          <button
+                            type="button"
+                            onClick={() => togglePlaylistItemCompleted(savedPlaylist.id, item.videoId)}
+                            title={item.completed ? 'Mark incomplete' : 'Mark completed'}
+                            aria-label={`Toggle completion for ${item.title}`}
+                            className={`shrink-0 rounded-md p-1.5 transition-colors cursor-pointer ${
+                              item.completed
+                                ? 'text-emerald-500 hover:bg-emerald-500/10'
+                                : 'opacity-45 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10'
+                            }`}
+                            style={item.completed ? undefined : { color: 'var(--text-muted)' }}
+                          >
+                            <CheckCircle2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {playlistItems.length > 0 && filteredQueueItems.length === 0 && (
+                    <p className="py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                      No videos match &ldquo;{queueFilter}&rdquo;.
+                    </p>
+                  )}
+                </div>
+              </div>
+            ) : (
+              /* Single Video Mode: Related saved resources from same category */
+              <div className="surface-card rounded-xl p-4 space-y-3">
+                <h2 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                  More in {category?.name ?? 'this category'}
+                </h2>
+                <div className="space-y-2">
+                  {relatedPlaylists.map((p) => (
+                    <Link
+                      key={`rel-pl-${p.id}`}
+                      to={`/watch/playlist/${p.id}`}
+                      className="surface-card-hover flex items-center gap-3 rounded-lg p-2"
+                    >
+                      <div
+                        className="flex h-12 w-21 shrink-0 items-center justify-center rounded-md overflow-hidden"
+                        style={{ backgroundColor: 'var(--bg-canvas)' }}
+                      >
+                        {p.thumbnailUrl ? (
+                          <img src={p.thumbnailUrl} alt={p.title} className="h-full w-full object-cover" />
+                        ) : (
+                          <ListVideo className="h-4 w-4" style={{ color: 'var(--text-muted)' }} />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <span className="text-[10px] font-medium uppercase tracking-wider text-rose-500">
+                          Playlist
+                        </span>
+                        <p className="line-clamp-2 text-xs font-medium leading-snug" style={{ color: 'var(--text-primary)' }}>
+                          {p.title}
+                        </p>
+                      </div>
+                    </Link>
+                  ))}
+
+                  {relatedVideos.map((v) => (
+                    <Link
+                      key={`rel-vid-${v.id}`}
+                      to={`/watch/video/${v.id}`}
+                      className="surface-card-hover flex items-center gap-3 rounded-lg p-2"
+                    >
+                      <img
+                        src={getVideoThumbnailUrl(v.videoId, 'mqdefault')}
+                        alt={v.title}
+                        loading="lazy"
+                        className="h-12 w-21 shrink-0 rounded-md object-cover"
+                      />
+                      <div className="min-w-0">
+                        <span className="text-[10px] font-medium uppercase tracking-wider text-emerald-500">
+                          Video
+                        </span>
+                        <p className="line-clamp-2 text-xs font-medium leading-snug" style={{ color: 'var(--text-primary)' }}>
+                          {v.title}
+                        </p>
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
+          </aside>
+        )}
+      </div>
+    </div>
+  );
+}
