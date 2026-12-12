@@ -10,13 +10,26 @@ import {
 import { toast } from 'sonner';
 import {
   fetchGoogleUserProfile,
+  fromRememberedAccount,
   getGoogleClientId,
+  loginWithAccountPicker,
+  loginWithHint,
+  MissingDriveScopeError,
   requestGoogleToken,
-  revokeGoogleToken,
+  revokeGoogleAccess,
+  toRememberedAccount,
+  type GoogleTokenGrant,
+  type RememberedAccount,
 } from '../services/googleAuthService';
 import {
+  clearActiveUserProfile,
   clearGuestWorkspace,
+  clearLastAccount,
   isGuestSessionActive,
+  loadActiveUserProfile,
+  loadLastAccount,
+  saveActiveUserProfile,
+  saveLastAccount,
   setGuestSessionActive,
 } from '../services/indexedDbService';
 import type { AuthMode, GoogleUserProfile } from '../types';
@@ -24,13 +37,20 @@ import type { AuthMode, GoogleUserProfile } from '../types';
 interface AuthContextValue {
   authMode: AuthMode;
   user: GoogleUserProfile | null;
+  lastAccount: RememberedAccount | null;
   isGoogleConfigured: boolean;
   isAuthenticating: boolean;
   authError: string | null;
+  needsConsentRetry: boolean;
   clearAuthError: () => void;
   getValidToken: () => Promise<string | null>;
   signInWithGoogle: () => Promise<boolean>;
+  signInWithHint: (email: string) => Promise<boolean>;
+  signInWithAccountPicker: () => Promise<boolean>;
+  retrySignInWithConsent: () => Promise<boolean>;
   reconnectDrive: () => Promise<string | null>;
+  forgetLastAccount: () => void;
+  revokeDriveAccess: () => Promise<boolean>;
   enterGuestMode: () => void;
   exitGuestMode: () => void;
   signOut: () => void;
@@ -39,92 +59,178 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const initialGuest = isGuestSessionActive();
+  const initialActive = !initialGuest ? loadActiveUserProfile() : null;
+
   const [authMode, setAuthMode] = useState<AuthMode>(() =>
-    isGuestSessionActive() ? 'guest' : 'unauthenticated'
+    initialGuest ? 'guest' : initialActive ? 'authenticated' : 'unauthenticated'
   );
-  const [user, setUser] = useState<GoogleUserProfile | null>(null);
+  const [user, setUser] = useState<GoogleUserProfile | null>(() =>
+    initialActive ? fromRememberedAccount(initialActive) : null
+  );
+  const [lastAccount, setLastAccount] = useState<RememberedAccount | null>(() =>
+    loadLastAccount()
+  );
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [needsConsentRetry, setNeedsConsentRetry] = useState(false);
 
   // Strictly in-memory OAuth token storage — NEVER persisted to localStorage or sessionStorage
   const accessTokenRef = useRef<string | null>(null);
   const tokenExpiresAtRef = useRef<number>(0);
+  const consentHintRef = useRef<string | undefined>(undefined);
 
   const isGoogleConfigured = Boolean(getGoogleClientId());
 
-  const clearAuthError = useCallback(() => setAuthError(null), []);
+  const clearAuthError = useCallback(() => {
+    setAuthError(null);
+    setNeedsConsentRetry(false);
+  }, []);
 
+  /**
+   * Returns a valid in-memory OAuth access token without opening background popups
+   * (so page refreshes stay seamless via IndexedDB until the user clicks Reconnect Drive).
+   */
   const getValidToken = useCallback(async (): Promise<string | null> => {
     const token = accessTokenRef.current;
     if (token && Date.now() < tokenExpiresAtRef.current - 60_000) {
       return token;
     }
-    if (!isGoogleConfigured) return null;
+    return null;
+  }, []);
 
-    try {
-      const refreshed = await requestGoogleToken('');
-      accessTokenRef.current = refreshed.accessToken;
-      tokenExpiresAtRef.current = refreshed.expiresAt;
-      return refreshed.accessToken;
-    } catch {
-      accessTokenRef.current = null;
-      tokenExpiresAtRef.current = 0;
-      return null;
+  const applyGrantAndProfile = useCallback(async (grant: GoogleTokenGrant): Promise<void> => {
+    const profile = await fetchGoogleUserProfile(grant.accessToken);
+    accessTokenRef.current = grant.accessToken;
+    tokenExpiresAtRef.current = grant.expiresAt;
+
+    const remembered = toRememberedAccount(profile);
+    saveLastAccount(remembered);
+    saveActiveUserProfile(remembered);
+    setLastAccount(remembered);
+    setUser(profile);
+    setNeedsConsentRetry(false);
+    consentHintRef.current = undefined;
+    setGuestSessionActive(false);
+    setAuthMode('authenticated');
+  }, []);
+
+  const handleAuthError = useCallback((err: unknown, hintEmail?: string) => {
+    const message =
+      err instanceof Error ? err.message : 'Unable to sign in with Google.';
+    if (err instanceof MissingDriveScopeError) {
+      consentHintRef.current = hintEmail;
+      setNeedsConsentRetry(true);
+    } else {
+      setNeedsConsentRetry(false);
     }
-  }, [isGoogleConfigured]);
+    setAuthError(message);
+    toast.error(message);
+  }, []);
 
-  const signInWithGoogle = useCallback(async (): Promise<boolean> => {
+  const signInWithHint = useCallback(
+    async (email: string): Promise<boolean> => {
+      setIsAuthenticating(true);
+      setAuthError(null);
+      setNeedsConsentRetry(false);
+      try {
+        const grant = await loginWithHint(email, '');
+        await applyGrantAndProfile(grant);
+        return true;
+      } catch (err) {
+        handleAuthError(err, email);
+        return false;
+      } finally {
+        setIsAuthenticating(false);
+      }
+    },
+    [applyGrantAndProfile, handleAuthError]
+  );
+
+  const signInWithAccountPicker = useCallback(async (): Promise<boolean> => {
     setIsAuthenticating(true);
     setAuthError(null);
+    setNeedsConsentRetry(false);
     try {
-      const grant = await requestGoogleToken('select_account');
-      const profile = await fetchGoogleUserProfile(grant.accessToken);
-      accessTokenRef.current = grant.accessToken;
-      tokenExpiresAtRef.current = grant.expiresAt;
-      setUser(profile);
-      setAuthMode('authenticated');
-      setGuestSessionActive(false);
+      const grant = await loginWithAccountPicker();
+      await applyGrantAndProfile(grant);
       return true;
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Unable to sign in with Google.';
-      setAuthError(message);
-      toast.error(message);
+      handleAuthError(err);
       return false;
     } finally {
       setIsAuthenticating(false);
     }
-  }, []);
+  }, [applyGrantAndProfile, handleAuthError]);
+
+  const signInWithGoogle = useCallback(async (): Promise<boolean> => {
+    return signInWithAccountPicker();
+  }, [signInWithAccountPicker]);
+
+  const retrySignInWithConsent = useCallback(async (): Promise<boolean> => {
+    setIsAuthenticating(true);
+    setAuthError(null);
+    try {
+      const hint = consentHintRef.current || lastAccount?.email || user?.email;
+      const grant = await requestGoogleToken({
+        prompt: 'consent',
+        ...(hint ? { hint } : {}),
+      });
+      await applyGrantAndProfile(grant);
+      toast.success('Google Drive access enabled');
+      return true;
+    } catch (err) {
+      handleAuthError(err, consentHintRef.current || lastAccount?.email);
+      return false;
+    } finally {
+      setIsAuthenticating(false);
+    }
+  }, [applyGrantAndProfile, handleAuthError, lastAccount?.email, user?.email]);
 
   const reconnectDrive = useCallback(async (): Promise<string | null> => {
     setIsAuthenticating(true);
     setAuthError(null);
+    setNeedsConsentRetry(false);
+    const hintEmail = user?.email || lastAccount?.email;
+
     try {
-      const grant = await requestGoogleToken('');
+      const grant = hintEmail
+        ? await loginWithHint(hintEmail, '')
+        : await loginWithAccountPicker();
       accessTokenRef.current = grant.accessToken;
       tokenExpiresAtRef.current = grant.expiresAt;
       return grant.accessToken;
-    } catch {
-      try {
-        const grant = await requestGoogleToken('select_account');
-        accessTokenRef.current = grant.accessToken;
-        tokenExpiresAtRef.current = grant.expiresAt;
-        return grant.accessToken;
-      } catch (err) {
-        const message =
-          err instanceof Error ? err.message : 'Could not reconnect Google Drive.';
-        setAuthError(message);
+    } catch (err) {
+      if (err instanceof MissingDriveScopeError) {
+        consentHintRef.current = hintEmail;
+        setNeedsConsentRetry(true);
+        toast.error(err.message);
+        setAuthError(err.message);
         return null;
       }
+      const message =
+        err instanceof Error ? err.message : 'Could not reconnect Google Drive.';
+      setAuthError(message);
+      toast.error(message);
+      return null;
     } finally {
       setIsAuthenticating(false);
     }
+  }, [lastAccount?.email, user?.email]);
+
+  const forgetLastAccount = useCallback(() => {
+    clearLastAccount();
+    setLastAccount(null);
+    setAuthError(null);
+    setNeedsConsentRetry(false);
   }, []);
 
   const enterGuestMode = useCallback(() => {
     setAuthError(null);
+    setNeedsConsentRetry(false);
     accessTokenRef.current = null;
     tokenExpiresAtRef.current = 0;
+    clearActiveUserProfile();
     setUser(null);
     setGuestSessionActive(true);
     setAuthMode('guest');
@@ -134,35 +240,86 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     accessTokenRef.current = null;
     tokenExpiresAtRef.current = 0;
     clearGuestWorkspace();
+    clearActiveUserProfile();
     setUser(null);
     setAuthError(null);
+    setNeedsConsentRetry(false);
     setAuthMode('unauthenticated');
     toast.success('Exited Guest Mode');
   }, []);
 
+  /**
+   * Normal Sign Out: NEVER revokes OAuth permission on Google's servers.
+   * Only clears the in-memory access token and active session flag, while keeping
+   * non-sensitive `lastAccount` profile metadata so returning sign-in skips Drive consent.
+   */
   const signOut = useCallback(() => {
-    const token = accessTokenRef.current;
-    revokeGoogleToken(token);
     accessTokenRef.current = null;
     tokenExpiresAtRef.current = 0;
+    clearActiveUserProfile();
     clearGuestWorkspace();
     setUser(null);
     setAuthError(null);
+    setNeedsConsentRetry(false);
     setAuthMode('unauthenticated');
     toast.success('Signed out cleanly');
   }, []);
+
+  /**
+   * Explicit Settings -> "Revoke Google Drive Access":
+   * Revokes OAuth grant on Google's servers, clears remembered account + active profile,
+   * and returns to the sign-in landing page.
+   */
+  const revokeDriveAccess = useCallback(async (): Promise<boolean> => {
+    setIsAuthenticating(true);
+    try {
+      let token = accessTokenRef.current;
+      if (!token && user?.email) {
+        try {
+          const fresh = await loginWithHint(user.email, '');
+          token = fresh.accessToken;
+        } catch {
+          token = null;
+        }
+      }
+      if (token) {
+        await revokeGoogleAccess(token);
+      }
+      accessTokenRef.current = null;
+      tokenExpiresAtRef.current = 0;
+      clearActiveUserProfile();
+      clearLastAccount();
+      clearGuestWorkspace();
+      setLastAccount(null);
+      setUser(null);
+      setAuthError(null);
+      setNeedsConsentRetry(false);
+      setAuthMode('unauthenticated');
+      toast.success('Google Drive access revoked from this session');
+      return true;
+    } finally {
+      setIsAuthenticating(false);
+    }
+  }, [user?.email]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
       authMode,
       user,
+      lastAccount,
       isGoogleConfigured,
       isAuthenticating,
       authError,
+      needsConsentRetry,
       clearAuthError,
       getValidToken,
       signInWithGoogle,
+      signInWithHint,
+      signInWithAccountPicker,
+      retrySignInWithConsent,
       reconnectDrive,
+      forgetLastAccount,
+      revokeDriveAccess,
       enterGuestMode,
       exitGuestMode,
       signOut,
@@ -170,13 +327,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [
       authMode,
       user,
+      lastAccount,
       isGoogleConfigured,
       isAuthenticating,
       authError,
+      needsConsentRetry,
       clearAuthError,
       getValidToken,
       signInWithGoogle,
+      signInWithHint,
+      signInWithAccountPicker,
+      retrySignInWithConsent,
       reconnectDrive,
+      forgetLastAccount,
+      revokeDriveAccess,
       enterGuestMode,
       exitGuestMode,
       signOut,

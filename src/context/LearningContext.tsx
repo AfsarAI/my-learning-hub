@@ -626,11 +626,45 @@ export function LearningProvider({ children }: { children: ReactNode }) {
   }, [authMode, user, getValidToken, reconnectDrive, performDriveUpload]);
 
   const handleReconnectDrive = useCallback(async () => {
+    if (!user) return;
     const token = await reconnectDrive();
     if (!token) return;
-    await performDriveUpload(dataRef.current, token);
-    toast.success('Google Drive reconnected and synced');
-  }, [reconnectDrive, performDriveUpload]);
+
+    setSyncStatus('syncing');
+    try {
+      const driveMeta = await loadDriveMetaFromIdb(user.sub);
+      const cloudFile = await findWorkspaceFile(token);
+
+      if (cloudFile && !driveMeta.hasPendingChanges) {
+        driveFileIdRef.current = cloudFile.id;
+        const cloudData = await downloadWorkspace(token, cloudFile.id);
+        const cloudTs = new Date(cloudData.updatedAt).getTime();
+        const localTs = new Date(dataRef.current.updatedAt).getTime();
+        if (cloudTs > localTs) {
+          setData(cloudData);
+          await saveUserWorkspaceToIdb(user.sub, cloudData);
+          const syncedAt = cloudFile.modifiedTime || new Date().toISOString();
+          setLastSyncedAt(syncedAt);
+          setSyncStatus('synced');
+          await saveDriveMetaToIdb(user.sub, {
+            fileId: cloudFile.id,
+            lastSyncedAt: syncedAt,
+            hasPendingChanges: false,
+          });
+          toast.success('Google Drive reconnected and synced latest backup');
+          return;
+        }
+      }
+
+      await performDriveUpload(dataRef.current, token);
+      toast.success('Google Drive reconnected and synced');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to sync with Google Drive.';
+      setSyncError(msg);
+      setSyncStatus('error');
+      toast.error(msg);
+    }
+  }, [user, reconnectDrive, performDriveUpload]);
 
   const resolveConflict = useCallback(
     async (choice: 'merge' | 'cloud' | 'local') => {

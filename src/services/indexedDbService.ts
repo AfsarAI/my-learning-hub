@@ -1,8 +1,11 @@
 import { del, get, set } from 'idb-keyval';
+import type { RememberedAccount } from '../services/googleAuthService';
 import type { LearningHubData, ThemeMode } from '../types';
 import { validateImportedData } from '../utils/validation';
 
 const UI_PREFS_KEY = 'my_learning_hub_ui_prefs';
+const LAST_ACCOUNT_KEY = 'my_learning_hub_last_account';
+const ACTIVE_PROFILE_KEY = 'my_learning_hub_active_profile';
 const GUEST_SESSION_KEY = 'my_learning_hub_guest_workspace';
 const GUEST_ACTIVE_KEY = 'my_learning_hub_guest_active';
 const GUEST_TOUR_KEY = 'my_learning_hub_guest_tour_done';
@@ -189,6 +192,80 @@ export function readLegacyLocalStorageData(): LearningHubData | null {
 export function clearLegacyLocalStorageData(): void {
   try {
     window.localStorage.removeItem(LEGACY_LOCAL_STORAGE_KEY);
+  } catch {
+    // Ignore errors
+  }
+}
+
+// Strictly non-sensitive Google profile hint metadata (ZERO OAuth tokens persisted)
+function sanitizeRememberedAccount(raw: unknown): RememberedAccount | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.sub !== 'string' || !obj.sub || typeof obj.email !== 'string' || !obj.email) {
+    return null;
+  }
+  return {
+    sub: obj.sub,
+    email: obj.email,
+    name: typeof obj.name === 'string' && obj.name ? obj.name : obj.email,
+    givenName: typeof obj.givenName === 'string' ? obj.givenName : undefined,
+    picture: typeof obj.picture === 'string' ? obj.picture : undefined,
+  };
+}
+
+export function loadLastAccount(): RememberedAccount | null {
+  try {
+    const raw = window.localStorage.getItem(LAST_ACCOUNT_KEY);
+    if (!raw) return null;
+    return sanitizeRememberedAccount(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastAccount(account: RememberedAccount): void {
+  try {
+    const safe = sanitizeRememberedAccount(account);
+    if (safe) {
+      window.localStorage.setItem(LAST_ACCOUNT_KEY, JSON.stringify(safe));
+    }
+  } catch {
+    // Ignore localStorage quota errors
+  }
+}
+
+export function clearLastAccount(): void {
+  try {
+    window.localStorage.removeItem(LAST_ACCOUNT_KEY);
+  } catch {
+    // Ignore errors
+  }
+}
+
+export function loadActiveUserProfile(): RememberedAccount | null {
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_PROFILE_KEY);
+    if (!raw) return null;
+    return sanitizeRememberedAccount(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+export function saveActiveUserProfile(account: RememberedAccount): void {
+  try {
+    const safe = sanitizeRememberedAccount(account);
+    if (safe) {
+      window.localStorage.setItem(ACTIVE_PROFILE_KEY, JSON.stringify(safe));
+    }
+  } catch {
+    // Ignore localStorage quota errors
+  }
+}
+
+export function clearActiveUserProfile(): void {
+  try {
+    window.localStorage.removeItem(ACTIVE_PROFILE_KEY);
   } catch {
     // Ignore errors
   }

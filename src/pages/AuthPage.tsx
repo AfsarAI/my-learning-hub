@@ -7,9 +7,13 @@ import {
   Lock,
   Moon,
   Play,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Sun,
+  User,
+  Users,
+  X,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -46,10 +50,15 @@ const HIGHLIGHTS = [
 
 export function AuthPage() {
   const {
+    lastAccount,
     isGoogleConfigured,
     isAuthenticating,
     authError,
-    signInWithGoogle,
+    needsConsentRetry,
+    signInWithHint,
+    signInWithAccountPicker,
+    retrySignInWithConsent,
+    forgetLastAccount,
     enterGuestMode,
   } = useAuth();
   const { data, updateSettings } = useLearning();
@@ -59,6 +68,8 @@ export function AuthPage() {
     (data.settings.theme === 'system' &&
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-color-scheme: dark)').matches);
+
+  const displayFirstName = lastAccount?.givenName || lastAccount?.name || 'Back';
 
   return (
     <div
@@ -137,7 +148,7 @@ export function AuthPage() {
             ))}
           </div>
 
-          {/* Error or Missing Client ID Developer Callout */}
+          {/* Missing Client ID Developer Callout */}
           {!isGoogleConfigured && (
             <div
               className="rounded-xl border border-amber-500/30 bg-amber-500/8 p-3.5 text-xs leading-relaxed"
@@ -150,28 +161,112 @@ export function AuthPage() {
             </div>
           )}
 
+          {/* Error & Granular Drive Scope Retry Banner */}
           {authError && (
-            <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs text-rose-500">
-              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-              <span>{authError}</span>
+            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs text-rose-500 space-y-2.5">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{authError}</span>
+              </div>
+              {needsConsentRetry && (
+                <button
+                  type="button"
+                  disabled={isAuthenticating}
+                  onClick={() => void retrySignInWithConsent()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-rose-700 cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${isAuthenticating ? 'animate-spin' : ''}`} />
+                  Grant Google Drive Permission &amp; Retry
+                </button>
+              )}
             </div>
           )}
 
           {/* Actions */}
-          <div className="space-y-3.5 pt-1">
-            <button
-              type="button"
-              onClick={() => void signInWithGoogle()}
-              disabled={isAuthenticating}
-              className="btn-primary flex w-full items-center justify-center gap-2.5 rounded-xl px-5 py-3 text-sm font-semibold shadow-sm cursor-pointer disabled:opacity-60"
-            >
-              {isAuthenticating ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <GoogleLogo />
-              )}
-              <span>{isAuthenticating ? 'Connecting to Google...' : 'Continue with Google'}</span>
-            </button>
+          <div className="space-y-3 pt-1">
+            {lastAccount ? (
+              <>
+                {/* Returning User One-Click Quick Login Card */}
+                <div
+                  className="flex items-center gap-2 rounded-xl border p-1.5"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'var(--border-strong)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    disabled={isAuthenticating}
+                    onClick={() => void signInWithHint(lastAccount.email)}
+                    className="btn-primary flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg px-4 py-2.5 text-left cursor-pointer disabled:opacity-60"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      {lastAccount.picture ? (
+                        <img
+                          src={lastAccount.picture}
+                          alt={displayFirstName}
+                          className="h-8 w-8 shrink-0 rounded-full object-cover border border-white/20"
+                        />
+                      ) : (
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-500/20">
+                          <User className="h-4 w-4" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold leading-tight">
+                          {isAuthenticating
+                            ? 'Connecting to Google...'
+                            : `Continue as ${displayFirstName}`}
+                        </p>
+                        <p className="truncate text-[11px] opacity-75">{lastAccount.email}</p>
+                      </div>
+                    </div>
+
+                    {isAuthenticating ? (
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                    ) : (
+                      <GoogleLogo />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={forgetLastAccount}
+                    disabled={isAuthenticating}
+                    title="Forget this account"
+                    aria-label={`Forget saved account ${lastAccount.email}`}
+                    className="shrink-0 rounded-lg p-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/10 hover:text-rose-500 cursor-pointer disabled:opacity-50"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void signInWithAccountPicker()}
+                  disabled={isAuthenticating}
+                  className="btn-secondary flex w-full items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-xs font-medium cursor-pointer disabled:opacity-60"
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  <span>Use another Google account</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void signInWithAccountPicker()}
+                disabled={isAuthenticating}
+                className="btn-primary flex w-full items-center justify-center gap-2.5 rounded-xl px-5 py-3 text-sm font-semibold shadow-sm cursor-pointer disabled:opacity-60"
+              >
+                {isAuthenticating ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <GoogleLogo />
+                )}
+                <span>{isAuthenticating ? 'Connecting to Google...' : 'Continue with Google'}</span>
+              </button>
+            )}
 
             <div className="text-center space-y-1.5 pt-1">
               <button

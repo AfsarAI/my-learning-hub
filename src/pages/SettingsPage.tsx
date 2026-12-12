@@ -17,6 +17,7 @@ import {
   Moon,
   RefreshCw,
   ShieldCheck,
+  ShieldOff,
   Sun,
   Trash2,
   Upload,
@@ -41,7 +42,17 @@ const THEME_OPTIONS: { value: ThemeMode; label: string; icon: typeof Moon }[] = 
 ];
 
 export function SettingsPage() {
-  const { authMode, user, isAuthenticating, signInWithGoogle, exitGuestMode, signOut } = useAuth();
+  const {
+    authMode,
+    user,
+    isAuthenticating,
+    needsConsentRetry,
+    signInWithGoogle,
+    retrySignInWithConsent,
+    revokeDriveAccess,
+    exitGuestMode,
+    signOut,
+  } = useAuth();
   const {
     data,
     firstName,
@@ -68,6 +79,7 @@ export function SettingsPage() {
   );
   const [pendingImport, setPendingImport] = useState<LearningHubData | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [confirmRevokeOpen, setConfirmRevokeOpen] = useState(false);
 
   useEffect(() => {
     setDisplayNameDraft(data.settings.displayName ?? '');
@@ -300,15 +312,28 @@ export function SettingsPage() {
                 ? `Last synced ${formatRelativeTime(lastSyncedAt)}`
                 : 'Awaiting first cloud sync'}
             </span>
-            <button
-              type="button"
-              disabled={syncStatus === 'syncing'}
-              onClick={() => void syncNow()}
-              className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-60"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
-              Sync Now
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {needsConsentRetry && (
+                <button
+                  type="button"
+                  disabled={isAuthenticating}
+                  onClick={() => void retrySignInWithConsent()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-rose-700 cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${isAuthenticating ? 'animate-spin' : ''}`} />
+                  Grant Drive Permission
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={syncStatus === 'syncing' || isAuthenticating}
+                onClick={() => void syncNow()}
+                className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+                Sync Now
+              </button>
+            </div>
           </div>
         )}
       </section>
@@ -673,6 +698,32 @@ export function SettingsPage() {
         </div>
       </section>
 
+      {/* Danger Zone: Google Account Permissions (Separate from normal Sign Out) */}
+      {authMode === 'authenticated' && (
+        <section className="surface-card rounded-xl border-rose-500/20 p-5 space-y-3">
+          <div className="flex items-center gap-2">
+            <ShieldOff className="h-4 w-4 text-rose-500" />
+            <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+              Google Account Permissions (Danger Zone)
+            </h2>
+          </div>
+          <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+            Normal <strong>Sign Out</strong> preserves your Google Drive permission so signing back in skips extra consent prompts. Only click below if you want to revoke My Learning Hub&apos;s Drive permission on Google&apos;s servers and forget this account on this browser.
+          </p>
+          <div className="pt-1">
+            <button
+              type="button"
+              disabled={isAuthenticating}
+              onClick={() => setConfirmRevokeOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/8 px-3.5 py-2 text-xs font-semibold text-rose-500 transition-colors hover:bg-rose-500/15 cursor-pointer disabled:opacity-60"
+            >
+              <ShieldOff className="h-3.5 w-3.5" />
+              Revoke Google Drive Access
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* About & Legal Links */}
       <section className="surface-card rounded-xl p-5 space-y-3">
         <div className="flex items-center gap-2">
@@ -753,6 +804,18 @@ export function SettingsPage() {
         title="Clear All Workspace Data?"
         message="This will remove your saved playlists, videos, channels, and custom categories from this workspace (and sync the clean reset to Google Drive if signed in). Export a JSON backup first if needed."
         confirmLabel="Clear Everything"
+      />
+
+      {/* Confirm Revoke Google Drive Access */}
+      <ConfirmDialog
+        isOpen={confirmRevokeOpen}
+        onClose={() => setConfirmRevokeOpen(false)}
+        onConfirm={() => {
+          void revokeDriveAccess();
+        }}
+        title="Revoke Google Drive Access?"
+        message="This removes My Learning Hub's Google Drive permission from your Google Account and forgets your quick sign-in card on this browser. Next time you sign in, Google will show the permission consent screen again."
+        confirmLabel="Revoke Access & Sign Out"
       />
     </div>
   );

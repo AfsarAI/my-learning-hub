@@ -1,26 +1,57 @@
 import type { GoogleUserProfile } from '../types';
 
-export const GOOGLE_OAUTH_SCOPES =
-  'openid email profile https://www.googleapis.com/auth/drive.appdata';
+export const DRIVE_APPDATA_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+
+export const GOOGLE_OAUTH_SCOPES = `openid email profile ${DRIVE_APPDATA_SCOPE}`;
+
+export interface RememberedAccount {
+  sub: string;
+  email: string;
+  name: string;
+  givenName?: string;
+  picture?: string;
+}
+
+export class MissingDriveScopeError extends Error {
+  readonly code = 'MISSING_DRIVE_SCOPE' as const;
+
+  constructor() {
+    super(
+      'Please check the Google Drive permission box so your playlists can sync across devices.'
+    );
+    this.name = 'MissingDriveScopeError';
+  }
+}
 
 interface TokenResponse {
   access_token?: string;
   expires_in?: number;
+  scope?: string;
   error?: string;
   error_description?: string;
 }
 
 interface TokenClient {
-  requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
+  requestAccessToken: (overrideConfig?: {
+    prompt?: string;
+    hint?: string;
+    scope?: string;
+  }) => void;
 }
 
 interface GoogleAccountsOAuth2 {
   initTokenClient: (config: {
     client_id: string;
     scope: string;
+    hint?: string;
     callback: (response: TokenResponse) => void;
     error_callback?: (err: { type?: string; message?: string }) => void;
   }) => TokenClient;
+  hasGrantedAllScopes?: (
+    tokenResponse: TokenResponse,
+    firstScope: string,
+    ...restScopes: string[]
+  ) => boolean;
   revoke: (token: string, done?: () => void) => void;
 }
 
@@ -103,9 +134,23 @@ export interface GoogleTokenGrant {
   expiresAt: number;
 }
 
+export interface RequestTokenOptions {
+  prompt?: '' | 'consent' | 'select_account';
+  hint?: string;
+}
+
+function verifyDriveScopeGranted(oauth2: GoogleAccountsOAuth2, res: TokenResponse): boolean {
+  if (typeof oauth2.hasGrantedAllScopes === 'function') {
+    return oauth2.hasGrantedAllScopes(res, DRIVE_APPDATA_SCOPE);
+  }
+  const granted = (res.scope ?? '').split(/\s+/).filter(Boolean);
+  return granted.includes(DRIVE_APPDATA_SCOPE);
+}
+
 export async function requestGoogleToken(
-  prompt: '' | 'consent' | 'select_account' = 'select_account'
+  options: RequestTokenOptions = {}
 ): Promise<GoogleTokenGrant> {
+  const { prompt = 'select_account', hint } = options;
   const clientId = getGoogleClientId();
   if (!clientId) {
     throw new Error(
@@ -124,9 +169,14 @@ export async function requestGoogleToken(
     const client = oauth2.initTokenClient({
       client_id: clientId,
       scope: GOOGLE_OAUTH_SCOPES,
+      ...(hint ? { hint } : {}),
       callback: (res) => {
         if (res.error || !res.access_token) {
           reject(new Error(res.error_description || res.error || 'Google authentication was cancelled.'));
+          return;
+        }
+        if (!verifyDriveScopeGranted(oauth2, res)) {
+          reject(new MissingDriveScopeError());
           return;
         }
         const expiresInSec = typeof res.expires_in === 'number' ? res.expires_in : 3600;
@@ -146,8 +196,32 @@ export async function requestGoogleToken(
       },
     });
 
-    client.requestAccessToken({ prompt });
+    client.requestAccessToken({
+      prompt,
+      ...(hint ? { hint } : {}),
+    });
   });
+}
+
+/**
+ * Returning / quick sign-in for a remembered Gmail address.
+ * Uses `prompt: ''` + `hint: email` so Google skips re-prompting Drive consent
+ * when that account has already authorized appDataFolder.
+ */
+export function loginWithHint(
+  email: string,
+  prompt: '' | 'consent' = ''
+): Promise<GoogleTokenGrant> {
+  return requestGoogleToken({ prompt, hint: email });
+}
+
+/**
+ * Standard account picker sign-in without forcing `prompt: 'consent'`.
+ * Multi-account users can choose an account, and already-authorized accounts
+ * skip the Drive consent checkbox screen.
+ */
+export function loginWithAccountPicker(): Promise<GoogleTokenGrant> {
+  return requestGoogleToken({ prompt: 'select_account' });
 }
 
 export async function fetchGoogleUserProfile(accessToken: string): Promise<GoogleUserProfile> {
@@ -175,11 +249,53 @@ export async function fetchGoogleUserProfile(accessToken: string): Promise<Googl
   };
 }
 
-export function revokeGoogleToken(accessToken: string | null): void {
+/**
+ * Explicitly revokes Google OAuth permission on Google's servers.
+ * ONLY call this from Settings -> "Revoke Google Drive Access", NEVER on normal Sign Out.
+ */
+export async function revokeGoogleAccess(accessToken: string | null): Promise<void> {
   if (!accessToken) return;
   try {
-    window.google?.accounts?.oauth2?.revoke(accessToken, () => {});
+    await ensureGisLoaded();
   } catch {
-    // Ignore revoke errors when offline or script unloaded
+    return;
   }
+  await new Promise<void>((resolve) => {
+    const timer = window.setTimeout(resolve, 2500);
+    try {
+      const oauth2 = window.google?.accounts?.oauth2;
+      if (!oauth2?.revoke) {
+        window.clearTimeout(timer);
+        resolve();
+        return;
+      }
+      oauth2.revoke(accessToken, () => {
+        window.clearTimeout(timer);
+        resolve();
+      });
+    } catch {
+      window.clearTimeout(timer);
+      resolve();
+    }
+  });
+}
+
+export function toRememberedAccount(profile: GoogleUserProfile): RememberedAccount {
+  return {
+    sub: profile.sub,
+    email: profile.email,
+    name: profile.name,
+    givenName: profile.given_name,
+    picture: profile.picture,
+  };
+}
+
+export function fromRememberedAccount(account: RememberedAccount): GoogleUserProfile {
+  return {
+    sub: account.sub,
+    email: account.email,
+    name: account.name,
+    given_name: account.givenName,
+    picture: account.picture,
+  };
 }
