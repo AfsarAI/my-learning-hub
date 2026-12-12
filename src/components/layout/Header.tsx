@@ -9,13 +9,11 @@ import {
   LogIn,
   LogOut,
   Menu,
-  Moon,
   Play,
   PlaySquare,
   Plus,
   Search,
   Settings,
-  Sun,
   Tv,
   User,
   X,
@@ -27,6 +25,8 @@ import { SyncStatusPill } from '../common/SyncStatusPill';
 
 interface HeaderProps {
   onOpenMobileMenu: () => void;
+  onToggleSidebar?: () => void;
+  sidebarCollapsed?: boolean;
   onOpenAddPlaylist: () => void;
   onOpenAddVideo: () => void;
   onOpenAddChannel: () => void;
@@ -34,15 +34,15 @@ interface HeaderProps {
 
 export function Header({
   onOpenMobileMenu,
+  onToggleSidebar,
+  sidebarCollapsed = false,
   onOpenAddPlaylist,
   onOpenAddVideo,
   onOpenAddChannel,
 }: HeaderProps) {
   const { authMode, user, isAuthenticating, signInWithGoogle, exitGuestMode, signOut } = useAuth();
   const {
-    data,
     firstName,
-    updateSettings,
     setCommandPaletteOpen,
     setShortcutsOpen,
     openTour,
@@ -63,8 +63,7 @@ export function Header({
   useEffect(() => {
     if (location.pathname === '/search') {
       const params = new URLSearchParams(location.search);
-      const q = params.get('q') ?? '';
-      if (q) setHeaderSearch(q);
+      setHeaderSearch(params.get('q') ?? '');
     }
   }, [location.pathname, location.search]);
 
@@ -93,16 +92,6 @@ export function Header({
     };
   }, [accountMenuOpen, addMenuOpen]);
 
-  const isDark =
-    data.settings.theme === 'dark' ||
-    (data.settings.theme === 'system' &&
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-color-scheme: dark)').matches);
-
-  const toggleTheme = () => {
-    updateSettings({ theme: isDark ? 'light' : 'dark' });
-  };
-
   const handleHeaderSearchSubmit = (e: FormEvent) => {
     e.preventDefault();
     const q = headerSearch.trim();
@@ -116,45 +105,65 @@ export function Header({
 
   return (
     <header
-      className="sticky top-0 z-30 backdrop-blur-md"
+      className="sticky top-0 z-40 w-full backdrop-blur-md"
       style={{
-        backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 88%, transparent)',
+        backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 90%, transparent)',
         borderBottom: '1px solid var(--border-subtle)',
       }}
     >
-      <div className="flex h-16 items-center justify-between gap-2 sm:gap-4 px-3.5 sm:px-6 lg:px-8">
-      {/* Left: Mobile Drawer + Brand */}
-      <div className="flex items-center gap-2 shrink-0">
-        <button
-          type="button"
-          data-tour="mobile-menu-trigger"
-          onClick={onOpenMobileMenu}
-          aria-label="Open navigation menu"
-          className="btn-secondary rounded-lg p-2 lg:hidden cursor-pointer"
-        >
-          <Menu className="h-4 w-4" />
-        </button>
-
-        <Link
-          to="/"
-          className="flex items-center gap-2 lg:hidden"
-          aria-label="My Learning Hub Home"
-        >
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-rose-600 text-white shadow-xs">
-            <Play className="h-3 w-3 fill-current ml-0.5" />
-          </div>
-          <span
-            className="hidden min-[400px]:inline whitespace-nowrap text-xs sm:text-sm font-semibold tracking-tight"
+      <div className="flex h-16 items-center justify-between gap-2 sm:gap-4 px-3 sm:px-5 lg:px-6">
+        {/* Far Left (Anchored): Hamburger Toggle + Brand Logo */}
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <button
+            type="button"
+            data-tour="mobile-menu-trigger"
+            onClick={onOpenMobileMenu}
+            aria-label="Open navigation menu"
+            className="rounded-full p-2 transition-colors hover:bg-black/6 dark:hover:bg-white/10 lg:hidden cursor-pointer"
             style={{ color: 'var(--text-primary)' }}
           >
-            My Learning Hub
-          </span>
-        </Link>
+            <Menu className="h-5 w-5" />
+          </button>
 
-        <div data-tour="sync-settings" className="hidden xl:flex items-center">
-          <SyncStatusPill />
+          {onToggleSidebar && (
+            <button
+              type="button"
+              data-tour="sidebar-toggle-trigger"
+              onClick={onToggleSidebar}
+              aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              aria-expanded={!sidebarCollapsed}
+              title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              className="hidden lg:inline-flex items-center justify-center rounded-full p-2 transition-colors hover:bg-black/6 dark:hover:bg-white/10 cursor-pointer"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+          )}
+
+          <Link
+            to="/"
+            className="flex items-center gap-2.5 shrink-0"
+            aria-label="My Learning Hub Home"
+          >
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-rose-600 text-white shadow-xs">
+              <Play className="h-3.5 w-3.5 fill-current ml-0.5" />
+            </div>
+            <div className="hidden min-[400px]:flex flex-col leading-tight">
+              <span
+                className="whitespace-nowrap text-sm sm:text-[15px] font-semibold tracking-tight"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                My Learning Hub
+              </span>
+              <span
+                className="hidden md:block whitespace-nowrap text-[10px]"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                Distraction-free YouTube
+              </span>
+            </div>
+          </Link>
         </div>
-      </div>
 
       {/* Center: YouTube-Style Centered Search Bar */}
       <form
@@ -251,8 +260,8 @@ export function Header({
           <Search className="h-4 w-4" />
         </button>
 
-        {/* Sync Pill on md-lg */}
-        <div className="hidden md:flex xl:hidden items-center">
+        {/* Subtle Sync Status Pill */}
+        <div data-tour="sync-settings" className="hidden md:flex items-center">
           <SyncStatusPill />
         </div>
 
@@ -341,16 +350,6 @@ export function Header({
           </AnimatePresence>
         </div>
 
-        <button
-          type="button"
-          onClick={toggleTheme}
-          aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-          title={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-          className="btn-secondary rounded-lg p-2 cursor-pointer"
-        >
-          {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-        </button>
-
         {/* Account & Session Menu */}
         <div ref={menuRef} className="relative">
           <button
@@ -400,14 +399,14 @@ export function Header({
                   type="button"
                   onClick={() => {
                     setAccountMenuOpen(false);
-                    navigate('/my-dashboard');
+                    navigate('/dashboard');
                   }}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors hover:bg-black/5 dark:hover:bg-white/6 cursor-pointer"
                   style={{ color: 'var(--text-primary)' }}
                   role="menuitem"
                 >
                   <BarChart3 className="h-3.5 w-3.5 text-rose-500" />
-                  My Study Dashboard
+                  Study Dashboard
                 </button>
 
                 <div

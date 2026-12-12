@@ -185,6 +185,35 @@ export function saveUiPrefs(prefs: UiPrefs): void {
   }
 }
 
+const SIDEBAR_SECTIONS_KEY = 'my_learning_hub_sidebar_sections';
+
+export interface SidebarSectionPrefs {
+  categoriesCollapsed: boolean;
+  channelsCollapsed: boolean;
+}
+
+export function loadSidebarSectionPrefs(): SidebarSectionPrefs {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_SECTIONS_KEY);
+    if (!raw) return { categoriesCollapsed: false, channelsCollapsed: false };
+    const parsed = JSON.parse(raw) as Partial<SidebarSectionPrefs>;
+    return {
+      categoriesCollapsed: Boolean(parsed.categoriesCollapsed),
+      channelsCollapsed: Boolean(parsed.channelsCollapsed),
+    };
+  } catch {
+    return { categoriesCollapsed: false, channelsCollapsed: false };
+  }
+}
+
+export function saveSidebarSectionPrefs(prefs: SidebarSectionPrefs): void {
+  try {
+    window.localStorage.setItem(SIDEBAR_SECTIONS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore localStorage quota issues
+  }
+}
+
 // Legacy v1/v2 migration reader
 export function readLegacyLocalStorageData(): LearningHubData | null {
   try {

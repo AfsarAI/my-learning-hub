@@ -32,7 +32,7 @@ export function WelcomeSection() {
       </div>
 
       <Link
-        to="/my-dashboard"
+        to="/dashboard"
         className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs sm:text-[13px] font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/6"
         style={{
           backgroundColor: 'var(--bg-surface)',
@@ -41,7 +41,7 @@ export function WelcomeSection() {
         }}
       >
         <BarChart3 className="h-3.5 w-3.5 text-rose-500" />
-        My Study Dashboard
+        Study Dashboard
       </Link>
     </section>
   );

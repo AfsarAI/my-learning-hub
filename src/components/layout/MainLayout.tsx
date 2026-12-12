@@ -32,6 +32,8 @@ export function MainLayout({ children }: MainLayoutProps) {
     exitGuestMode,
   } = useAuth();
   const {
+    data,
+    updateSettings,
     storageNotice,
     dismissNotice,
     tourOpen,
@@ -86,20 +88,29 @@ export function MainLayout({ children }: MainLayoutProps) {
   }, [commandPaletteOpen, setCommandPaletteOpen, shortcutsOpen, setShortcutsOpen, tourOpen]);
 
   return (
-    <div className="flex min-h-screen w-full overflow-x-clip" style={{ backgroundColor: 'var(--bg-canvas)' }}>
-      <Sidebar
-        mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
-        onOpenAddCategory={() => setAddCategoryOpen(true)}
+    <div
+      className="flex min-h-screen w-full flex-col overflow-x-clip"
+      style={{ backgroundColor: 'var(--bg-canvas)' }}
+    >
+      {/* Full-Width Anchored Top Navbar (Hamburger + Logo fixed on far left) */}
+      <Header
+        onOpenMobileMenu={() => setMobileMenuOpen(true)}
+        onToggleSidebar={() => updateSettings({ sidebarCollapsed: !data.settings.sidebarCollapsed })}
+        sidebarCollapsed={data.settings.sidebarCollapsed}
+        onOpenAddPlaylist={() => setAddPlaylistOpen(true)}
+        onOpenAddVideo={() => setAddVideoOpen(true)}
+        onOpenAddChannel={() => setAddChannelOpen(true)}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <Header
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onOpenAddPlaylist={() => setAddPlaylistOpen(true)}
-          onOpenAddVideo={() => setAddVideoOpen(true)}
-          onOpenAddChannel={() => setAddChannelOpen(true)}
+      {/* Shell Body: Sidebar Rail + Main Content Workspace */}
+      <div className="flex min-h-0 flex-1">
+        <Sidebar
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
+          onOpenAddCategory={() => setAddCategoryOpen(true)}
         />
+
+        <div className="flex min-w-0 flex-1 flex-col">
 
         {/* Guest Mode Banner */}
         {authMode === 'guest' && (
@@ -161,6 +172,7 @@ export function MainLayout({ children }: MainLayoutProps) {
             {children}
           </main>
         )}
+        </div>
       </div>
 
       {/* Global quick-add, command palette, shortcuts, tour & conflict modals */}

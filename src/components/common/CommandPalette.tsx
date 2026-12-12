@@ -135,8 +135,8 @@ export function CommandPalette({ onOpenAddPlaylist, onOpenAddVideo }: CommandPal
     }
 
     const navRoutes: { path: string; title: string; icon: typeof LayoutDashboard }[] = [
-      { path: '/', title: 'Dashboard', icon: LayoutDashboard },
-      { path: '/my-dashboard', title: 'My Study Dashboard', icon: BarChart3 },
+      { path: '/', title: 'Home', icon: LayoutDashboard },
+      { path: '/dashboard', title: 'Study Dashboard', icon: BarChart3 },
       { path: '/search', title: 'Search YouTube & Library', icon: Search },
       { path: '/categories', title: 'All Learning Categories', icon: FolderOpen },
       { path: '/playlists', title: 'My Playlists', icon: ListVideo },

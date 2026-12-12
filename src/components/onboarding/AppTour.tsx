@@ -72,16 +72,16 @@ const TOUR_STEPS: TourStep[] = [
     fallbackSelector: '[data-tour="mobile-menu-trigger"]',
     title: 'Sidebar Channels & Study Views',
     description:
-      'Jump straight into saved Channels from the left sidebar just like YouTube Subscriptions, or browse Watch Later, Recently Watched, Favorites, and Saved Playlists.',
-    hint: 'Collapsible sidebar on desktop • Drawer on mobile',
+      'Use the top-left menu button to collapse into a compact YouTube mini-rail, jump straight into saved Channels, or collapse and expand your Learning Categories.',
+    hint: 'Collapsible rail on desktop • Drawer on mobile',
     icon: PanelLeft,
   },
   {
     id: 'streaks-analytics',
     selector: '[data-tour="account-menu-trigger"]',
-    title: 'My Study Dashboard & Streaks',
+    title: 'Study Dashboard & Streaks',
     description:
-      'Open your User Profile menu (or Library in the sidebar) to view My Study Dashboard — tracking real study hours, daily streaks, 20-week consistency heatmaps, and course charts.',
+      'Open your User Profile menu (or Library in the sidebar) to view Study Dashboard — tracking real study hours, daily streaks, 20-week consistency heatmaps, and course charts.',
     hint: '100% real data from lessons you watch & complete',
     icon: Flame,
   },
@@ -89,10 +89,10 @@ const TOUR_STEPS: TourStep[] = [
     id: 'sync-settings',
     selector: '[data-tour="sync-settings"]',
     fallbackSelector: '[data-tour="account-menu-trigger"]',
-    title: 'Cloud Sync & BYOK Settings',
+    title: 'Appearance, Cloud Sync & BYOK Settings',
     description:
-      'Signed-in accounts sync automatically to your private Google Drive App Data folder. In Settings, you can also connect a free personal YouTube Data API v3 key (BYOK).',
-    hint: 'Open Settings to replay this tour or export JSON',
+      'Signed-in accounts sync automatically to your private Google Drive App Data folder. Open Settings from the sidebar or profile menu to customize Light/Dark theme or add your YouTube API v3 key (BYOK).',
+    hint: 'Clean tabbed Settings with sticky Save Changes bar',
     icon: Settings2,
   },
 ];

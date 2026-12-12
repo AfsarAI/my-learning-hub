@@ -33,7 +33,8 @@ function ProtectedWorkspace() {
     <MainLayout>
       <Routes>
         <Route path="/" element={<Dashboard />} />
-        <Route path="/my-dashboard" element={<UserDashboardPage />} />
+        <Route path="/dashboard" element={<UserDashboardPage />} />
+        <Route path="/my-dashboard" element={<Navigate to="/dashboard" replace />} />
         <Route path="/categories" element={<CategoriesPage />} />
         <Route path="/category/:id" element={<CategoryPage />} />
         <Route path="/playlists" element={<PlaylistsPage />} />
