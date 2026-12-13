@@ -16,28 +16,13 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { lazy, Suspense, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { LayerByLayerShowcase } from '../components/auth/LayerByLayerShowcase';
-import { MiniCursorBot } from '../components/auth/MiniCursorBot';
-import type { StudyBotMood } from '../components/auth/three/StudyBot3D';
 import { LanguageSwitcher } from '../components/common/LanguageSwitcher';
-import { TiltSurface } from '../components/common/TiltSurface';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useLearning } from '../context/LearningContext';
-
-const FocusWaveCanvas3D = lazy(() =>
-  import('../components/auth/three/FocusWaveCanvas3D').then((m) => ({
-    default: m.FocusWaveCanvas3D,
-  }))
-);
-
-const StudyBot3D = lazy(() =>
-  import('../components/auth/three/StudyBot3D').then((m) => ({
-    default: m.StudyBot3D,
-  }))
-);
 
 function GoogleLogo() {
   return (
@@ -79,7 +64,6 @@ export function AuthPage() {
   const { data, updateSettings } = useLearning();
   const { t } = useLanguage();
 
-  const [botMood, setBotMood] = useState<StudyBotMood>('idle');
   const [pulseLoginCard, setPulseLoginCard] = useState(false);
   const loginPanelRef = useRef<HTMLElement>(null);
   const primarySignInBtnRef = useRef<HTMLButtonElement>(null);
@@ -101,13 +85,11 @@ export function AuthPage() {
   const handleHeaderSignInAction = () => {
     loginPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     setPulseLoginCard(true);
-    setBotMood('signInPulse');
     window.setTimeout(() => {
       primarySignInBtnRef.current?.focus();
     }, 220);
     window.setTimeout(() => {
       setPulseLoginCard(false);
-      setBotMood('idle');
     }, 1200);
   };
 
@@ -117,23 +99,30 @@ export function AuthPage() {
       style={{
         backgroundColor: 'var(--bg-canvas)',
         backgroundImage: isDark
-          ? 'radial-gradient(ellipse 60% 42% at 15% 0%, rgba(244, 63, 94, 0.12), transparent 62%), radial-gradient(ellipse 52% 40% at 88% 12%, rgba(139, 92, 246, 0.10), transparent 60%)'
-          : 'radial-gradient(ellipse 60% 42% at 15% 0%, rgba(225, 29, 72, 0.07), transparent 62%), radial-gradient(ellipse 52% 40% at 88% 12%, rgba(99, 102, 241, 0.06), transparent 60%)',
+          ? 'radial-gradient(ellipse 60% 42% at 15% 0%, rgba(244, 63, 94, 0.11), transparent 62%), radial-gradient(ellipse 52% 40% at 88% 12%, rgba(139, 92, 246, 0.08), transparent 60%)'
+          : 'radial-gradient(ellipse 60% 42% at 15% 0%, rgba(225, 29, 72, 0.06), transparent 62%), radial-gradient(ellipse 52% 40% at 88% 12%, rgba(99, 102, 241, 0.05), transparent 60%)',
       }}
     >
-      {/* Full-Bleed Interactive 3D Topographic Focus Wave Background */}
-      <Suspense fallback={null}>
-        <FocusWaveCanvas3D isDark={isDark} />
-      </Suspense>
-
-      {/* Desktop Fine-Pointer Mini Companion Follower */}
-      <MiniCursorBot isDark={isDark} />
+      {/* Static Zero-CPU Architectural Dot-Grid Texture */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-0"
+        style={{
+          backgroundImage: isDark
+            ? 'radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px)'
+            : 'radial-gradient(rgba(15, 23, 42, 0.08) 1px, transparent 1px)',
+          backgroundSize: '28px 28px',
+          maskImage: 'linear-gradient(180deg, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.35) 75%, transparent 100%)',
+          WebkitMaskImage:
+            'linear-gradient(180deg, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.35) 75%, transparent 100%)',
+        }}
+      />
 
       {/* Full-Width Sticky Top Navbar */}
       <header
-        className="sticky top-0 z-30 w-full backdrop-blur-md"
+        className="sticky top-0 z-30 w-full backdrop-blur-xs"
         style={{
-          backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 84%, transparent)',
+          backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 94%, transparent)',
           borderBottom: '1px solid var(--border-subtle)',
         }}
       >
@@ -171,8 +160,6 @@ export function AuthPage() {
             <button
               type="button"
               onClick={handleHeaderSignInAction}
-              onMouseEnter={() => setBotMood('signInPulse')}
-              onMouseLeave={() => setBotMood('idle')}
               className="btn-secondary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs sm:text-sm font-medium cursor-pointer"
             >
               <LogIn className="h-3.5 w-3.5 text-rose-500" />
@@ -193,9 +180,9 @@ export function AuthPage() {
             className="lg:col-span-7 lg:col-start-1 lg:row-start-1 space-y-5"
           >
             <div
-              className="inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs sm:text-[13px] font-medium backdrop-blur-md"
+              className="inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs sm:text-[13px] font-medium"
               style={{
-                backgroundColor: 'color-mix(in srgb, var(--bg-surface) 84%, transparent)',
+                backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-secondary)',
               }}
@@ -219,7 +206,7 @@ export function AuthPage() {
             </p>
 
             <div
-              className="inline-flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-sm sm:text-[15px] leading-relaxed max-w-2xl backdrop-blur-md"
+              className="inline-flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-sm sm:text-[15px] leading-relaxed max-w-2xl"
               style={{
                 borderColor: 'rgba(16, 185, 129, 0.28)',
                 backgroundColor: 'rgba(16, 185, 129, 0.06)',
@@ -231,65 +218,30 @@ export function AuthPage() {
             </div>
           </motion.section>
 
-          {/* Right Column: Interactive 3D Study Bot + VERTICALLY CENTERED Sticky Login Card */}
+          {/* Right Column: Vertically Centered Sticky Login Card */}
           <aside
             ref={loginPanelRef}
             data-testid="auth-login-panel"
             className="lg:col-span-5 lg:col-start-8 lg:row-start-1 lg:row-span-2 lg:sticky lg:top-16 lg:min-h-[calc(100vh-4rem)] lg:flex lg:flex-col lg:items-center lg:justify-center py-2 lg:py-6"
           >
             <div className="w-full max-w-[460px] flex flex-col items-center">
-              {/* Interactive Cursor-Tracking 3D Study Bot Companion */}
-              <div className="relative flex flex-col items-center mb-2">
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute -inset-3 rounded-full blur-2xl opacity-60"
-                  style={{
-                    background:
-                      botMood === 'googleHover' || botMood === 'signInPulse'
-                        ? 'radial-gradient(circle, rgba(52,211,153,0.34) 0%, rgba(244,63,94,0.18) 55%, transparent 75%)'
-                        : 'radial-gradient(circle, rgba(244,63,94,0.28) 0%, rgba(139,92,246,0.18) 55%, transparent 75%)',
-                  }}
-                />
-                <Suspense
-                  fallback={
-                    <div
-                      className="h-32 sm:h-36 w-56 rounded-2xl"
-                      aria-hidden="true"
-                    />
-                  }
-                >
-                  <StudyBot3D
-                    isDark={isDark}
-                    mood={botMood}
-                    className="relative z-10 h-32 sm:h-36 lg:h-40 w-60 sm:w-64"
-                  />
-                </Suspense>
-                <span
-                  className="font-mono-stats -mt-2 mb-1 text-[11px] opacity-80"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  {t.auth.botCaption}
-                </span>
-              </div>
-
               {/* Flagship Login Card */}
-              <TiltSurface maxTilt={1.5} sheenOpacity={0.05} className="w-full rounded-3xl">
-                <motion.div
-                  data-testid="auth-login-card"
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.26 }}
-                  className={`surface-card w-full rounded-3xl p-6 sm:p-8 shadow-2xl space-y-5 backdrop-blur-xl transition-all duration-300 ${
-                    pulseLoginCard ? 'ring-2 ring-rose-500/80 shadow-[0_0_32px_rgba(244,63,94,0.25)]' : ''
-                  }`}
-                  style={{
-                    borderColor: 'var(--border-strong)',
-                    backgroundColor: 'color-mix(in srgb, var(--bg-surface) 84%, transparent)',
-                    backgroundImage: isDark
-                      ? 'radial-gradient(circle at 90% 8%, rgba(244, 63, 94, 0.12), transparent 52%)'
-                      : 'radial-gradient(circle at 90% 8%, rgba(225, 29, 72, 0.06), transparent 52%)',
-                  }}
-                >
+              <motion.div
+                data-testid="auth-login-card"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.24 }}
+                className={`surface-card w-full rounded-3xl p-6 sm:p-8 shadow-xl space-y-5 transition-shadow duration-300 ${
+                  pulseLoginCard ? 'ring-2 ring-rose-500/80 shadow-[0_0_24px_rgba(244,63,94,0.2)]' : ''
+                }`}
+                style={{
+                  borderColor: 'var(--border-strong)',
+                  backgroundColor: 'var(--bg-surface)',
+                  backgroundImage: isDark
+                    ? 'radial-gradient(circle at 90% 8%, rgba(244, 63, 94, 0.10), transparent 52%)'
+                    : 'radial-gradient(circle at 90% 8%, rgba(225, 29, 72, 0.05), transparent 52%)',
+                }}
+              >
                   <div className="space-y-1.5">
                     <h2
                       className="text-xl sm:text-2xl font-bold tracking-tight"
@@ -355,8 +307,6 @@ export function AuthPage() {
                             type="button"
                             disabled={isAuthenticating}
                             onClick={() => void signInWithHint(lastAccount.email)}
-                            onMouseEnter={() => setBotMood('googleHover')}
-                            onMouseLeave={() => setBotMood('idle')}
                             className="btn-primary flex min-w-0 flex-1 items-center justify-between gap-3 rounded-xl px-4 py-3 text-left cursor-pointer disabled:opacity-60"
                           >
                             <div className="flex min-w-0 items-center gap-3">
@@ -416,8 +366,6 @@ export function AuthPage() {
                         ref={primarySignInBtnRef}
                         type="button"
                         onClick={() => void signInWithAccountPicker()}
-                        onMouseEnter={() => setBotMood('googleHover')}
-                        onMouseLeave={() => setBotMood('idle')}
                         disabled={isAuthenticating}
                         className="btn-primary flex w-full items-center justify-center gap-2.5 rounded-xl px-5 py-3.5 text-[15px] font-semibold shadow-sm cursor-pointer disabled:opacity-60"
                       >
@@ -434,8 +382,6 @@ export function AuthPage() {
                       <button
                         type="button"
                         onClick={enterGuestMode}
-                        onMouseEnter={() => setBotMood('guestHover')}
-                        onMouseLeave={() => setBotMood('idle')}
                         disabled={isAuthenticating}
                         className="btn-secondary inline-flex w-full items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-medium cursor-pointer disabled:opacity-60"
                       >
@@ -469,7 +415,6 @@ export function AuthPage() {
                     ))}
                   </div>
                 </motion.div>
-              </TiltSurface>
             </div>
           </aside>
 
@@ -483,10 +428,10 @@ export function AuthPage() {
       {/* Common Full-Width Bottom Footer (Strictly outside split columns at the very bottom) */}
       <footer
         data-testid="auth-footer"
-        className="relative z-10 w-full border-t backdrop-blur-md"
+        className="relative z-10 w-full border-t"
         style={{
           borderColor: 'var(--border-subtle)',
-          backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 88%, transparent)',
+          backgroundColor: 'var(--bg-canvas)',
         }}
       >
         <div

@@ -108,9 +108,9 @@ export function Header({
 
   return (
     <header
-      className="sticky top-0 z-40 w-full backdrop-blur-md"
+      className="sticky top-0 z-40 w-full backdrop-blur-xs"
       style={{
-        backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 90%, transparent)',
+        backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 94%, transparent)',
         borderBottom: '1px solid var(--border-subtle)',
       }}
     >

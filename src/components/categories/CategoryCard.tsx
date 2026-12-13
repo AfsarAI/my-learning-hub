@@ -11,7 +11,6 @@ import { Link } from 'react-router-dom';
 import type { Category } from '../../types';
 import { getCategoryAccent } from '../../utils/categoryAccents';
 import { getCategoryIcon } from '../../utils/icons';
-import { TiltSurface } from '../common/TiltSurface';
 
 interface CategoryCardProps {
   category: Category;
@@ -48,7 +47,6 @@ export function CategoryCard({
   const accent = getCategoryAccent(category.accent, category.id, index);
 
   return (
-    <TiltSurface className="rounded-xl">
     <div className="surface-card-hover group flex h-full flex-col justify-between rounded-xl p-5">
       <div>
         <div className="flex items-start justify-between gap-3">
@@ -177,6 +175,5 @@ export function CategoryCard({
         </div>
       </div>
     </div>
-    </TiltSurface>
   );
 }

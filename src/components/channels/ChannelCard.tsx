@@ -6,7 +6,6 @@ import { useLearning } from '../../context/LearningContext';
 import type { Category, Channel } from '../../types';
 import { getCategoryAccent } from '../../utils/categoryAccents';
 import { formatCompactCount, formatSubscriberCount } from '../../utils/format';
-import { TiltSurface } from '../common/TiltSurface';
 
 interface ChannelCardProps {
   channel: Channel;
@@ -43,8 +42,7 @@ export function ChannelCard({ channel, category, onEdit, onDelete }: ChannelCard
   };
 
   return (
-    <TiltSurface className="rounded-2xl">
-      <div className="surface-card-hover group flex h-full flex-col overflow-hidden rounded-2xl">
+    <div className="surface-card-hover group flex h-full flex-col overflow-hidden rounded-2xl">
         {/* Banner Strip */}
         <Link to={`/channel/${channel.id}`} className="relative block h-20 w-full overflow-hidden">
           {channel.bannerUrl ? (
@@ -52,7 +50,7 @@ export function ChannelCard({ channel, category, onEdit, onDelete }: ChannelCard
               src={channel.bannerUrl}
               alt={`${channel.name} banner`}
               loading="lazy"
-              className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+              className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
             />
           ) : (
             <div
@@ -71,9 +69,9 @@ export function ChannelCard({ channel, category, onEdit, onDelete }: ChannelCard
 
           {category && (
             <span
-              className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold backdrop-blur-md"
+              className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold"
               style={{
-                backgroundColor: 'rgba(9, 9, 11, 0.72)',
+                backgroundColor: 'rgba(9, 9, 11, 0.84)',
                 color: '#fafafa',
                 border: '1px solid rgba(255,255,255,0.14)',
               }}
@@ -212,6 +210,5 @@ export function ChannelCard({ channel, category, onEdit, onDelete }: ChannelCard
           </div>
         </div>
       </div>
-    </TiltSurface>
   );
 }

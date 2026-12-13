@@ -15,7 +15,7 @@ export const DEFAULT_SETTINGS: Settings = {
   playerPreferences: {
     autoplay: false,
     showRelatedFromCategory: true,
-    ambientMode: true,
+    ambientMode: false,
   },
   onboarding: {
     completedTour: false,

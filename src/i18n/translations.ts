@@ -110,7 +110,6 @@ const en = {
     loginCardTitle: 'Sit at your quiet desk',
     loginCardSub:
       'Sign in once to sync privately with your Google Drive, or try everything immediately in Guest Mode without logging in.',
-    botCaption: 'Focused study companion • Click me anytime',
     highlightZero: 'No Distracting Feeds',
     highlightSync: 'Private Google Drive Sync',
     highlightPrivate: '100% Free & Open Storage',
@@ -194,7 +193,6 @@ const en = {
     apiStripText:
       'Using shared quota (2 free YouTube searches/day). Add your own free API key in 2 minutes for unlimited search!',
     apiStripCta: 'Add Key →',
-    mascotWaveTitle: 'Study Bot says hi! Ready for a focused session?',
   },
   categories: {
     pageTitle: 'All Study Subjects',
@@ -305,18 +303,6 @@ const en = {
     allPlaylists: 'All playlists',
     noCoursesYet: 'No playlists started yet',
     noCoursesDesc: 'Save a YouTube playlist to track every lesson step by step.',
-    companionBadgeActive: 'Streak Active',
-    companionActiveTitle: "You're on fire!",
-    companionActiveSub: '{count}-day streak active — keep the momentum rolling.',
-    companionBadgeAtRisk: 'Study Today',
-    companionAtRiskTitle: 'Keep your streak safe today',
-    companionAtRiskSub: 'Watch 1 lesson today to keep your {count}-day streak safe!',
-    companionBadgeBroken: 'Streak Paused',
-    companionBrokenTitle: 'Your streak broke — come back stronger',
-    companionBrokenSub: 'Your streak broke — watch 1 short lecture to cheer me up!',
-    companionBadgeNew: 'Day 1 Ready',
-    companionNewTitle: 'Ready for Day 1?',
-    companionNewSub: 'Play your first lecture whenever you are ready — I will track your streak right here.',
   },
   player: {
     resumedBadge: 'Resumed from {time}',
@@ -349,7 +335,7 @@ const en = {
       welcome: {
         title: 'Welcome to My Learning Hub!',
         description:
-          'Say hi to your Study Bot! This is your calm YouTube study room — no distracting home feeds or Shorts, only the lessons you choose to save.',
+          'This is your quiet study room for YouTube — no distracting home feeds or Shorts, only the lessons you choose to save.',
         hint: 'Use Left/Right arrow keys or Esc anytime',
       },
       search: {
@@ -573,7 +559,6 @@ const hi: TranslationDict = {
     loginCardTitle: 'अपनी शांत स्टडी डेस्क पर बैठें',
     loginCardSub:
       'अपने निजी Google Drive में सब कुछ सुरक्षित रखने के लिए साइन इन करें, या बिना लॉगिन Guest Mode में अभी आज़माएं।',
-    botCaption: 'आपका स्टडी साथी • घुमाने के लिए क्लिक करें',
     highlightZero: 'कोई भटकाव वाला फ़ीड नहीं',
     highlightSync: 'निजी Google Drive सिंक',
     highlightPrivate: '100% मुफ्त और प्राइवेट',
@@ -657,7 +642,6 @@ const hi: TranslationDict = {
     apiStripText:
       'शेयर्ड कोटा चालू है (दिन में 2 मुफ्त खोजें)। अनलिमिटेड खोज के लिए 2 मिनट में अपनी मुफ्त API key जोड़ें!',
     apiStripCta: 'Key जोड़ें →',
-    mascotWaveTitle: 'स्टडी बॉट का नमस्ते! आज की शांत पढ़ाई के लिए तैयार?',
   },
   categories: {
     pageTitle: 'सभी पढ़ाई के विषय',
@@ -766,18 +750,6 @@ const hi: TranslationDict = {
     allPlaylists: 'सभी प्लेलिस्ट्स',
     noCoursesYet: 'अभी कोई कोर्स शुरू नहीं हुआ',
     noCoursesDesc: 'हर पाठ की प्रगति ट्रैक करने के लिए कोई YouTube प्लेलिस्ट सेव करें।',
-    companionBadgeActive: 'स्ट्रीक जारी है',
-    companionActiveTitle: 'कमाल की लय चल रही है!',
-    companionActiveSub: '{count} दिन की स्ट्रीक जारी है — इसी तरह आगे बढ़ते रहें।',
-    companionBadgeAtRisk: 'आज पढ़ें',
-    companionAtRiskTitle: 'आज अपनी स्ट्रीक बचाकर रखें',
-    companionAtRiskSub: 'अपनी {count} दिन की स्ट्रीक सुरक्षित रखने के लिए आज कम से कम 1 पाठ देखें!',
-    companionBadgeBroken: 'स्ट्रीक टूटी',
-    companionBrokenTitle: 'आपकी स्ट्रीक टूट गई — फिर से शुरुआत करें',
-    companionBrokenSub: 'आपकी स्ट्रीक टूट गई — मुझे खुश करने के लिए आज बस 1 छोटा लेक्चर देखें!',
-    companionBadgeNew: 'पहला दिन',
-    companionNewTitle: 'दिन 1 शुरू करने के लिए तैयार?',
-    companionNewSub: 'जब भी तैयार हों, अपना पहला लेक्चर चलाएं — मैं यहाँ आपकी स्ट्रीक ट्रैक करूंगा।',
   },
   player: {
     resumedBadge: '{time} से फिर शुरू हुआ',
@@ -810,7 +782,7 @@ const hi: TranslationDict = {
       welcome: {
         title: 'My Learning Hub में आपका स्वागत है!',
         description:
-          'अपने स्टडी बॉट साथी से मिलें! यह आपकी शांत YouTube स्टडी रूम है — कोई भटकाव वाले वीडियो या Shorts नहीं, सिर्फ वही पाठ जो आप सेव करते हैं।',
+          'यह आपकी शांत YouTube स्टडी रूम है — कोई भटकाव वाले वीडियो या Shorts नहीं, सिर्फ वही पाठ जो आप सेव करते हैं।',
         hint: 'कभी भी Left/Right एरो या Esc दबाएं',
       },
       search: {
@@ -1031,7 +1003,6 @@ const hinglish: TranslationDict = {
     loginCardTitle: 'Apni shant study desk par baithein',
     loginCardSub:
       'Apne private Google Drive mein hamesha backup rakhne ke liye sign in karein, ya bina login Guest Mode mein abhi explore karein.',
-    botCaption: 'Aapka focus dost • Click karke ghumayein',
     highlightZero: 'No Distracting Feeds',
     highlightSync: 'Private Google Drive Sync',
     highlightPrivate: '100% Free & Browser-First',
@@ -1115,7 +1086,6 @@ const hinglish: TranslationDict = {
     apiStripText:
       'Shared quota chalu hai (roz 2 free searches). Unlimited search ke liye 2 minute mein apni free API key add karein!',
     apiStripCta: 'Key Add Karein →',
-    mascotWaveTitle: 'Study Bot bol raha hai Hi! Aaj ki focused padhai shuru karein?',
   },
   categories: {
     pageTitle: 'Sabhi Padhai Subjects',
@@ -1224,18 +1194,6 @@ const hinglish: TranslationDict = {
     allPlaylists: 'Sabhi playlists',
     noCoursesYet: 'Abhi koi course start nahi hua',
     noCoursesDesc: 'Lesson-by-lesson progress track karne ke liye koi YouTube playlist save karein.',
-    companionBadgeActive: 'Streak Active',
-    companionActiveTitle: 'Zabardast flow chal raha hai!',
-    companionActiveSub: '{count}-din ki streak active hai — bas aise hi continue rakhein!',
-    companionBadgeAtRisk: 'Aaj Padhein',
-    companionAtRiskSub: 'Apni {count}-din ki streak bachane ke liye aaj kam se kam 1 lesson dekhein!',
-    companionAtRiskTitle: 'Aaj apni streak safe rakhein',
-    companionBadgeBroken: 'Streak Tooti',
-    companionBrokenTitle: 'Aapki streak toot gayi — chaliye phir se start karein',
-    companionBrokenSub: 'Aapki streak toot gayi — mujhe khush karne ke liye aaj 1 chhota lecture dekh lein!',
-    companionBadgeNew: 'Day 1 Ready',
-    companionNewTitle: 'Day 1 shuru karne ke liye ready?',
-    companionNewSub: 'Jab bhi ready hon pehla lecture play karein — main yahan aapki streak track karunga.',
   },
   player: {
     resumedBadge: '{time} se resume hua',
@@ -1268,7 +1226,7 @@ const hinglish: TranslationDict = {
       welcome: {
         title: 'My Learning Hub mein swagat hai!',
         description:
-          'Apne Study Bot dost ko Hi bolein! Yeh aapka shant YouTube study room hai — koi distracting home feed ya Shorts nahi, sirf wahi lessons jo aap save karte hain.',
+          'Yeh aapka shant YouTube study room hai — koi distracting home feed ya Shorts nahi, sirf wahi lessons jo aap save karte hain.',
         hint: 'Left/Right arrow keys ya Esc kabhi bhi use karein',
       },
       search: {

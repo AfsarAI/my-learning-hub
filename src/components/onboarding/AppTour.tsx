@@ -324,23 +324,23 @@ export function AppTour() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/78 backdrop-blur-md"
+            className="fixed inset-0 bg-black/82 backdrop-blur-xs"
           />
         ) : (
           <>
             {/* Top blurred scrim */}
             <div
-              className="fixed left-0 right-0 top-0 bg-black/78 backdrop-blur-md transition-all duration-200"
+              className="fixed left-0 right-0 top-0 bg-black/82 backdrop-blur-xs transition-all duration-200"
               style={{ height: Math.max(0, spotlight.top) }}
             />
             {/* Bottom blurred scrim */}
             <div
-              className="fixed left-0 right-0 bottom-0 bg-black/78 backdrop-blur-md transition-all duration-200"
+              className="fixed left-0 right-0 bottom-0 bg-black/82 backdrop-blur-xs transition-all duration-200"
               style={{ top: Math.max(0, spotlight.top + spotlight.height) }}
             />
             {/* Left blurred scrim */}
             <div
-              className="fixed left-0 bg-black/78 backdrop-blur-md transition-all duration-200"
+              className="fixed left-0 bg-black/82 backdrop-blur-xs transition-all duration-200"
               style={{
                 top: Math.max(0, spotlight.top),
                 height: Math.max(0, spotlight.height),
@@ -349,7 +349,7 @@ export function AppTour() {
             />
             {/* Right blurred scrim */}
             <div
-              className="fixed right-0 bg-black/78 backdrop-blur-md transition-all duration-200"
+              className="fixed right-0 bg-black/82 backdrop-blur-xs transition-all duration-200"
               style={{
                 top: Math.max(0, spotlight.top),
                 height: Math.max(0, spotlight.height),

@@ -281,7 +281,7 @@ export function validateSettings(raw: unknown): Settings {
       showRelatedFromCategory: isBoolean(playerPrefs.showRelatedFromCategory)
         ? playerPrefs.showRelatedFromCategory
         : true,
-      ambientMode: isBoolean(playerPrefs.ambientMode) ? playerPrefs.ambientMode : true,
+      ambientMode: isBoolean(playerPrefs.ambientMode) ? playerPrefs.ambientMode : false,
     },
     onboarding: validateOnboarding(raw.onboarding),
     studyReminder: validateStudyReminder(raw.studyReminder),

@@ -1,4 +1,3 @@
-import { motion } from 'framer-motion';
 import {
   Check,
   ChevronDown,
@@ -38,7 +37,7 @@ function StepMiniWalkthrough({ step }: { step: 1 | 2 | 3 | 4 }) {
   if (step === 1) {
     return (
       <div
-        className="relative overflow-hidden rounded-xl border p-3.5 select-none"
+        className="group relative overflow-hidden rounded-xl border p-3.5 select-none"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)',
@@ -61,30 +60,17 @@ function StepMiniWalkthrough({ step }: { step: 1 | 2 | 3 | 4 }) {
             style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}
           >
             <span>My Study Hub</span>
-            <motion.span
-              animate={{ opacity: [1, 0, 1] }}
-              transition={{ duration: 0.9, repeat: Infinity }}
-              className="inline-block h-3.5 w-0.5 bg-blue-500"
-            />
+            <span className="inline-block h-3.5 w-0.5 bg-blue-500" />
           </div>
 
           <div className="flex items-center justify-between">
             <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
               Free • No card needed
             </span>
-            <motion.div
-              animate={{ scale: [1, 0.94, 1.03, 1] }}
-              transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut' }}
-              className="relative inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm"
-            >
+            <div className="relative inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm ring-2 ring-blue-400/50 transition-transform duration-150 group-hover:scale-[0.98]">
               <span>Create</span>
-              <motion.span
-                animate={{ scale: [1, 1.45, 1], opacity: [0.85, 0, 0.85] }}
-                transition={{ duration: 2.2, repeat: Infinity }}
-                className="absolute -inset-1 rounded-lg border-2 border-blue-400 pointer-events-none"
-              />
               <MousePointerClick className="h-3.5 w-3.5" />
-            </motion.div>
+            </div>
           </div>
         </div>
       </div>
@@ -94,7 +80,7 @@ function StepMiniWalkthrough({ step }: { step: 1 | 2 | 3 | 4 }) {
   if (step === 2) {
     return (
       <div
-        className="relative overflow-hidden rounded-xl border p-3.5 select-none"
+        className="group relative overflow-hidden rounded-xl border p-3.5 select-none"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)',
@@ -126,14 +112,10 @@ function StepMiniWalkthrough({ step }: { step: 1 | 2 | 3 | 4 }) {
             </div>
           </div>
 
-          <motion.div
-            animate={{ scale: [1, 0.94, 1.04, 1] }}
-            transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut' }}
-            className="relative inline-flex shrink-0 items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white"
-          >
+          <div className="relative inline-flex shrink-0 items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white ring-2 ring-blue-400/50 transition-transform duration-150 group-hover:scale-[0.98]">
             <span>Enable</span>
             <MousePointerClick className="h-3 w-3" />
-          </motion.div>
+          </div>
         </div>
       </div>
     );
@@ -142,7 +124,7 @@ function StepMiniWalkthrough({ step }: { step: 1 | 2 | 3 | 4 }) {
   if (step === 3) {
     return (
       <div
-        className="relative overflow-hidden rounded-xl border p-3.5 select-none space-y-2.5"
+        className="group relative overflow-hidden rounded-xl border p-3.5 select-none space-y-2.5"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)',
@@ -152,13 +134,9 @@ function StepMiniWalkthrough({ step }: { step: 1 | 2 | 3 | 4 }) {
           <span className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
             APIs &amp; Services → Credentials
           </span>
-          <motion.span
-            animate={{ scale: [1, 0.95, 1.03, 1] }}
-            transition={{ duration: 2.4, repeat: Infinity }}
-            className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white"
-          >
+          <span className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white transition-transform duration-150 group-hover:scale-[0.98]">
             + Create Credentials
-          </motion.span>
+          </span>
         </div>
 
         <div
@@ -168,14 +146,10 @@ function StepMiniWalkthrough({ step }: { step: 1 | 2 | 3 | 4 }) {
           <span className="font-mono-stats truncate text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
             AIzaSyB7x9K...m2Qp
           </span>
-          <motion.span
-            animate={{ backgroundColor: ['rgba(16,185,129,0.14)', 'rgba(16,185,129,0.28)', 'rgba(16,185,129,0.14)'] }}
-            transition={{ duration: 2, repeat: Infinity }}
-            className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-emerald-500"
-          >
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-1 text-[11px] font-semibold text-emerald-500">
             <Copy className="h-3 w-3" />
             Copy
-          </motion.span>
+          </span>
         </div>
       </div>
     );
@@ -183,7 +157,7 @@ function StepMiniWalkthrough({ step }: { step: 1 | 2 | 3 | 4 }) {
 
   return (
     <div
-      className="relative overflow-hidden rounded-xl border p-3.5 select-none space-y-2.5"
+      className="group relative overflow-hidden rounded-xl border p-3.5 select-none space-y-2.5"
       style={{
         backgroundColor: 'var(--bg-surface)',
         borderColor: 'var(--border-subtle)',
@@ -196,21 +170,15 @@ function StepMiniWalkthrough({ step }: { step: 1 | 2 | 3 | 4 }) {
         >
           AIzaSyB7x9K...m2Qp
         </div>
-        <motion.div
-          animate={{ scale: [1, 0.95, 1.03, 1] }}
-          transition={{ duration: 2.2, repeat: Infinity }}
-          className="shrink-0 rounded-lg border px-2.5 py-1.5 text-xs font-semibold"
+        <div
+          className="shrink-0 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-transform duration-150 group-hover:scale-[0.98]"
           style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-canvas)', color: 'var(--text-primary)' }}
         >
           Test Key
-        </motion.div>
+        </div>
       </div>
 
-      <motion.div
-        animate={{ opacity: [0.75, 1, 0.75] }}
-        transition={{ duration: 2, repeat: Infinity }}
-        className="flex items-center justify-between rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs text-emerald-500 font-medium"
-      >
+      <div className="flex items-center justify-between rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs text-emerald-500 font-medium">
         <span className="inline-flex items-center gap-1.5">
           <Check className="h-3.5 w-3.5" />
           Key Valid — Unlimited Ready!
@@ -218,7 +186,7 @@ function StepMiniWalkthrough({ step }: { step: 1 | 2 | 3 | 4 }) {
         <span className="rounded bg-rose-600 px-2 py-0.5 text-[10px] font-semibold text-white">
           Save Changes
         </span>
-      </motion.div>
+      </div>
     </div>
   );
 }

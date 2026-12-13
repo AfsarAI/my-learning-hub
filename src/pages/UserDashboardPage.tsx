@@ -27,8 +27,6 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { StudyBotMascot, type MascotMood } from '../components/common/StudyBotMascot';
-import { TiltSurface } from '../components/common/TiltSurface';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useLearning } from '../context/LearningContext';
@@ -188,73 +186,6 @@ export function UserDashboardPage() {
   const overallCompletionPct =
     totalTrackedItems > 0 ? Math.round((fallbackCompletedCount / totalTrackedItems) * 100) : 0;
 
-  const hasStudiedToday =
-    (todayEntry?.opened ?? 0) > 0 ||
-    (todayEntry?.completed ?? 0) > 0 ||
-    (todayEntry?.studyMinutes ?? 0) > 0;
-
-  const hasPriorStudyHistory =
-    stats.activeDays > 0 ||
-    stats.totalOpened > 0 ||
-    stats.totalCompleted > 0 ||
-    stats.totalStudyMinutes > 0;
-
-  const streakCompanion = useMemo<{
-    mood: MascotMood;
-    badge: string;
-    title: string;
-    subtitle: string;
-    accentClass: string;
-    borderColor: string;
-    bgColor: string;
-  }>(() => {
-    if (stats.currentStreak >= 3 || (hasStudiedToday && stats.currentStreak >= 1)) {
-      return {
-        mood: stats.currentStreak >= 3 ? 'celebrating' : 'happy',
-        badge: t.dashboard.companionBadgeActive,
-        title: t.dashboard.companionActiveTitle,
-        subtitle: tf(t.dashboard.companionActiveSub, { count: stats.currentStreak }),
-        accentClass: 'text-emerald-500 bg-emerald-500/12 border-emerald-500/25',
-        borderColor: 'rgba(16, 185, 129, 0.28)',
-        bgColor: 'rgba(16, 185, 129, 0.06)',
-      };
-    }
-
-    if (stats.currentStreak >= 1 && !hasStudiedToday) {
-      return {
-        mood: 'encouraging',
-        badge: t.dashboard.companionBadgeAtRisk,
-        title: t.dashboard.companionAtRiskTitle,
-        subtitle: tf(t.dashboard.companionAtRiskSub, { count: stats.currentStreak }),
-        accentClass: 'text-amber-500 bg-amber-500/12 border-amber-500/25',
-        borderColor: 'rgba(245, 158, 11, 0.3)',
-        bgColor: 'rgba(245, 158, 11, 0.06)',
-      };
-    }
-
-    if (hasPriorStudyHistory) {
-      return {
-        mood: 'crying',
-        badge: t.dashboard.companionBadgeBroken,
-        title: t.dashboard.companionBrokenTitle,
-        subtitle: t.dashboard.companionBrokenSub,
-        accentClass: 'text-sky-500 bg-sky-500/12 border-sky-500/25',
-        borderColor: 'rgba(56, 189, 248, 0.3)',
-        bgColor: 'rgba(56, 189, 248, 0.06)',
-      };
-    }
-
-    return {
-      mood: 'waving',
-      badge: t.dashboard.companionBadgeNew,
-      title: t.dashboard.companionNewTitle,
-      subtitle: t.dashboard.companionNewSub,
-      accentClass: 'text-rose-500 bg-rose-500/12 border-rose-500/25',
-      borderColor: 'rgba(244, 63, 94, 0.24)',
-      bgColor: 'rgba(244, 63, 94, 0.05)',
-    };
-  }, [stats.currentStreak, hasStudiedToday, hasPriorStudyHistory, t, tf]);
-
   return (
     <motion.div
       initial={{ opacity: 0, y: 6 }}
@@ -295,7 +226,7 @@ export function UserDashboardPage() {
                     ? t.dashboard.guestTitle
                     : tf(t.dashboard.userTitle, { name: firstName })}
                 </h1>
-                {stats.currentStreak >= 7 && (
+                {stats.currentStreak >= 1 && (
                   <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 py-0.5 text-xs font-semibold text-amber-500">
                     <Sparkles className="h-3.5 w-3.5" />
                     {tf(t.dashboard.dayStreakBadge, { count: stats.currentStreak })}
@@ -346,133 +277,94 @@ export function UserDashboardPage() {
             )}
           </div>
         </div>
-
-        {/* Mood-Reactive Study Bot Streak Companion */}
-        <div
-          data-testid="dashboard-streak-companion"
-          className="mt-5 flex items-center gap-3.5 rounded-xl border px-4 py-3"
-          style={{
-            borderColor: streakCompanion.borderColor,
-            backgroundColor: streakCompanion.bgColor,
-          }}
-        >
-          <StudyBotMascot
-            mood={streakCompanion.mood}
-            size="md"
-            label={streakCompanion.title}
-          />
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`inline-flex items-center rounded-full border px-2 py-0.5 font-mono-stats text-[11px] font-semibold uppercase tracking-wide ${streakCompanion.accentClass}`}
-              >
-                {streakCompanion.badge}
-              </span>
-              <p className="text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-                {streakCompanion.title}
-              </p>
-            </div>
-            <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-              {streakCompanion.subtitle}
-            </p>
-          </div>
-        </div>
       </section>
 
       {/* Top KPI Stat Cards */}
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <TiltSurface className="rounded-2xl" maxTilt={4}>
-          <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                {t.dashboard.currentStreak}
-              </span>
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500/12 text-amber-500">
-                <Flame className="h-4 w-4" />
-              </div>
-            </div>
-            <div className="mt-3 flex items-baseline justify-between gap-2">
-              <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                {stats.currentStreak}
-                <span className="ml-1 text-sm font-medium" style={{ color: 'var(--text-muted)' }}>
-                  {t.dashboard.days}
-                </span>
-              </p>
-              <span className="inline-flex items-center gap-1 text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                <Award className="h-3.5 w-3.5 text-violet-400" />
-                {tf(t.dashboard.bestStreak, { count: stats.longestStreak })}
-              </span>
+        <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+              {t.dashboard.currentStreak}
+            </span>
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500/12 text-amber-500">
+              <Flame className="h-4 w-4" />
             </div>
           </div>
-        </TiltSurface>
+          <div className="mt-3 flex items-baseline justify-between gap-2">
+            <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+              {stats.currentStreak}
+              <span className="ml-1 text-sm font-medium" style={{ color: 'var(--text-muted)' }}>
+                {t.dashboard.days}
+              </span>
+            </p>
+            <span className="inline-flex items-center gap-1 text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+              <Award className="h-3.5 w-3.5 text-violet-400" />
+              {tf(t.dashboard.bestStreak, { count: stats.longestStreak })}
+            </span>
+          </div>
+        </div>
 
-        <TiltSurface className="rounded-2xl" maxTilt={4}>
-          <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                {t.dashboard.studiedToday}
-              </span>
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-500/12 text-rose-500">
-                <Clock className="h-4 w-4" />
-              </div>
-            </div>
-            <div className="mt-3 flex items-baseline justify-between gap-2">
-              <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                {formatStudyMinutes(stats.studiedTodayMinutes)}
-              </p>
-              <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                {tf(t.dashboard.openedToday, { count: todayEntry?.opened ?? 0 })}
-              </span>
+        <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+              {t.dashboard.studiedToday}
+            </span>
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-500/12 text-rose-500">
+              <Clock className="h-4 w-4" />
             </div>
           </div>
-        </TiltSurface>
+          <div className="mt-3 flex items-baseline justify-between gap-2">
+            <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+              {formatStudyMinutes(stats.studiedTodayMinutes)}
+            </p>
+            <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+              {tf(t.dashboard.openedToday, { count: todayEntry?.opened ?? 0 })}
+            </span>
+          </div>
+        </div>
 
-        <TiltSurface className="rounded-2xl" maxTilt={4}>
-          <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                {t.dashboard.totalStudyHours}
-              </span>
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-cyan-500/12 text-cyan-500">
-                <Timer className="h-4 w-4" />
-              </div>
-            </div>
-            <div className="mt-3 flex items-baseline justify-between gap-2">
-              <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                {totalHoursNumeric}
-                <span className="ml-1 text-sm font-medium" style={{ color: 'var(--text-muted)' }}>
-                  {t.dashboard.hrs}
-                </span>
-              </p>
-              <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                {tf(t.dashboard.activeDays, { count: stats.activeDays })}
-              </span>
+        <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+              {t.dashboard.totalStudyHours}
+            </span>
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-cyan-500/12 text-cyan-500">
+              <Timer className="h-4 w-4" />
             </div>
           </div>
-        </TiltSurface>
+          <div className="mt-3 flex items-baseline justify-between gap-2">
+            <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+              {totalHoursNumeric}
+              <span className="ml-1 text-sm font-medium" style={{ color: 'var(--text-muted)' }}>
+                {t.dashboard.hrs}
+              </span>
+            </p>
+            <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+              {tf(t.dashboard.activeDays, { count: stats.activeDays })}
+            </span>
+          </div>
+        </div>
 
-        <TiltSurface className="rounded-2xl" maxTilt={4}>
-          <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                {t.dashboard.lessonsCompleted}
-              </span>
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-500">
-                <CheckCircle2 className="h-4 w-4" />
-              </div>
-            </div>
-            <div className="mt-3 flex items-baseline justify-between gap-2">
-              <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                {stats.totalCompleted}
-              </p>
-              <span className="font-mono-stats text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                {totalTrackedItems > 0
-                  ? tf(t.dashboard.pctOfLibrary, { pct: overallCompletionPct })
-                  : t.dashboard.markedDone}
-              </span>
+        <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+              {t.dashboard.lessonsCompleted}
+            </span>
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-500">
+              <CheckCircle2 className="h-4 w-4" />
             </div>
           </div>
-        </TiltSurface>
+          <div className="mt-3 flex items-baseline justify-between gap-2">
+            <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+              {stats.totalCompleted}
+            </p>
+            <span className="font-mono-stats text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+              {totalTrackedItems > 0
+                ? tf(t.dashboard.pctOfLibrary, { pct: overallCompletionPct })
+                : t.dashboard.markedDone}
+            </span>
+          </div>
+        </div>
       </section>
 
       {/* Full-Width GitHub/LeetCode-Style Study Consistency Heatmap */}

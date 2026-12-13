@@ -77,7 +77,7 @@ function buildDraftFromSettings(settings: Settings): SettingsDraft {
     sidebarCollapsed: settings.sidebarCollapsed,
     showRelatedFromCategory: settings.playerPreferences.showRelatedFromCategory,
     autoplay: settings.playerPreferences.autoplay,
-    ambientMode: settings.playerPreferences.ambientMode ?? true,
+    ambientMode: settings.playerPreferences.ambientMode ?? false,
     youtubeApiKey: settings.youtubeApiKey ?? '',
     syncApiKeyToDrive: settings.syncApiKeyToDrive,
     syncMode: settings.syncMode,
@@ -1469,16 +1469,16 @@ export function SettingsPage() {
             className="fixed bottom-4 left-4 right-4 z-40 mx-auto max-w-2xl"
           >
             <div
-              className="surface-card flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 shadow-2xl backdrop-blur-md"
+              className="surface-card flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 shadow-2xl backdrop-blur-xs"
               style={{
                 borderColor: 'var(--border-strong)',
-                backgroundColor: 'color-mix(in srgb, var(--bg-surface) 94%, transparent)',
+                backgroundColor: 'color-mix(in srgb, var(--bg-surface) 96%, transparent)',
               }}
               role="region"
               aria-label="Unsaved settings changes"
             >
               <div className="flex items-center gap-2.5 text-sm">
-                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-amber-500 animate-pulse" />
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-amber-500" />
                 <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
                   {tf(t.settings.unsavedCount, { count: changedFieldsCount })}
                 </span>

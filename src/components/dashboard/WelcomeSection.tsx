@@ -3,7 +3,6 @@ import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useLearning } from '../../context/LearningContext';
-import { StudyBotMascot } from '../common/StudyBotMascot';
 
 export function WelcomeSection() {
   const { authMode } = useAuth();
@@ -23,27 +22,18 @@ export function WelcomeSection() {
       data-tour="welcome"
       className="flex flex-wrap items-center justify-between gap-3"
     >
-      <div className="flex items-center gap-3 min-w-0">
-        <div title={t.home.mascotWaveTitle} className="shrink-0">
-          <StudyBotMascot
-            mood="waving"
-            size="sm"
-            label={t.home.mascotWaveTitle}
-          />
-        </div>
-        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 min-w-0">
-          <h1
-            className="text-xl sm:text-2xl font-bold tracking-tight"
-            style={{ color: 'var(--text-primary)' }}
-          >
-            {headline}
-          </h1>
-          <span className="text-sm sm:text-[15px]" style={{ color: 'var(--text-muted)' }}>
-            {tf(t.home.playlistsCount, { count: data.playlists.length })} •{' '}
-            {tf(t.home.videosCount, { count: data.videos.length })} •{' '}
-            {tf(t.home.subjectsCount, { count: sortedCategories.length })}
-          </span>
-        </div>
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h1
+          className="text-xl sm:text-2xl font-bold tracking-tight"
+          style={{ color: 'var(--text-primary)' }}
+        >
+          {headline}
+        </h1>
+        <span className="text-sm sm:text-[15px]" style={{ color: 'var(--text-muted)' }}>
+          {tf(t.home.playlistsCount, { count: data.playlists.length })} •{' '}
+          {tf(t.home.videosCount, { count: data.videos.length })} •{' '}
+          {tf(t.home.subjectsCount, { count: sortedCategories.length })}
+        </span>
       </div>
 
       <Link

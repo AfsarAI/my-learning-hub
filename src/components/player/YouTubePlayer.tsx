@@ -200,11 +200,11 @@ export function YouTubePlayer({
   return (
     <div className="space-y-2.5">
       <div className="relative isolate">
-        {/* Toggleable YouTube-inspired Ambient Cinema Light Bleed */}
+        {/* Lightweight Optional Ambient Cinema Glow (disabled by default for battery/iGPU) */}
         {ambientMode && glowThumb && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -inset-3 sm:-inset-8 z-0 opacity-45 dark:opacity-65 transition-opacity duration-700"
+            className="pointer-events-none absolute -inset-2 sm:-inset-4 z-0 opacity-35 dark:opacity-50"
             style={{
               WebkitMaskImage: 'radial-gradient(ellipse 75% 75% at 50% 50%, black 35%, transparent 78%)',
               maskImage: 'radial-gradient(ellipse 75% 75% at 50% 50%, black 35%, transparent 78%)',
@@ -213,7 +213,8 @@ export function YouTubePlayer({
             <img
               src={glowThumb}
               alt=""
-              className="h-full w-full scale-105 object-cover blur-[52px] saturate-150"
+              loading="lazy"
+              className="h-full w-full object-cover blur-lg"
             />
           </div>
         )}

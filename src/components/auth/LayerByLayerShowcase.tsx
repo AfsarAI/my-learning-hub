@@ -25,7 +25,7 @@ export function LayerByLayerShowcase() {
       icon: Shield,
       accentHex: '#f43f5e',
       badgeClass: 'text-rose-500 border-rose-500/30 bg-rose-500/10',
-      nodeClass: 'bg-rose-600 text-white shadow-[0_0_20px_rgba(244,63,94,0.4)]',
+      nodeClass: 'bg-rose-600 text-white shadow-sm',
       visual: (
         <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
           <span
@@ -57,7 +57,7 @@ export function LayerByLayerShowcase() {
       icon: FolderKanban,
       accentHex: '#0ea5e9',
       badgeClass: 'text-sky-500 border-sky-500/30 bg-sky-500/10',
-      nodeClass: 'bg-sky-600 text-white shadow-[0_0_20px_rgba(14,165,233,0.35)]',
+      nodeClass: 'bg-sky-600 text-white shadow-sm',
       visual: (
         <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
           {['Class 10 Science', 'JEE Physics', 'DSA', 'Design'].map((topic) => (
@@ -86,7 +86,7 @@ export function LayerByLayerShowcase() {
       icon: MonitorPlay,
       accentHex: '#f59e0b',
       badgeClass: 'text-amber-500 border-amber-500/30 bg-amber-500/10',
-      nodeClass: 'bg-amber-500 text-zinc-950 shadow-[0_0_20px_rgba(245,158,11,0.35)]',
+      nodeClass: 'bg-amber-500 text-zinc-950 shadow-sm',
       visual: (
         <div
           className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
@@ -117,7 +117,7 @@ export function LayerByLayerShowcase() {
       icon: Flame,
       accentHex: '#10b981',
       badgeClass: 'text-emerald-500 border-emerald-500/30 bg-emerald-500/10',
-      nodeClass: 'bg-emerald-600 text-white shadow-[0_0_20px_rgba(16,185,129,0.35)]',
+      nodeClass: 'bg-emerald-600 text-white shadow-sm',
       visual: (
         <div
           className="mt-1 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3 py-2 text-xs"
@@ -202,13 +202,13 @@ export function LayerByLayerShowcase() {
                 data-testid={`learning-layer-${layer.num}`}
                 initial={{ opacity: 0, y: 14 }}
                 whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true, amount: 0.2 }}
-                transition={{ duration: 0.3, delay: index * 0.05 }}
+                viewport={{ once: true, amount: 0.15 }}
+                transition={{ duration: 0.36, delay: index * 0.04, ease: 'easeOut' }}
                 className="relative group"
               >
                 {/* Layer Number Node on Spine */}
                 <span
-                  className={`font-mono-stats absolute -left-8 sm:-left-10 top-5 flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full text-xs font-bold ring-4 transition-transform duration-200 group-hover:scale-110 ${layer.nodeClass}`}
+                  className={`font-mono-stats absolute -left-8 sm:-left-10 top-5 flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full text-xs font-bold ring-4 transition-transform duration-200 group-hover:scale-105 ${layer.nodeClass}`}
                   style={{
                     '--tw-ring-color': 'var(--bg-canvas)',
                   } as React.CSSProperties}
@@ -216,12 +216,12 @@ export function LayerByLayerShowcase() {
                   {layer.num}
                 </span>
 
-                {/* Stacked 3D-feel Glass Layer Slice */}
+                {/* Crisp Layer Slice */}
                 <div
-                  className="surface-card-hover relative overflow-hidden rounded-2xl p-5 sm:p-6 space-y-3 backdrop-blur-md"
+                  className="surface-card-hover relative overflow-hidden rounded-2xl p-5 sm:p-6 space-y-3"
                   style={{
-                    backgroundColor: 'color-mix(in srgb, var(--bg-surface) 88%, transparent)',
-                    backgroundImage: `radial-gradient(circle at 96% 12%, ${layer.accentHex}16, transparent 52%)`,
+                    backgroundColor: 'var(--bg-surface)',
+                    backgroundImage: `radial-gradient(circle at 96% 12%, ${layer.accentHex}14, transparent 52%)`,
                   }}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -257,14 +257,14 @@ export function LayerByLayerShowcase() {
 
       {/* Scannable YouTube vs. My Learning Hub Reality Check */}
       <section
-        className="surface-card rounded-2xl overflow-hidden backdrop-blur-md"
-        style={{ backgroundColor: 'color-mix(in srgb, var(--bg-surface) 88%, transparent)' }}
+        className="surface-card rounded-2xl overflow-hidden"
+        style={{ backgroundColor: 'var(--bg-surface)' }}
       >
         <div
           className="px-5 py-4 border-b"
           style={{
             borderColor: 'var(--border-subtle)',
-            backgroundColor: 'color-mix(in srgb, var(--bg-elevated) 85%, transparent)',
+            backgroundColor: 'var(--bg-elevated)',
           }}
         >
           <h2
@@ -350,8 +350,8 @@ export function LayerByLayerShowcase() {
           {howItWorksSteps.map((step) => (
             <div
               key={step.num}
-              className="surface-card flex items-start gap-3 rounded-xl p-4 backdrop-blur-md"
-              style={{ backgroundColor: 'color-mix(in srgb, var(--bg-surface) 88%, transparent)' }}
+              className="surface-card flex items-start gap-3 rounded-xl p-4"
+              style={{ backgroundColor: 'var(--bg-surface)' }}
             >
               <span className="font-mono-stats flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-rose-600 text-xs font-bold text-white">
                 {step.num}

@@ -1113,9 +1113,9 @@ function ChannelExplorerInner({
         <>
           {/* Sticky YouTube-Familiar Tabs Bar + Filters */}
           <div
-            className="sticky top-15 z-20 -mx-4 px-4 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8 pt-1 pb-2 backdrop-blur-md border-b"
+            className="sticky top-15 z-20 -mx-4 px-4 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8 pt-1 pb-2 backdrop-blur-xs border-b"
             style={{
-              backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 88%, transparent)',
+              backgroundColor: 'color-mix(in srgb, var(--bg-canvas) 94%, transparent)',
               borderColor: 'var(--border-subtle)',
             }}
           >

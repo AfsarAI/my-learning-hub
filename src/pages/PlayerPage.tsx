@@ -673,7 +673,7 @@ export function PlayerPage() {
       ? `/channel/external/${playerChannelId}`
       : null;
 
-  const ambientEnabled = data.settings.playerPreferences.ambientMode ?? true;
+  const ambientEnabled = data.settings.playerPreferences.ambientMode ?? false;
 
   // Previous / Next handlers
   let hasPrev = false;
