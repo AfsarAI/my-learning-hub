@@ -88,14 +88,14 @@ export function ChannelModal({
 
   const handleLookupChannel = async (explicitInput?: string, overwriteName = false) => {
     const target = (explicitInput ?? channelUrl).trim();
-    if (!target || !resolvedApi.apiKey) return;
+    if (!target || !resolvedApi.available) return;
     const parsed = parseChannelIdentifier(target);
     if (!parsed) return;
 
     setFetchingMeta(true);
     setFetchError('');
     try {
-      const details = await resolveAndFetchChannel(target, resolvedApi.apiKey);
+      const details = await resolveAndFetchChannel(target, resolvedApi);
       lastFetchedInputRef.current = target;
       setFetchedMeta(details);
       setName((prev) => (overwriteName || !prev.trim() ? details.title : prev));
@@ -116,7 +116,7 @@ export function ChannelModal({
 
   // Auto-resolve metadata smoothly when user pastes a valid channel URL / @handle
   useEffect(() => {
-    if (!isOpen || editingChannel || !resolvedApi.apiKey) return;
+    if (!isOpen || editingChannel || !resolvedApi.available) return;
     const trimmed = channelUrl.trim();
     if (!trimmed || trimmed === lastFetchedInputRef.current) return;
     if (!parseChannelIdentifier(trimmed)) return;
@@ -127,7 +127,7 @@ export function ChannelModal({
 
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [channelUrl, isOpen, editingChannel, resolvedApi.apiKey]);
+  }, [channelUrl, isOpen, editingChannel, resolvedApi]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -142,10 +142,10 @@ export function ChannelModal({
     }
 
     let meta = fetchedMeta;
-    if (!meta && resolvedApi.apiKey && !editingChannel) {
+    if (!meta && resolvedApi.available && !editingChannel) {
       setFetchingMeta(true);
       try {
-        meta = await resolveAndFetchChannel(normalized, resolvedApi.apiKey);
+        meta = await resolveAndFetchChannel(normalized, resolvedApi);
       } catch {
         // Non-blocking fallback to manual name
       } finally {
@@ -220,7 +220,7 @@ export function ChannelModal({
       onClose={onClose}
       title={editingChannel ? t.modals.editChannelTitle : t.modals.addChannelTitle}
       subtitle={
-        resolvedApi.apiKey
+        resolvedApi.available
           ? 'Paste a channel link or @handle — logo, stats, and videos load automatically.'
           : 'Save your favorite teachers without seeing noisy home feeds.'
       }
@@ -229,7 +229,7 @@ export function ChannelModal({
         <div>
           <label className="mb-1.5 flex items-center justify-between text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
             <span>Channel URL, @handle, or ID *</span>
-            {resolvedApi.apiKey && (
+            {resolvedApi.available && (
               <span className="inline-flex items-center gap-1 text-xs text-emerald-500">
                 <Sparkles className="h-3 w-3" />
                 Auto-fills
@@ -249,7 +249,7 @@ export function ChannelModal({
               autoFocus
               className="input-field flex-1 rounded-lg px-3 py-2 text-sm"
             />
-            {resolvedApi.apiKey && parsedIdentifier && (
+            {resolvedApi.available && parsedIdentifier && (
               <button
                 type="button"
                 disabled={fetchingMeta}
@@ -321,7 +321,7 @@ export function ChannelModal({
 
         <div>
           <label className="mb-1.5 block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-            Channel Name {resolvedApi.apiKey && !editingChannel ? '(auto-filled or custom)' : '*'}
+            Channel Name {resolvedApi.available && !editingChannel ? '(auto-filled or custom)' : '*'}
           </label>
           <input
             type="text"
@@ -331,7 +331,7 @@ export function ChannelModal({
               if (error) setError('');
             }}
             placeholder={
-              resolvedApi.apiKey && !editingChannel
+              resolvedApi.available && !editingChannel
                 ? 'Auto-fills from YouTube or type a name...'
                 : 'e.g., Khan Academy, Physics Wallah, 3Blue1Brown'
             }

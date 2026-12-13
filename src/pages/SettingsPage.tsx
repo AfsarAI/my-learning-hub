@@ -387,7 +387,7 @@ export function SettingsPage() {
   const handleTestApiKey = async () => {
     const candidate = draft.youtubeApiKey.trim() || resolvedApi.apiKey;
     if (!candidate) {
-      toast.error('Enter an API key above before testing.');
+      toast.error('Enter your personal API key above before testing.');
       return;
     }
     setTestingKey(true);

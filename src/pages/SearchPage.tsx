@@ -80,7 +80,7 @@ export function SearchPage() {
   const mode: SearchMode =
     explicitMode === 'youtube' || explicitMode === 'local'
       ? explicitMode
-      : resolvedApi.apiKey
+      : resolvedApi.available
         ? 'youtube'
         : 'local';
 
@@ -123,7 +123,7 @@ export function SearchPage() {
 
   const runApiSearch = useCallback(
     async (term: string, filterType: YouTubeSearchType, bypassCache = false) => {
-      if (!resolvedApi.apiKey || !term.trim()) return;
+      if (!resolvedApi.available || !term.trim()) return;
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
@@ -136,8 +136,7 @@ export function SearchPage() {
 
       try {
         const output = await searchYouTubeApi({
-          apiKey: resolvedApi.apiKey,
-          apiKeyMode: resolvedApi.mode,
+          apiAuth: resolvedApi,
           query: cleanTerm,
           type: filterType,
           maxResults: 18,
@@ -163,7 +162,7 @@ export function SearchPage() {
         setApiLoading(false);
       }
     },
-    [resolvedApi.apiKey, resolvedApi.mode, scopeKey]
+    [resolvedApi, scopeKey]
   );
 
   // Fetch live YouTube results on submit / tab switch when YouTube Search is active
@@ -173,12 +172,12 @@ export function SearchPage() {
     if (
       trimmed &&
       mode === 'youtube' &&
-      resolvedApi.apiKey &&
+      resolvedApi.available &&
       sig !== lastFetchedSignatureRef.current
     ) {
       void runApiSearch(trimmed, searchType);
     }
-  }, [query, mode, resolvedApi.apiKey, searchType, runApiSearch]);
+  }, [query, mode, resolvedApi.available, searchType, runApiSearch]);
 
   const localResults = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -237,7 +236,7 @@ export function SearchPage() {
     const trimmed = query.trim();
     if (trimmed) {
       const sig = `${trimmed}::${searchType}`;
-      if (nextMode === 'youtube' && resolvedApi.apiKey && sig !== lastFetchedSignatureRef.current) {
+      if (nextMode === 'youtube' && resolvedApi.available && sig !== lastFetchedSignatureRef.current) {
         void runApiSearch(trimmed, searchType);
       }
     }
@@ -245,7 +244,7 @@ export function SearchPage() {
 
   const handleFilterClick = (nextType: YouTubeSearchType) => {
     setSearchType(nextType);
-    if (mode === 'youtube' && resolvedApi.apiKey && query.trim()) {
+    if (mode === 'youtube' && resolvedApi.available && query.trim()) {
       void runApiSearch(query.trim(), nextType);
     }
   };
@@ -301,8 +300,8 @@ export function SearchPage() {
     if (result.type === 'channel') {
       setSavingKey(itemKey);
       try {
-        const details = resolvedApi.apiKey
-          ? await resolveAndFetchChannel(result.id, resolvedApi.apiKey).catch(() => null)
+        const details = resolvedApi.available
+          ? await resolveAndFetchChannel(result.id, resolvedApi).catch(() => null)
           : null;
         const res = addChannel({
           name: details?.title || result.title,
@@ -335,8 +334,8 @@ export function SearchPage() {
     // Playlist: auto-fetch full video list + durations when saving
     setSavingKey(itemKey);
     try {
-      const bundle = resolvedApi.apiKey
-        ? await fetchPlaylistWithItems(result.id, resolvedApi.apiKey)
+      const bundle = resolvedApi.available
+        ? await fetchPlaylistWithItems(result.id, resolvedApi)
         : null;
 
       const res = addPlaylist({
@@ -553,7 +552,7 @@ export function SearchPage() {
             )}
           </div>
 
-          {mode === 'youtube' && resolvedApi.apiKey && (
+          {mode === 'youtube' && resolvedApi.available && (
             <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm">
               <span style={{ color: 'var(--text-muted)' }}>{t.search.saveToSubject}</span>
               <CategorySelectWithCreate
@@ -627,7 +626,7 @@ export function SearchPage() {
       {/* Mode 1: YouTube Search (In-App) */}
       {mode === 'youtube' && (
         <section className="space-y-4">
-          {!resolvedApi.apiKey ? (
+          {!resolvedApi.available ? (
             <div className="surface-card flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-xl p-5 sm:p-6">
               <div className="flex items-start gap-3.5">
                 <div

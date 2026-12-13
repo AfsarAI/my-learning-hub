@@ -50,6 +50,7 @@ export function AuthPage() {
   const {
     lastAccount,
     isGoogleConfigured,
+    isConfigLoading,
     isAuthenticating,
     authError,
     needsConsentRetry,
@@ -158,14 +159,14 @@ export function AuthPage() {
           </div>
 
           {/* Missing Client ID Developer Callout */}
-          {!isGoogleConfigured && (
+          {!isConfigLoading && !isGoogleConfigured && (
             <div
               className="rounded-xl border border-amber-500/30 bg-amber-500/8 p-3.5 text-xs leading-relaxed"
               style={{ color: 'var(--text-secondary)' }}
             >
               <p className="font-semibold text-amber-500">{t.auth.oauthMissingTitle}</p>
               <p className="mt-1">
-                Set <code className="font-mono-stats px-1 py-0.5 rounded bg-black/15 dark:bg-white/10">VITE_GOOGLE_CLIENT_ID</code> in <code className="font-mono-stats">.env.local</code> or Vercel Environment Variables. You can still explore everything immediately in Guest Mode below.
+                Set <code className="font-mono-stats px-1 py-0.5 rounded bg-black/15 dark:bg-white/10">GOOGLE_CLIENT_ID</code> in Vercel Environment Variables (or <code className="font-mono-stats">VITE_GOOGLE_CLIENT_ID</code> in <code className="font-mono-stats">.env.local</code> for local dev). You can still explore everything immediately in Guest Mode below.
               </p>
             </div>
           )}

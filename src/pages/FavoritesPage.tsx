@@ -98,7 +98,7 @@ export function FavoritesPage() {
           </p>
         </div>
 
-        {resolvedApi.apiKey && missingVideoMetadataCount > 0 && (
+        {resolvedApi.available && missingVideoMetadataCount > 0 && (
           <button
             type="button"
             disabled={syncingAll}

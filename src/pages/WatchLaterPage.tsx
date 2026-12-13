@@ -84,7 +84,7 @@ export function WatchLaterPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {resolvedApi.apiKey && missingMetadataCount > 0 && (
+          {resolvedApi.available && missingMetadataCount > 0 && (
             <button
               type="button"
               disabled={syncingAll}

@@ -138,12 +138,12 @@ export function PlayerPage() {
     if (!id || (!isExternalVideo && !isExternalPlaylist)) return;
     setSavedNowId(null);
 
-    if (!resolvedApi.apiKey) return;
+    if (!resolvedApi.available) return;
     let cancelled = false;
     setExtLoading(true);
 
     if (isExternalVideo) {
-      fetchVideoMetadata(id, resolvedApi.apiKey)
+      fetchVideoMetadata(id, resolvedApi)
         .then((meta) => {
           if (cancelled || !meta) return;
           setExtTitle(meta.title);
@@ -159,7 +159,7 @@ export function PlayerPage() {
           if (!cancelled) setExtLoading(false);
         });
     } else if (isExternalPlaylist) {
-      fetchPlaylistWithItems(id, resolvedApi.apiKey)
+      fetchPlaylistWithItems(id, resolvedApi)
         .then((bundle) => {
           if (cancelled) return;
           setExtTitle(bundle.title);
@@ -176,7 +176,7 @@ export function PlayerPage() {
     return () => {
       cancelled = true;
     };
-  }, [type, id, isExternalVideo, isExternalPlaylist, resolvedApi.apiKey]);
+  }, [type, id, isExternalVideo, isExternalPlaylist, resolvedApi]);
 
   // Active playlist items (saved or external preview)
   const playlistItems = useMemo<PlaylistItem[]>(() => {
@@ -1216,7 +1216,7 @@ export function PlayerPage() {
                         </h2>
                       </div>
 
-                      {isSavedPlaylist && resolvedApi.apiKey && (
+                      {isSavedPlaylist && resolvedApi.available && (
                         <button
                           type="button"
                           onClick={handleSyncPlaylist}
@@ -1280,11 +1280,11 @@ export function PlayerPage() {
                     {!extLoading && playlistItems.length === 0 && (
                       <div className="p-4 text-center space-y-3">
                         <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                          {resolvedApi.apiKey
+                          {resolvedApi.available
                             ? 'This playlist has not been synced yet. Sync now to load every video, duration, and progress checkbox.'
-                            : 'Add a YouTube Data API v3 key in Settings (or VITE_YOUTUBE_API_KEY in .env.local) to display the full interactive video queue here.'}
+                            : 'Add a free YouTube Data API v3 key in Settings to display the full interactive video queue here.'}
                         </p>
-                        {isSavedPlaylist && resolvedApi.apiKey ? (
+                        {isSavedPlaylist && resolvedApi.available ? (
                           <button
                             type="button"
                             onClick={handleSyncPlaylist}
@@ -1294,7 +1294,7 @@ export function PlayerPage() {
                             <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
                             {syncing ? 'Syncing...' : 'Sync Playlist Videos'}
                           </button>
-                        ) : !resolvedApi.apiKey ? (
+                        ) : !resolvedApi.available ? (
                           <Link
                             to="/settings?tab=youtube-api"
                             className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"

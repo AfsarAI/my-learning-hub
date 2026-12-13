@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -35,6 +36,11 @@ import {
   savePersistedTokenGrant,
   setGuestSessionActive,
 } from '../services/indexedDbService';
+import {
+  getCachedRuntimeConfig,
+  getRuntimeConfig,
+  subscribeRuntimeConfig,
+} from '../services/runtimeConfigService';
 import type { AuthMode, GoogleUserProfile } from '../types';
 
 interface AuthContextValue {
@@ -42,6 +48,7 @@ interface AuthContextValue {
   user: GoogleUserProfile | null;
   lastAccount: RememberedAccount | null;
   isGoogleConfigured: boolean;
+  isConfigLoading: boolean;
   isAuthenticating: boolean;
   authError: string | null;
   needsConsentRetry: boolean;
@@ -85,7 +92,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const tokenExpiresAtRef = useRef<number>(initialGrant?.expiresAt ?? 0);
   const consentHintRef = useRef<string | undefined>(undefined);
 
-  const isGoogleConfigured = Boolean(getGoogleClientId());
+  const [isGoogleConfigured, setIsGoogleConfigured] = useState<boolean>(() =>
+    Boolean(getGoogleClientId())
+  );
+  const [isConfigLoading, setIsConfigLoading] = useState<boolean>(() => {
+    const cached = getCachedRuntimeConfig();
+    return !cached.loadedFromServer && !cached.googleClientId;
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    const unsubscribe = subscribeRuntimeConfig((cfg) => {
+      if (cancelled) return;
+      setIsGoogleConfigured(Boolean(cfg.googleClientId));
+      setIsConfigLoading(false);
+    });
+
+    void getRuntimeConfig().then((cfg) => {
+      if (cancelled) return;
+      setIsGoogleConfigured(Boolean(cfg.googleClientId));
+      setIsConfigLoading(false);
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
 
   const clearAuthError = useCallback(() => {
     setAuthError(null);
@@ -341,6 +374,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       lastAccount,
       isGoogleConfigured,
+      isConfigLoading,
       isAuthenticating,
       authError,
       needsConsentRetry,
@@ -363,6 +397,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       lastAccount,
       isGoogleConfigured,
+      isConfigLoading,
       isAuthenticating,
       authError,
       needsConsentRetry,

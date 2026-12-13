@@ -56,7 +56,7 @@ export function VideoCard({
       : null;
 
   const handleSyncVideo = async () => {
-    if (!resolvedApi.apiKey) {
+    if (!resolvedApi.available) {
       toast.info('Add a YouTube Data API v3 key in Settings to sync metadata.');
       return;
     }
@@ -95,7 +95,7 @@ export function VideoCard({
       onClick: () => onToggleFavorite(video.id),
     });
   }
-  if (resolvedApi.apiKey) {
+  if (resolvedApi.available) {
     menuItems.push({
       label: syncing ? 'Syncing metadata...' : 'Sync Metadata',
       icon: RefreshCw,

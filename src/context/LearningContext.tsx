@@ -31,6 +31,11 @@ import {
   saveUserWorkspaceToIdb,
   setGuestTourCompleted,
 } from '../services/indexedDbService';
+import {
+  getRuntimeConfig,
+  isProviderAvailableSync,
+  subscribeRuntimeConfig,
+} from '../services/runtimeConfigService';
 import { clearUserSearchCache, createInitialData } from '../services/storageService';
 import {
   fetchPlaylistWithItems,
@@ -319,6 +324,9 @@ export function LearningProvider({ children }: { children: ReactNode }) {
   const [storageNotice, setStorageNotice] = useState<string | null>(null);
 
   const [tourOpen, setTourOpen] = useState(false);
+  const [sharedYoutubeAvailable, setSharedYoutubeAvailable] = useState<boolean>(() =>
+    isProviderAvailableSync('youtube')
+  );
   const [tourJustCompleted, setTourJustCompleted] = useState<boolean>(() => {
     try {
       return window.sessionStorage.getItem('mlh_tour_just_completed') === '1';
@@ -992,9 +1000,27 @@ export function LearningProvider({ children }: { children: ReactNode }) {
   );
 
   const resolvedApi = useMemo(
-    () => resolveYouTubeApiKey(data.settings.youtubeApiKey),
-    [data.settings.youtubeApiKey]
+    () => resolveYouTubeApiKey(data.settings.youtubeApiKey, sharedYoutubeAvailable),
+    [data.settings.youtubeApiKey, sharedYoutubeAvailable]
   );
+
+  useEffect(() => {
+    let cancelled = false;
+    const unsubscribe = subscribeRuntimeConfig((cfg) => {
+      if (!cancelled) {
+        setSharedYoutubeAvailable(Boolean(cfg.providers.youtube));
+      }
+    });
+    void getRuntimeConfig().then((cfg) => {
+      if (!cancelled) {
+        setSharedYoutubeAvailable(Boolean(cfg.providers.youtube));
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
 
   const firstName = useMemo(() => {
     if (data.settings.displayName?.trim()) return data.settings.displayName.trim();
@@ -1344,13 +1370,13 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     async (playlistInternalId: string): Promise<Playlist | null> => {
       const target = dataRef.current.playlists.find((p) => p.id === playlistInternalId);
       if (!target) return null;
-      if (!resolvedApi.apiKey) {
+      if (!resolvedApi.available) {
         throw new Error('Add a YouTube Data API v3 key in Settings to sync playlist videos.');
       }
 
       const bundle = await fetchPlaylistWithItems(
         target.playlistId,
-        resolvedApi.apiKey,
+        resolvedApi,
         target.items
       );
 
@@ -1384,7 +1410,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       toast.success(`Playlist synced — ${bundle.items.length} videos loaded`);
       return updated;
     },
-    [resolvedApi.apiKey, commit]
+    [resolvedApi, commit]
   );
 
   // Videos CRUD
@@ -1545,11 +1571,11 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     async (id: string): Promise<Video | null> => {
       const target = dataRef.current.videos.find((v) => v.id === id);
       if (!target) return null;
-      if (!resolvedApi.apiKey) {
+      if (!resolvedApi.available) {
         throw new Error('Add a YouTube Data API v3 key in Settings to sync video metadata.');
       }
 
-      const meta = await fetchVideoMetadata(target.videoId, resolvedApi.apiKey);
+      const meta = await fetchVideoMetadata(target.videoId, resolvedApi);
       if (!meta) {
         throw new Error('Video not found or private on YouTube.');
       }
@@ -1580,11 +1606,11 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       toast.success('Video metadata synced from YouTube');
       return updatedVideo;
     },
-    [resolvedApi.apiKey, commit]
+    [resolvedApi, commit]
   );
 
   const syncMissingVideosMetadata = useCallback(async (): Promise<number> => {
-    if (!resolvedApi.apiKey) {
+    if (!resolvedApi.available) {
       throw new Error('Add a YouTube Data API v3 key in Settings to sync video metadata.');
     }
 
@@ -1598,7 +1624,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
 
     const metaMap = await fetchVideosBatchMetadata(
       candidates.map((v) => v.videoId),
-      resolvedApi.apiKey
+      resolvedApi
     );
 
     let updatedCount = 0;
@@ -1628,7 +1654,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
 
     toast.success(`Synced metadata for ${updatedCount} video${updatedCount === 1 ? '' : 's'}`);
     return updatedCount;
-  }, [resolvedApi.apiKey, commit]);
+  }, [resolvedApi, commit]);
 
   const saveVideoNote = useCallback(
     (videoId: string, content: string) => {
@@ -1864,13 +1890,13 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     async (id: string, options?: { silent?: boolean }): Promise<Channel | null> => {
       const target = dataRef.current.channels.find((c) => c.id === id);
       if (!target) return null;
-      if (!resolvedApi.apiKey) {
+      if (!resolvedApi.available) {
         throw new Error('Add a YouTube Data API v3 key in Settings to sync channel details.');
       }
 
       const details = await resolveAndFetchChannel(
         target.channelId || target.channelUrl,
-        resolvedApi.apiKey
+        resolvedApi
       );
 
       const now = new Date().toISOString();
@@ -1903,11 +1929,11 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       }
       return synced;
     },
-    [resolvedApi.apiKey, commit]
+    [resolvedApi, commit]
   );
 
   const syncAllMissingChannels = useCallback(async (): Promise<number> => {
-    if (!resolvedApi.apiKey) {
+    if (!resolvedApi.available) {
       throw new Error('Add a YouTube Data API v3 key in Settings to sync channel details.');
     }
 
@@ -1935,7 +1961,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       toast.error('Could not sync channel metadata. Check channel URLs or API key.');
     }
     return count;
-  }, [resolvedApi.apiKey, syncChannelById]);
+  }, [resolvedApi, syncChannelById]);
 
   // Settings & Data Management
   const updateSettings = useCallback(

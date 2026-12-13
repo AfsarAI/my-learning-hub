@@ -48,7 +48,7 @@ export function PlaylistCard({
   };
 
   const menuItems: ActionMenuItem[] = [];
-  if (resolvedApi.apiKey) {
+  if (resolvedApi.available) {
     menuItems.push({
       label: syncing ? 'Syncing videos...' : 'Sync / Refresh Playlist',
       icon: RefreshCw,

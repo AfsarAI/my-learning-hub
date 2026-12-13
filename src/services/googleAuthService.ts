@@ -1,4 +1,8 @@
 import type { GoogleUserProfile } from '../types';
+import {
+  getGoogleClientId as loadRuntimeGoogleClientId,
+  getGoogleClientIdSync,
+} from './runtimeConfigService';
 
 export const DRIVE_APPDATA_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 
@@ -66,7 +70,11 @@ declare global {
 }
 
 export function getGoogleClientId(): string {
-  return (import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '').trim();
+  return getGoogleClientIdSync();
+}
+
+export async function resolveGoogleClientId(): Promise<string> {
+  return loadRuntimeGoogleClientId();
 }
 
 let gisLoadPromise: Promise<void> | null = null;
@@ -151,10 +159,10 @@ export async function requestGoogleToken(
   options: RequestTokenOptions = {}
 ): Promise<GoogleTokenGrant> {
   const { prompt = 'select_account', hint } = options;
-  const clientId = getGoogleClientId();
+  const clientId = await resolveGoogleClientId();
   if (!clientId) {
     throw new Error(
-      'Google Sign-In is not configured yet (missing VITE_GOOGLE_CLIENT_ID). Add it to .env.local or Vercel Environment Variables.'
+      'Google Sign-In is not configured yet (missing GOOGLE_CLIENT_ID). Add it in Vercel Environment Variables.'
     );
   }
 

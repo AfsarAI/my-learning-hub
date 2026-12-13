@@ -8,7 +8,9 @@ import { getCachedSearchResults, setCachedSearchResults } from './storageService
 import {
   fetchChannelsBatchStats,
   fetchVideosBatchMetadata,
-  formatYouTubeApiError,
+  normalizeYouTubeAuth,
+  requestYouTubeApi,
+  type YouTubeApiAuth,
 } from './youtubeApiService';
 
 interface YouTubeApiSearchItem {
@@ -34,11 +36,6 @@ interface YouTubeApiSearchItem {
 
 interface YouTubeApiResponse {
   items?: YouTubeApiSearchItem[];
-  error?: {
-    code?: number;
-    message?: string;
-    errors?: { reason?: string }[];
-  };
 }
 
 function decodeHtmlEntities(input: string): string {
@@ -49,7 +46,8 @@ function decodeHtmlEntities(input: string): string {
 }
 
 export interface SearchApiOptions {
-  apiKey: string;
+  apiAuth?: YouTubeApiAuth;
+  apiKey?: string;
   apiKeyMode?: ApiKeyMode;
   query: string;
   type: YouTubeSearchType;
@@ -67,15 +65,35 @@ export interface SearchApiOutput {
 
 const inFlightSearches = new Map<string, Promise<SearchApiOutput>>();
 
+function resolveSearchAuth(
+  apiAuth?: YouTubeApiAuth,
+  apiKey?: string,
+  apiKeyMode?: ApiKeyMode
+): YouTubeApiAuth {
+  if (apiAuth !== undefined) {
+    return apiAuth;
+  }
+  const trimmedKey = (apiKey ?? '').trim();
+  const mode: ApiKeyMode = apiKeyMode ?? (trimmedKey ? 'personal' : 'none');
+  if (mode === 'personal' && trimmedKey) {
+    return { apiKey: trimmedKey, source: 'settings', mode: 'personal', available: true };
+  }
+  if (mode === 'shared') {
+    return { apiKey: '', source: 'proxy', mode: 'shared', available: true };
+  }
+  return { apiKey: '', source: 'none', mode: 'none', available: false };
+}
+
 /**
  * In-app YouTube Data API v3 `search.list` with per-user caching and smart shared-mode quota.
  * - Cached queries NEVER deduct a daily shared search.
- * - Personal BYOK keys are unlimited.
- * - Shared fallback key is capped at 2 live searches per calendar day per user.
+ * - Personal BYOK keys call YouTube directly and are unlimited.
+ * - Shared proxy mode calls `/api/proxy?provider=youtube&endpoint=search` and is capped at 2 live searches/day per user.
  */
 export async function searchYouTubeApi({
+  apiAuth,
   apiKey,
-  apiKeyMode = 'personal',
+  apiKeyMode,
   query,
   type,
   maxResults = 15,
@@ -83,10 +101,11 @@ export async function searchYouTubeApi({
   cacheScope = 'guest',
   signal,
 }: SearchApiOptions): Promise<SearchApiOutput> {
-  const trimmedKey = apiKey.trim();
+  const auth = resolveSearchAuth(apiAuth, apiKey, apiKeyMode);
+  const normalizedAuth = normalizeYouTubeAuth(auth);
   const trimmedQuery = query.trim();
 
-  if (!trimmedKey || apiKeyMode === 'none') {
+  if (!normalizedAuth.available || normalizedAuth.mode === 'none') {
     throw new Error(
       'YouTube Data API v3 key is not configured. Add your free key in Settings to search inside the app.'
     );
@@ -105,14 +124,14 @@ export async function searchYouTubeApi({
   }
 
   // 2. Enforce 2 live searches/day cap on shared mode only
-  if (apiKeyMode === 'shared') {
+  if (normalizedAuth.mode === 'shared') {
     const quota = getSharedSearchQuota(cacheScope);
     if (quota.exhausted) {
       throw new DailySearchQuotaExceededError(quota);
     }
   }
 
-  const inflightKey = `${apiKeyMode}:${cacheScope}:${type}:${trimmedQuery.toLowerCase()}`;
+  const inflightKey = `${normalizedAuth.mode}:${cacheScope}:${type}:${trimmedQuery.toLowerCase()}`;
   const existingFlight = inFlightSearches.get(inflightKey);
   if (existingFlight) {
     return existingFlight;
@@ -120,26 +139,22 @@ export async function searchYouTubeApi({
 
   const runLiveSearch = async (): Promise<SearchApiOutput> => {
     const apiType = type === 'all' ? 'video,playlist,channel' : type;
-    const params = new URLSearchParams({
-      part: 'snippet',
-      q: trimmedQuery,
-      type: apiType,
-      maxResults: String(Math.min(Math.max(maxResults, 1), 25)),
-      key: trimmedKey,
-    });
 
-    const response = await fetch(`https://www.googleapis.com/youtube/v3/search?${params.toString()}`, {
-      signal,
-    });
-
-    const data = (await response.json()) as YouTubeApiResponse;
-
-    if (!response.ok) {
-      throw new Error(formatYouTubeApiError(response.status, data, 'YouTube search failed'));
-    }
+    const data = await requestYouTubeApi<YouTubeApiResponse>(
+      'search',
+      {
+        part: 'snippet',
+        q: trimmedQuery,
+        type: apiType,
+        maxResults: Math.min(Math.max(maxResults, 1), 25),
+      },
+      auth,
+      'YouTube search failed',
+      signal
+    );
 
     // Consume 1 shared search only after a successful live search.list response
-    if (apiKeyMode === 'shared') {
+    if (normalizedAuth.mode === 'shared') {
       consumeSharedSearchQuota(cacheScope);
     }
 
@@ -198,10 +213,10 @@ export async function searchYouTubeApi({
 
     const [videoMetaMap, channelMetaMap] = await Promise.all([
       videoIds.length > 0
-        ? fetchVideosBatchMetadata(videoIds, trimmedKey, signal).catch(() => new Map())
+        ? fetchVideosBatchMetadata(videoIds, auth, signal).catch(() => new Map())
         : Promise.resolve(new Map()),
       channelIds.length > 0
-        ? fetchChannelsBatchStats(channelIds, trimmedKey, signal).catch(() => new Map())
+        ? fetchChannelsBatchStats(channelIds, auth, signal).catch(() => new Map())
         : Promise.resolve(new Map()),
     ]);
 

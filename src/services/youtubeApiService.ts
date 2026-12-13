@@ -7,44 +7,107 @@ import type {
 } from '../types';
 import { parseIsoDuration } from '../utils/format';
 import { getVideoThumbnailUrl, parseChannelIdentifier } from '../utils/youtubeUrlParser';
+import { ApiProxyError, callApiProxy } from './apiProxyClient';
+import { isProviderAvailableSync } from './runtimeConfigService';
 
 const YOUTUBE_API_BASE = 'https://www.googleapis.com/youtube/v3';
 const MAX_PLAYLIST_VIDEOS = 300;
 const VIDEO_BATCH_SIZE = 50;
 
 export interface ResolvedApiKey {
+  /** Personal BYOK key only; always empty string in `'shared'` proxy and `'none'` modes. */
   apiKey: string;
-  source: 'settings' | 'env' | 'none';
+  source: 'settings' | 'proxy' | 'none';
   mode: ApiKeyMode;
+  available: boolean;
 }
+
+export type YouTubeApiAuth = string | ResolvedApiKey;
 
 /**
- * Resolves the YouTube Data API v3 key:
- * 1. Personal BYOK `settings.youtubeApiKey` -> mode `'personal'` (unlimited)
- * 2. Shared fallback `import.meta.env.VITE_YOUTUBE_API_KEY` -> mode `'shared'` (2 searches/day)
+ * Resolves YouTube Data API v3 execution mode:
+ * 1. Personal BYOK `settings.youtubeApiKey` -> mode `'personal'` (direct browser call, unlimited)
+ * 2. Shared server proxy (`/api/proxy?provider=youtube`) -> mode `'shared'` (2 searches/day, zero browser key)
  * 3. None -> mode `'none'`
  */
-export function resolveYouTubeApiKey(settingsApiKey?: string): ResolvedApiKey {
+export function resolveYouTubeApiKey(
+  settingsApiKey?: string,
+  sharedProxyAvailable = isProviderAvailableSync('youtube')
+): ResolvedApiKey {
   const fromSettings = (settingsApiKey ?? '').trim();
   if (fromSettings) {
-    return { apiKey: fromSettings, source: 'settings', mode: 'personal' };
+    return {
+      apiKey: fromSettings,
+      source: 'settings',
+      mode: 'personal',
+      available: true,
+    };
   }
-  const fromEnv = (import.meta.env.VITE_YOUTUBE_API_KEY ?? '').trim();
-  if (fromEnv) {
-    return { apiKey: fromEnv, source: 'env', mode: 'shared' };
+  if (sharedProxyAvailable) {
+    return {
+      apiKey: '',
+      source: 'proxy',
+      mode: 'shared',
+      available: true,
+    };
   }
-  return { apiKey: '', source: 'none', mode: 'none' };
+  return {
+    apiKey: '',
+    source: 'none',
+    mode: 'none',
+    available: false,
+  };
 }
 
-interface YouTubeErrorPayload {
+export interface NormalizedYouTubeAuth {
+  mode: ApiKeyMode;
+  available: boolean;
+  directKey: string;
+}
+
+export function normalizeYouTubeAuth(auth: YouTubeApiAuth): NormalizedYouTubeAuth {
+  if (typeof auth === 'string') {
+    const trimmed = auth.trim();
+    return {
+      mode: trimmed ? 'personal' : 'none',
+      available: Boolean(trimmed),
+      directKey: trimmed,
+    };
+  }
+  if (auth.mode === 'personal' && auth.apiKey.trim()) {
+    return {
+      mode: 'personal',
+      available: true,
+      directKey: auth.apiKey.trim(),
+    };
+  }
+  if (auth.mode === 'shared' && auth.available) {
+    return {
+      mode: 'shared',
+      available: true,
+      directKey: '',
+    };
+  }
+  return {
+    mode: 'none',
+    available: false,
+    directKey: '',
+  };
+}
+
+export interface YouTubeErrorPayload {
   error?: {
-    code?: number;
+    code?: number | string;
     message?: string;
     errors?: { reason?: string }[];
   };
 }
 
-export function formatYouTubeApiError(status: number, payload: YouTubeErrorPayload, fallback: string): string {
+export function formatYouTubeApiError(
+  status: number,
+  payload: YouTubeErrorPayload,
+  fallback: string
+): string {
   const reason = payload.error?.errors?.[0]?.reason;
   if (reason === 'quotaExceeded' || reason === 'dailyLimitExceeded') {
     return 'YouTube API daily quota exceeded. Cached channels, playlists, and saved videos still work normally.';
@@ -59,9 +122,60 @@ export function formatYouTubeApiError(status: number, payload: YouTubeErrorPaylo
     return 'YouTube resource not found or set to private.';
   }
   if (status === 403) {
-    return payload.error?.message || 'Access denied by YouTube Data API (check API key restrictions or quota).';
+    return (
+      payload.error?.message ||
+      'Access denied by YouTube Data API (check API key restrictions or quota).'
+    );
   }
   return payload.error?.message || `${fallback} (${status})`;
+}
+
+/**
+ * Shared executor routing personal BYOK requests directly to Google's API
+ * and shared-mode requests seamlessly through `/api/proxy?provider=youtube`.
+ */
+export async function requestYouTubeApi<T>(
+  endpoint: 'channels' | 'playlistItems' | 'playlists' | 'videos' | 'search',
+  params: Record<string, string | number | boolean | undefined>,
+  auth: YouTubeApiAuth,
+  fallbackError: string,
+  signal?: AbortSignal
+): Promise<T> {
+  const normalized = normalizeYouTubeAuth(auth);
+  if (!normalized.available || normalized.mode === 'none') {
+    throw new Error('YouTube Data API v3 key is required. Add your free key in Settings.');
+  }
+
+  if (normalized.mode === 'shared') {
+    try {
+      return await callApiProxy<T>('youtube', endpoint, params, { signal });
+    } catch (err) {
+      if (err instanceof ApiProxyError) {
+        const errorPayload =
+          err.payload && typeof err.payload === 'object'
+            ? (err.payload as YouTubeErrorPayload)
+            : { error: { code: err.code, message: err.message } };
+        throw new Error(formatYouTubeApiError(err.status, errorPayload, err.message || fallbackError));
+      }
+      throw err;
+    }
+  }
+
+  const searchParams = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === '') continue;
+    searchParams.set(k, String(v));
+  }
+  searchParams.set('key', normalized.directKey);
+
+  const res = await fetch(`${YOUTUBE_API_BASE}/${endpoint}?${searchParams.toString()}`, {
+    signal,
+  });
+  const json = (await res.json()) as T & YouTubeErrorPayload;
+  if (!res.ok) {
+    throw new Error(formatYouTubeApiError(res.status, json, fallbackError));
+  }
+  return json;
 }
 
 interface ThumbnailSet {
@@ -207,29 +321,25 @@ function isUnavailableVideoTitle(title?: string): boolean {
  */
 export async function fetchPlaylistWithItems(
   playlistId: string,
-  apiKey: string,
+  auth: YouTubeApiAuth,
   existingItems?: PlaylistItem[],
   signal?: AbortSignal
 ): Promise<FetchedPlaylistBundle> {
-  const key = apiKey.trim();
-  if (!key) {
+  if (!normalizeYouTubeAuth(auth).available) {
     throw new Error('YouTube Data API v3 key is required to sync playlist videos.');
   }
 
   // 1. Fetch playlist metadata
-  const playlistParams = new URLSearchParams({
-    part: 'snippet,contentDetails',
-    id: playlistId,
-    key,
-  });
-  const playlistRes = await fetch(`${YOUTUBE_API_BASE}/playlists?${playlistParams.toString()}`, {
-    signal,
-  });
-  const playlistJson = (await playlistRes.json()) as PlaylistsListResponse;
-
-  if (!playlistRes.ok) {
-    throw new Error(formatYouTubeApiError(playlistRes.status, playlistJson, 'Failed to fetch playlist'));
-  }
+  const playlistJson = await requestYouTubeApi<PlaylistsListResponse>(
+    'playlists',
+    {
+      part: 'snippet,contentDetails',
+      id: playlistId,
+    },
+    auth,
+    'Failed to fetch playlist',
+    signal
+  );
 
   const playlistMeta = playlistJson.items?.[0];
   if (!playlistMeta) {
@@ -257,26 +367,18 @@ export async function fetchPlaylistWithItems(
   let skippedUnavailableCount = 0;
 
   while (rawItems.length + skippedUnavailableCount < MAX_PLAYLIST_VIDEOS) {
-    const itemsParams = new URLSearchParams({
-      part: 'snippet,contentDetails',
-      playlistId,
-      maxResults: '50',
-      key,
-    });
-    if (pageToken) {
-      itemsParams.set('pageToken', pageToken);
-    }
-
-    const itemsRes = await fetch(`${YOUTUBE_API_BASE}/playlistItems?${itemsParams.toString()}`, {
-      signal,
-    });
-    const itemsJson = (await itemsRes.json()) as PlaylistItemsListResponse;
-
-    if (!itemsRes.ok) {
-      throw new Error(
-        formatYouTubeApiError(itemsRes.status, itemsJson, 'Failed to fetch playlist videos')
-      );
-    }
+    const itemsJson = await requestYouTubeApi<PlaylistItemsListResponse>(
+      'playlistItems',
+      {
+        part: 'snippet,contentDetails',
+        playlistId,
+        maxResults: 50,
+        ...(pageToken ? { pageToken } : {}),
+      },
+      auth,
+      'Failed to fetch playlist videos',
+      signal
+    );
 
     for (const entry of itemsJson.items ?? []) {
       const videoId = entry.contentDetails?.videoId || entry.snippet?.resourceId?.videoId;
@@ -291,8 +393,12 @@ export async function fetchPlaylistWithItems(
         videoId,
         title: title.trim(),
         channelTitle:
-          entry.snippet?.videoOwnerChannelTitle || entry.snippet?.channelTitle || playlistMeta.snippet?.channelTitle || '',
-        thumbnailUrl: pickThumbnail(entry.snippet?.thumbnails) || getVideoThumbnailUrl(videoId, 'mqdefault'),
+          entry.snippet?.videoOwnerChannelTitle ||
+          entry.snippet?.channelTitle ||
+          playlistMeta.snippet?.channelTitle ||
+          '',
+        thumbnailUrl:
+          pickThumbnail(entry.snippet?.thumbnails) || getVideoThumbnailUrl(videoId, 'mqdefault'),
         position: rawItems.length,
       });
 
@@ -306,23 +412,26 @@ export async function fetchPlaylistWithItems(
   }
 
   // 3. Batch video IDs (50 per request) to fetch exact durations via videos.list
-  const durationMap = new Map<string, { seconds: number; formatted: string; channelTitle?: string }>();
+  const durationMap = new Map<
+    string,
+    { seconds: number; formatted: string; channelTitle?: string }
+  >();
   const uniqueIds = Array.from(new Set(rawItems.map((item) => item.videoId)));
 
   for (let i = 0; i < uniqueIds.length; i += VIDEO_BATCH_SIZE) {
     const chunk = uniqueIds.slice(i, i + VIDEO_BATCH_SIZE);
-    const videosParams = new URLSearchParams({
-      part: 'contentDetails,snippet',
-      id: chunk.join(','),
-      key,
-    });
+    try {
+      const videosJson = await requestYouTubeApi<VideosListResponse>(
+        'videos',
+        {
+          part: 'contentDetails,snippet',
+          id: chunk.join(','),
+        },
+        auth,
+        'Failed to fetch video durations',
+        signal
+      );
 
-    const videosRes = await fetch(`${YOUTUBE_API_BASE}/videos?${videosParams.toString()}`, {
-      signal,
-    });
-    const videosJson = (await videosRes.json()) as VideosListResponse;
-
-    if (videosRes.ok) {
       for (const vid of videosJson.items ?? []) {
         if (!vid.id) continue;
         const parsed = parseIsoDuration(vid.contentDetails?.duration);
@@ -332,6 +441,8 @@ export async function fetchPlaylistWithItems(
           channelTitle: vid.snippet?.channelTitle,
         });
       }
+    } catch {
+      // Non-blocking fallback if duration lookup fails
     }
   }
 
@@ -351,9 +462,7 @@ export async function fetchPlaylistWithItems(
   });
 
   const bestThumb =
-    pickThumbnail(playlistMeta.snippet?.thumbnails) ||
-    finalItems[0]?.thumbnailUrl ||
-    '';
+    pickThumbnail(playlistMeta.snippet?.thumbnails) || finalItems[0]?.thumbnailUrl || '';
 
   return {
     playlistId,
@@ -382,27 +491,25 @@ export interface FetchedVideoMetadata {
 
 export async function fetchVideosBatchMetadata(
   videoIds: string[],
-  apiKey: string,
+  auth: YouTubeApiAuth,
   signal?: AbortSignal
 ): Promise<Map<string, FetchedVideoMetadata>> {
   const result = new Map<string, FetchedVideoMetadata>();
-  const key = apiKey.trim();
   const uniqueIds = Array.from(new Set(videoIds.map((id) => id.trim()).filter(Boolean)));
-  if (!key || uniqueIds.length === 0) return result;
+  if (!normalizeYouTubeAuth(auth).available || uniqueIds.length === 0) return result;
 
   for (let i = 0; i < uniqueIds.length; i += VIDEO_BATCH_SIZE) {
     const chunk = uniqueIds.slice(i, i + VIDEO_BATCH_SIZE);
-    const params = new URLSearchParams({
-      part: 'snippet,contentDetails,statistics',
-      id: chunk.join(','),
-      key,
-    });
-    const res = await fetch(`${YOUTUBE_API_BASE}/videos?${params.toString()}`, { signal });
-    const json = (await res.json()) as VideosListResponse;
-
-    if (!res.ok) {
-      throw new Error(formatYouTubeApiError(res.status, json, 'Failed to fetch video metadata'));
-    }
+    const json = await requestYouTubeApi<VideosListResponse>(
+      'videos',
+      {
+        part: 'snippet,contentDetails,statistics',
+        id: chunk.join(','),
+      },
+      auth,
+      'Failed to fetch video metadata',
+      signal
+    );
 
     for (const item of json.items ?? []) {
       if (!item.id) continue;
@@ -414,7 +521,8 @@ export async function fetchVideosBatchMetadata(
         description: item.snippet?.description?.trim() || '',
         channelTitle: item.snippet?.channelTitle?.trim() || '',
         channelId: item.snippet?.channelId?.trim() || undefined,
-        thumbnailUrl: pickThumbnail(item.snippet?.thumbnails) || getVideoThumbnailUrl(item.id, 'hqdefault'),
+        thumbnailUrl:
+          pickThumbnail(item.snippet?.thumbnails) || getVideoThumbnailUrl(item.id, 'hqdefault'),
         durationSeconds: duration.seconds,
         durationFormatted: duration.formatted,
         viewCount: rawViewCount !== undefined && Number.isFinite(rawViewCount) ? rawViewCount : undefined,
@@ -428,14 +536,16 @@ export async function fetchVideosBatchMetadata(
 
 export async function fetchVideoMetadata(
   videoId: string,
-  apiKey: string,
+  auth: YouTubeApiAuth,
   signal?: AbortSignal
 ): Promise<FetchedVideoMetadata | null> {
-  const map = await fetchVideosBatchMetadata([videoId], apiKey, signal);
+  const map = await fetchVideosBatchMetadata([videoId], auth, signal);
   return map.get(videoId.trim()) ?? null;
 }
 
-function mapChannelApiItem(item: NonNullable<ChannelsListResponse['items']>[number]): ChannelDetails | null {
+function mapChannelApiItem(
+  item: NonNullable<ChannelsListResponse['items']>[number]
+): ChannelDetails | null {
   if (!item.id) return null;
   const subCount =
     item.statistics?.hiddenSubscriberCount || !item.statistics?.subscriberCount
@@ -471,11 +581,10 @@ function mapChannelApiItem(item: NonNullable<ChannelsListResponse['items']>[numb
  */
 export async function resolveAndFetchChannel(
   inputOrChannelId: string,
-  apiKey: string,
+  auth: YouTubeApiAuth,
   signal?: AbortSignal
 ): Promise<ChannelDetails> {
-  const key = apiKey.trim();
-  if (!key) {
+  if (!normalizeYouTubeAuth(auth).available) {
     throw new Error('YouTube Data API v3 key is required to fetch channel metadata.');
   }
 
@@ -484,17 +593,19 @@ export async function resolveAndFetchChannel(
     throw new Error('Could not recognize a valid YouTube channel URL, @handle, or channel ID.');
   }
 
-  const queryChannel = async (extraParams: Record<string, string>): Promise<ChannelDetails | null> => {
-    const params = new URLSearchParams({
-      part: 'snippet,statistics,contentDetails,brandingSettings',
-      ...extraParams,
-      key,
-    });
-    const res = await fetch(`${YOUTUBE_API_BASE}/channels?${params.toString()}`, { signal });
-    const json = (await res.json()) as ChannelsListResponse;
-    if (!res.ok) {
-      throw new Error(formatYouTubeApiError(res.status, json, 'Failed to fetch channel details'));
-    }
+  const queryChannel = async (
+    extraParams: Record<string, string>
+  ): Promise<ChannelDetails | null> => {
+    const json = await requestYouTubeApi<ChannelsListResponse>(
+      'channels',
+      {
+        part: 'snippet,statistics,contentDetails,brandingSettings',
+        ...extraParams,
+      },
+      auth,
+      'Failed to fetch channel details',
+      signal
+    );
     const first = json.items?.[0];
     return first ? mapChannelApiItem(first) : null;
   };
@@ -518,20 +629,27 @@ export async function resolveAndFetchChannel(
       details = await queryChannel({ forUsername: parsed.value });
     }
     if (!details) {
-      // Final fallback for unmigrated legacy /c/ URLs: search.list?type=channel (100 units)
-      const searchParams = new URLSearchParams({
-        part: 'snippet',
-        q: parsed.value,
-        type: 'channel',
-        maxResults: '1',
-        key,
-      });
-      const searchRes = await fetch(`${YOUTUBE_API_BASE}/search?${searchParams.toString()}`, { signal });
-      const searchJson = (await searchRes.json()) as {
-        items?: { id?: { channelId?: string } }[];
-      } & YouTubeErrorPayload;
-      if (searchRes.ok && searchJson.items?.[0]?.id?.channelId) {
-        details = await queryChannel({ id: searchJson.items[0].id.channelId });
+      try {
+        const searchJson = await requestYouTubeApi<{
+          items?: { id?: { channelId?: string } }[];
+        }>(
+          'search',
+          {
+            part: 'snippet',
+            q: parsed.value,
+            type: 'channel',
+            maxResults: 1,
+          },
+          auth,
+          'Failed to resolve legacy channel URL',
+          signal
+        );
+        const foundId = searchJson.items?.[0]?.id?.channelId;
+        if (foundId) {
+          details = await queryChannel({ id: foundId });
+        }
+      } catch {
+        // Ignore legacy fallback failure and throw standard not-found message below
       }
     }
   }
@@ -545,27 +663,32 @@ export async function resolveAndFetchChannel(
 
 export async function fetchChannelsBatchStats(
   channelIds: string[],
-  apiKey: string,
+  auth: YouTubeApiAuth,
   signal?: AbortSignal
 ): Promise<Map<string, ChannelDetails>> {
   const map = new Map<string, ChannelDetails>();
-  const key = apiKey.trim();
   const uniqueIds = Array.from(new Set(channelIds.map((id) => id.trim()).filter(Boolean)));
-  if (!key || uniqueIds.length === 0) return map;
+  if (!normalizeYouTubeAuth(auth).available || uniqueIds.length === 0) return map;
 
   for (let i = 0; i < uniqueIds.length; i += VIDEO_BATCH_SIZE) {
     const chunk = uniqueIds.slice(i, i + VIDEO_BATCH_SIZE);
-    const params = new URLSearchParams({
-      part: 'snippet,statistics,contentDetails,brandingSettings',
-      id: chunk.join(','),
-      key,
-    });
-    const res = await fetch(`${YOUTUBE_API_BASE}/channels?${params.toString()}`, { signal });
-    const json = (await res.json()) as ChannelsListResponse;
-    if (!res.ok) continue;
-    for (const item of json.items ?? []) {
-      const mapped = mapChannelApiItem(item);
-      if (mapped) map.set(mapped.channelId, mapped);
+    try {
+      const json = await requestYouTubeApi<ChannelsListResponse>(
+        'channels',
+        {
+          part: 'snippet,statistics,contentDetails,brandingSettings',
+          id: chunk.join(','),
+        },
+        auth,
+        'Failed to fetch channel batch stats',
+        signal
+      );
+      for (const item of json.items ?? []) {
+        const mapped = mapChannelApiItem(item);
+        if (mapped) map.set(mapped.channelId, mapped);
+      }
+    } catch {
+      continue;
     }
   }
   return map;
@@ -577,32 +700,27 @@ export async function fetchChannelsBatchStats(
  */
 export async function fetchChannelLatestVideos(
   uploadsPlaylistId: string,
-  apiKey: string,
+  auth: YouTubeApiAuth,
   pageToken?: string,
   maxResults = 20,
   signal?: AbortSignal
 ): Promise<{ videos: ChannelFeedVideo[]; nextPageToken?: string }> {
-  const key = apiKey.trim();
-  if (!key) {
+  if (!normalizeYouTubeAuth(auth).available) {
     throw new Error('YouTube Data API v3 key is required to load channel videos.');
   }
 
-  const params = new URLSearchParams({
-    part: 'snippet,contentDetails',
-    playlistId: uploadsPlaylistId,
-    maxResults: String(Math.min(Math.max(maxResults, 1), 50)),
-    key,
-  });
-  if (pageToken) {
-    params.set('pageToken', pageToken);
-  }
-
-  const res = await fetch(`${YOUTUBE_API_BASE}/playlistItems?${params.toString()}`, { signal });
-  const json = (await res.json()) as PlaylistItemsListResponse;
-
-  if (!res.ok) {
-    throw new Error(formatYouTubeApiError(res.status, json, 'Failed to fetch channel videos'));
-  }
+  const json = await requestYouTubeApi<PlaylistItemsListResponse>(
+    'playlistItems',
+    {
+      part: 'snippet,contentDetails',
+      playlistId: uploadsPlaylistId,
+      maxResults: Math.min(Math.max(maxResults, 1), 50),
+      ...(pageToken ? { pageToken } : {}),
+    },
+    auth,
+    'Failed to fetch channel videos',
+    signal
+  );
 
   const orderedEntries: {
     videoId: string;
@@ -619,13 +737,14 @@ export async function fetchChannelLatestVideos(
       videoId,
       title: title.trim(),
       channelTitle: entry.snippet?.videoOwnerChannelTitle || entry.snippet?.channelTitle || '',
-      thumbnailUrl: pickThumbnail(entry.snippet?.thumbnails) || getVideoThumbnailUrl(videoId, 'hqdefault'),
+      thumbnailUrl:
+        pickThumbnail(entry.snippet?.thumbnails) || getVideoThumbnailUrl(videoId, 'hqdefault'),
     });
   }
 
   const videoMap = await fetchVideosBatchMetadata(
     orderedEntries.map((e) => e.videoId),
-    key,
+    auth,
     signal
   );
 
@@ -656,32 +775,27 @@ export async function fetchChannelLatestVideos(
  */
 export async function fetchChannelPlaylists(
   channelId: string,
-  apiKey: string,
+  auth: YouTubeApiAuth,
   pageToken?: string,
   maxResults = 24,
   signal?: AbortSignal
 ): Promise<{ playlists: ChannelFeedPlaylist[]; nextPageToken?: string }> {
-  const key = apiKey.trim();
-  if (!key) {
+  if (!normalizeYouTubeAuth(auth).available) {
     throw new Error('YouTube Data API v3 key is required to load channel playlists.');
   }
 
-  const params = new URLSearchParams({
-    part: 'snippet,contentDetails',
-    channelId,
-    maxResults: String(Math.min(Math.max(maxResults, 1), 50)),
-    key,
-  });
-  if (pageToken) {
-    params.set('pageToken', pageToken);
-  }
-
-  const res = await fetch(`${YOUTUBE_API_BASE}/playlists?${params.toString()}`, { signal });
-  const json = (await res.json()) as ChannelPlaylistsListResponse;
-
-  if (!res.ok) {
-    throw new Error(formatYouTubeApiError(res.status, json, 'Failed to fetch channel playlists'));
-  }
+  const json = await requestYouTubeApi<ChannelPlaylistsListResponse>(
+    'playlists',
+    {
+      part: 'snippet,contentDetails',
+      channelId,
+      maxResults: Math.min(Math.max(maxResults, 1), 50),
+      ...(pageToken ? { pageToken } : {}),
+    },
+    auth,
+    'Failed to fetch channel playlists',
+    signal
+  );
 
   const playlists: ChannelFeedPlaylist[] = [];
   for (const item of json.items ?? []) {
@@ -705,31 +819,20 @@ export async function fetchChannelPlaylists(
 }
 
 /**
- * Fetches top viewed videos for a channel (100 units `search.list` + 1 unit `videos.list`).
+ * Fetches top viewed videos for a channel (`search.list` + `videos.list`).
  * MUST ONLY be called on-demand when the user clicks the Popular tab or refreshes it.
  */
 export async function fetchChannelPopularVideos(
   channelId: string,
-  apiKey: string,
+  auth: YouTubeApiAuth,
   maxResults = 16,
   signal?: AbortSignal
 ): Promise<ChannelFeedVideo[]> {
-  const key = apiKey.trim();
-  if (!key) {
+  if (!normalizeYouTubeAuth(auth).available) {
     throw new Error('YouTube Data API v3 key is required to load popular videos.');
   }
 
-  const params = new URLSearchParams({
-    part: 'snippet',
-    channelId,
-    order: 'viewCount',
-    type: 'video',
-    maxResults: String(Math.min(Math.max(maxResults, 1), 25)),
-    key,
-  });
-
-  const res = await fetch(`${YOUTUBE_API_BASE}/search?${params.toString()}`, { signal });
-  const json = (await res.json()) as {
+  const json = await requestYouTubeApi<{
     items?: {
       id?: { videoId?: string };
       snippet?: {
@@ -740,11 +843,19 @@ export async function fetchChannelPopularVideos(
         thumbnails?: ThumbnailSet;
       };
     }[];
-  } & YouTubeErrorPayload;
-
-  if (!res.ok) {
-    throw new Error(formatYouTubeApiError(res.status, json, 'Failed to fetch popular videos'));
-  }
+  }>(
+    'search',
+    {
+      part: 'snippet',
+      channelId,
+      order: 'viewCount',
+      type: 'video',
+      maxResults: Math.min(Math.max(maxResults, 1), 25),
+    },
+    auth,
+    'Failed to fetch popular videos',
+    signal
+  );
 
   const rawEntries = (json.items ?? [])
     .map((item) => ({
@@ -759,7 +870,7 @@ export async function fetchChannelPopularVideos(
 
   const videoMap = await fetchVideosBatchMetadata(
     rawEntries.map((e) => e.videoId),
-    key,
+    auth,
     signal
   );
 
@@ -770,7 +881,8 @@ export async function fetchChannelPopularVideos(
       title: rich?.title || entry.title,
       channelTitle: rich?.channelTitle || entry.channelTitle,
       channelId: rich?.channelId || entry.channelId,
-      thumbnailUrl: rich?.thumbnailUrl || entry.thumbnailUrl || getVideoThumbnailUrl(entry.videoId, 'hqdefault'),
+      thumbnailUrl:
+        rich?.thumbnailUrl || entry.thumbnailUrl || getVideoThumbnailUrl(entry.videoId, 'hqdefault'),
       publishedAt: rich?.publishedAt || entry.publishedAt,
       durationSeconds: rich?.durationSeconds ?? 0,
       durationFormatted: rich?.durationFormatted ?? '',
@@ -781,8 +893,8 @@ export async function fetchChannelPopularVideos(
 }
 
 /**
- * Performs a lightweight 1-unit `videos.list` check to verify whether a BYOK
- * YouTube Data API v3 key is valid and permitted on this origin.
+ * Performs a lightweight 1-unit `videos.list` check directly against YouTube
+ * to verify whether a personal BYOK API key is valid and permitted on this origin.
  */
 export async function testYouTubeApiKey(apiKey: string): Promise<{ ok: boolean; message: string }> {
   const key = apiKey.trim();
@@ -791,20 +903,12 @@ export async function testYouTubeApiKey(apiKey: string): Promise<{ ok: boolean; 
   }
 
   try {
-    const params = new URLSearchParams({
-      part: 'id',
-      id: 'dQw4w9WgXcQ',
+    await requestYouTubeApi<VideosListResponse>(
+      'videos',
+      { part: 'id', id: 'dQw4w9WgXcQ' },
       key,
-    });
-    const res = await fetch(`${YOUTUBE_API_BASE}/videos?${params.toString()}`);
-    const json = (await res.json()) as VideosListResponse;
-
-    if (!res.ok) {
-      return {
-        ok: false,
-        message: formatYouTubeApiError(res.status, json, 'API key test failed'),
-      };
-    }
+      'API key test failed'
+    );
     return {
       ok: true,
       message: 'Key Valid — YouTube Data API v3 responded cleanly.',

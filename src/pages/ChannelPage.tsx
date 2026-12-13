@@ -212,8 +212,8 @@ function ChannelExplorerInner({
           });
         }
 
-        // Auto-backfill legacy Phase 1/2 channel on open when API key is configured
-        if (!hasFullMeta && resolvedApi.apiKey && autoBackfilledIdRef.current !== savedChannel.id) {
+        // Auto-backfill legacy Phase 1/2 channel on open when API key or shared proxy is available
+        if (!hasFullMeta && resolvedApi.available && autoBackfilledIdRef.current !== savedChannel.id) {
           autoBackfilledIdRef.current = savedChannel.id;
           setProfileLoading(true);
           try {
@@ -249,11 +249,11 @@ function ChannelExplorerInner({
           setProfile(cached.details);
           return;
         }
-        if (!resolvedApi.apiKey) return;
+        if (!resolvedApi.available) return;
 
         setProfileLoading(true);
         try {
-          const details = await resolveAndFetchChannel(effectiveExternalChannelId, resolvedApi.apiKey);
+          const details = await resolveAndFetchChannel(effectiveExternalChannelId, resolvedApi);
           if (cancelled) return;
           setProfile(details);
           await setCachedChannelProfile(scopeKey, details.channelId, details);
@@ -274,7 +274,7 @@ function ChannelExplorerInner({
   }, [
     savedChannel,
     effectiveExternalChannelId,
-    resolvedApi.apiKey,
+    resolvedApi,
     scopeKey,
     syncChannelById,
   ]);
@@ -298,11 +298,11 @@ function ChannelExplorerInner({
         }
       }
 
-      if (!resolvedApi.apiKey) return;
+      if (!resolvedApi.available) return;
 
       setLatestLoading(true);
       try {
-        const res = await fetchChannelLatestVideos(uploadsPlaylistId, resolvedApi.apiKey, undefined, 20);
+        const res = await fetchChannelLatestVideos(uploadsPlaylistId, resolvedApi, undefined, 20);
         setLatestVideos(res.videos);
         setLatestNextToken(res.nextPageToken);
         const saved = await setCachedChannelFeed(scopeKey, channelId, res.videos, res.nextPageToken);
@@ -313,16 +313,16 @@ function ChannelExplorerInner({
         setLatestLoading(false);
       }
     },
-    [channelId, uploadsPlaylistId, scopeKey, resolvedApi.apiKey]
+    [channelId, uploadsPlaylistId, scopeKey, resolvedApi]
   );
 
   const handleLoadMoreVideos = async () => {
-    if (!channelId || !uploadsPlaylistId || !latestNextToken || !resolvedApi.apiKey) return;
+    if (!channelId || !uploadsPlaylistId || !latestNextToken || !resolvedApi.available) return;
     setLatestLoadingMore(true);
     try {
       const res = await fetchChannelLatestVideos(
         uploadsPlaylistId,
-        resolvedApi.apiKey,
+        resolvedApi,
         latestNextToken,
         20
       );
@@ -355,11 +355,11 @@ function ChannelExplorerInner({
         }
       }
 
-      if (!resolvedApi.apiKey) return;
+      if (!resolvedApi.available) return;
 
       setPlaylistsLoading(true);
       try {
-        const res = await fetchChannelPlaylists(channelId, resolvedApi.apiKey, undefined, 24);
+        const res = await fetchChannelPlaylists(channelId, resolvedApi, undefined, 24);
         setPlaylists(res.playlists);
         setPlaylistsNextToken(res.nextPageToken);
         const saved = await setCachedChannelPlaylists(
@@ -375,16 +375,16 @@ function ChannelExplorerInner({
         setPlaylistsLoading(false);
       }
     },
-    [channelId, scopeKey, resolvedApi.apiKey]
+    [channelId, scopeKey, resolvedApi]
   );
 
   const handleLoadMorePlaylists = async () => {
-    if (!channelId || !playlistsNextToken || !resolvedApi.apiKey) return;
+    if (!channelId || !playlistsNextToken || !resolvedApi.available) return;
     setPlaylistsLoadingMore(true);
     try {
       const res = await fetchChannelPlaylists(
         channelId,
-        resolvedApi.apiKey,
+        resolvedApi,
         playlistsNextToken,
         24
       );
@@ -416,11 +416,11 @@ function ChannelExplorerInner({
         }
       }
 
-      if (!resolvedApi.apiKey) return;
+      if (!resolvedApi.available) return;
 
       setPopularLoading(true);
       try {
-        const items = await fetchChannelPopularVideos(channelId, resolvedApi.apiKey, 16);
+        const items = await fetchChannelPopularVideos(channelId, resolvedApi, 16);
         setPopularVideos(items);
         const saved = await setCachedChannelPopular(scopeKey, channelId, items);
         setPopularCachedAt(saved.cachedAt);
@@ -430,7 +430,7 @@ function ChannelExplorerInner({
         setPopularLoading(false);
       }
     },
-    [channelId, scopeKey, resolvedApi.apiKey]
+    [channelId, scopeKey, resolvedApi]
   );
 
   // Trigger tab fetch cleanly when activeTab changes (Popular never pre-fetches!)
@@ -456,7 +456,7 @@ function ChannelExplorerInner({
   ]);
 
   const handleRefreshActiveTab = async () => {
-    if (!resolvedApi.apiKey) {
+    if (!resolvedApi.available) {
       toast.info('Add a YouTube Data API v3 key in Settings to refresh channel feeds.');
       return;
     }
@@ -628,8 +628,8 @@ function ChannelExplorerInner({
 
     setSavingPlaylistId(pl.playlistId);
     try {
-      const bundle = resolvedApi.apiKey
-        ? await fetchPlaylistWithItems(pl.playlistId, resolvedApi.apiKey)
+      const bundle = resolvedApi.available
+        ? await fetchPlaylistWithItems(pl.playlistId, resolvedApi)
         : null;
       const res = addPlaylist({
         playlistId: pl.playlistId,
@@ -881,7 +881,7 @@ function ChannelExplorerInner({
         </Link>
 
         <div className="flex flex-wrap items-center gap-2">
-          {resolvedApi.apiKey && (
+          {resolvedApi.available && (
             <button
               type="button"
               disabled={isTabLoading || profileLoading}
@@ -1036,7 +1036,7 @@ function ChannelExplorerInner({
             </div>
 
             {/* Save Channel / Target Category Picker */}
-            {(Boolean(resolvedApi.apiKey) || (!savedChannel && Boolean(channelId && profile))) && (
+            {(resolvedApi.available || (!savedChannel && Boolean(channelId && profile))) && (
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <CategorySelectWithCreate
                   selectId="channel-target-category"
@@ -1072,7 +1072,7 @@ function ChannelExplorerInner({
       )}
 
       {/* No API Key Graceful Fallback */}
-      {!resolvedApi.apiKey ? (
+      {!resolvedApi.available ? (
         <div className="surface-card flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl p-6">
           <div className="flex items-start gap-3.5">
             <div

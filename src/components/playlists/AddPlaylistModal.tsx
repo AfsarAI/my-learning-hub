@@ -89,11 +89,11 @@ export function AddPlaylistModal({
 
     // Check duplicate before hitting API
     let fetchedBundle: Awaited<ReturnType<typeof fetchPlaylistWithItems>> | null = null;
-    if (resolvedApi.apiKey) {
+    if (resolvedApi.available) {
       setSyncing(true);
       setError('');
       try {
-        fetchedBundle = await fetchPlaylistWithItems(playlistId, resolvedApi.apiKey);
+        fetchedBundle = await fetchPlaylistWithItems(playlistId, resolvedApi);
       } catch (err) {
         // If user entered a manual title, allow saving even if API fetch fails
         if (!title.trim()) {
@@ -144,7 +144,7 @@ export function AddPlaylistModal({
       onClose={onClose}
       title={editingPlaylist ? t.modals.editPlaylistTitle : t.modals.addPlaylistTitle}
       subtitle={
-        resolvedApi.apiKey && !editingPlaylist
+        resolvedApi.available && !editingPlaylist
           ? 'Paste a YouTube playlist link — videos and durations will load automatically.'
           : 'Paste a YouTube playlist link to save and watch with zero distractions.'
       }
@@ -177,8 +177,8 @@ export function AddPlaylistModal({
 
         <div>
           <label className="mb-1.5 flex items-center justify-between text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-            <span>Playlist Title {resolvedApi.apiKey && !editingPlaylist ? '(optional)' : '(optional)'}</span>
-            {resolvedApi.apiKey && !editingPlaylist && (
+            <span>Playlist Title {resolvedApi.available && !editingPlaylist ? '(optional)' : '(optional)'}</span>
+            {resolvedApi.available && !editingPlaylist && (
               <span className="inline-flex items-center gap-1 text-xs text-emerald-500">
                 <Sparkles className="h-3 w-3" />
                 Auto-fills
@@ -191,7 +191,7 @@ export function AddPlaylistModal({
             onChange={(e) => setTitle(e.target.value)}
             disabled={syncing}
             placeholder={
-              resolvedApi.apiKey && !editingPlaylist
+              resolvedApi.available && !editingPlaylist
                 ? 'Leave empty to use the YouTube title'
                 : 'e.g., Class 10 Science Full Course'
             }
@@ -250,7 +250,7 @@ export function AddPlaylistModal({
               ? 'Loading Videos...'
               : editingPlaylist
                 ? t.common.saveChanges
-                : resolvedApi.apiKey
+                : resolvedApi.available
                   ? t.modals.saveSyncPlaylistBtn
                   : t.modals.savePlaylistBtn}
           </button>

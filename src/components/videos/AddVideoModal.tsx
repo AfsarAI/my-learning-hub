@@ -92,10 +92,10 @@ export function AddVideoModal({
   const extractedId = extractVideoId(urlInput);
 
   const lookupVideoMeta = async (videoId: string, overwriteTitle = false) => {
-    if (!resolvedApi.apiKey) return;
+    if (!resolvedApi.available) return;
     setFetching(true);
     try {
-      const meta = await fetchVideoMetadata(videoId, resolvedApi.apiKey);
+      const meta = await fetchVideoMetadata(videoId, resolvedApi);
       if (!meta) return;
       lastAutoFetchedIdRef.current = videoId;
       setFetchedMeta(meta);
@@ -112,7 +112,7 @@ export function AddVideoModal({
 
   // Auto-fetch official video metadata when pasting any YouTube URL
   useEffect(() => {
-    if (!isOpen || editingVideo || !resolvedApi.apiKey) return;
+    if (!isOpen || editingVideo || !resolvedApi.available) return;
     if (!extractedId || extractedId === lastAutoFetchedIdRef.current) return;
 
     const timer = window.setTimeout(() => {
@@ -121,7 +121,7 @@ export function AddVideoModal({
 
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [extractedId, isOpen, editingVideo, resolvedApi.apiKey]);
+  }, [extractedId, isOpen, editingVideo, resolvedApi]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -136,10 +136,10 @@ export function AddVideoModal({
     }
 
     let meta = fetchedMeta && fetchedMeta.videoId === videoId ? fetchedMeta : null;
-    if (!meta && resolvedApi.apiKey && !editingVideo) {
+    if (!meta && resolvedApi.available && !editingVideo) {
       setFetching(true);
       try {
-        meta = await fetchVideoMetadata(videoId, resolvedApi.apiKey);
+        meta = await fetchVideoMetadata(videoId, resolvedApi);
       } catch {
         // Non-blocking
       } finally {
@@ -216,7 +216,7 @@ export function AddVideoModal({
               disabled={fetching}
               className="input-field flex-1 rounded-lg px-3 py-2 text-sm"
             />
-            {resolvedApi.apiKey && extractedId && (
+            {resolvedApi.available && extractedId && (
               <button
                 type="button"
                 disabled={fetching}
@@ -288,8 +288,8 @@ export function AddVideoModal({
 
         <div>
           <label className="mb-1.5 flex items-center justify-between text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-            <span>Video Title {resolvedApi.apiKey && !editingVideo ? '(auto-filled or custom)' : '(optional)'}</span>
-            {resolvedApi.apiKey && !editingVideo && (
+            <span>Video Title {resolvedApi.available && !editingVideo ? '(auto-filled or custom)' : '(optional)'}</span>
+            {resolvedApi.available && !editingVideo && (
               <span className="inline-flex items-center gap-1 text-xs text-emerald-500">
                 <Sparkles className="h-3 w-3" />
                 Auto-fills
@@ -302,7 +302,7 @@ export function AddVideoModal({
             onChange={(e) => setTitle(e.target.value)}
             disabled={fetching}
             placeholder={
-              resolvedApi.apiKey && !editingVideo
+              resolvedApi.available && !editingVideo
                 ? 'Auto-fills when you paste a link...'
                 : 'e.g., Quadratic Equations One Shot'
             }

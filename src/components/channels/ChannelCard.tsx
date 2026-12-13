@@ -28,7 +28,7 @@ export function ChannelCard({ channel, category, onEdit, onDelete }: ChannelCard
   ].filter(Boolean);
 
   const handleSync = async () => {
-    if (!resolvedApi.apiKey) {
+    if (!resolvedApi.available) {
       toast.info('Add a YouTube Data API v3 key in Settings to sync channel info.');
       return;
     }
@@ -111,7 +111,7 @@ export function ChannelCard({ channel, category, onEdit, onDelete }: ChannelCard
                 )}
               </Link>
 
-              {needsSync && resolvedApi.apiKey && (
+              {needsSync && resolvedApi.available && (
                 <button
                   type="button"
                   onClick={() => void handleSync()}
@@ -160,7 +160,7 @@ export function ChannelCard({ channel, category, onEdit, onDelete }: ChannelCard
             </Link>
 
             <div className="flex items-center gap-0.5">
-              {resolvedApi.apiKey && !needsSync && (
+              {resolvedApi.available && !needsSync && (
                 <button
                   type="button"
                   onClick={() => void handleSync()}
