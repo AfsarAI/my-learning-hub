@@ -264,7 +264,7 @@ export function Header({
         </button>
 
         {/* Subtle Sync Status Pill */}
-        <div data-tour="sync-settings" className="hidden md:flex items-center">
+        <div className="hidden md:flex items-center">
           <SyncStatusPill />
         </div>
 

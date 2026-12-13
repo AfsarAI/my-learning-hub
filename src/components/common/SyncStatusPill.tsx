@@ -25,6 +25,7 @@ export function SyncStatusPill() {
     return (
       <button
         type="button"
+        data-tour="sync-status-pill"
         onClick={() => void signInWithGoogle()}
         disabled={isAuthenticating}
         title="Guest Mode — click to sign in with Google and save to Drive"
@@ -42,6 +43,7 @@ export function SyncStatusPill() {
   if (syncStatus === 'syncing') {
     return (
       <span
+        data-tour="sync-status-pill"
         className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-medium"
         style={{
           borderColor: 'var(--border-subtle)',
@@ -59,6 +61,7 @@ export function SyncStatusPill() {
     return (
       <button
         type="button"
+        data-tour="sync-status-pill"
         onClick={() =>
           void (needsConsentRetry ? retrySignInWithConsent() : handleReconnectDrive())
         }
@@ -90,6 +93,7 @@ export function SyncStatusPill() {
     return (
       <button
         type="button"
+        data-tour="sync-status-pill"
         onClick={() => void syncNow()}
         title={syncError || 'Cloud sync error. Click to retry.'}
         className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-500 transition-colors hover:bg-rose-500/18 cursor-pointer"
@@ -104,6 +108,7 @@ export function SyncStatusPill() {
     return (
       <button
         type="button"
+        data-tour="sync-status-pill"
         onClick={() => void syncNow()}
         title="You have local edits queued in IndexedDB. Click to push to Google Drive now."
         className="hidden sm:inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-500 transition-colors hover:bg-amber-500/18 cursor-pointer"
@@ -118,6 +123,7 @@ export function SyncStatusPill() {
   return (
     <button
       type="button"
+      data-tour="sync-status-pill"
       onClick={() => void syncNow()}
       title="Synced to Google Drive appDataFolder. Click to sync now."
       className="hidden sm:inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors hover:opacity-85 cursor-pointer"

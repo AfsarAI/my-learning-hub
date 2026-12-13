@@ -428,6 +428,7 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
           <div className="pt-2.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
             <NavLink
               to="/settings"
+              data-tour={!isMobile ? 'sidebar-settings' : undefined}
               onClick={isMobile ? onCloseMobile : undefined}
               title={isCollapsed ? 'Settings' : undefined}
               className={({ isActive }) =>

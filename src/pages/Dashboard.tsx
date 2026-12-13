@@ -172,10 +172,10 @@ export function Dashboard() {
             <KeyRound className="h-4 w-4 shrink-0 text-amber-500" />
             <span className="text-[15px] leading-snug">{t.home.apiStripText}</span>
           </div>
-          <div className="flex items-center gap-2 shrink-0 ml-auto">
+          <div className="flex items-center gap-3 shrink-0 ml-auto">
             <Link
               to="/settings?tab=youtube-api"
-              className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1 text-xs sm:text-sm font-semibold text-zinc-950 transition-opacity hover:opacity-90"
+              className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1 text-xs sm:text-sm font-semibold text-zinc-950 transition-opacity hover:opacity-90 whitespace-nowrap"
             >
               {t.home.apiStripCta}
             </Link>
@@ -183,7 +183,7 @@ export function Dashboard() {
               type="button"
               onClick={handleDismissSessionStrip}
               aria-label={t.common.dismiss}
-              className="rounded-md p-1 hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
               style={{ color: 'var(--text-muted)' }}
             >
               <X className="h-4 w-4" />
@@ -206,7 +206,7 @@ export function Dashboard() {
               'radial-gradient(circle at 92% 20%, rgba(244, 63, 94, 0.10), transparent 52%), var(--bg-surface)',
           }}
         >
-          <div className="flex items-start gap-3.5 pr-6">
+          <div className="flex items-start gap-3.5 pr-10 sm:pr-0">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-rose-600/12 text-rose-500 border border-rose-500/25">
               <Sparkles className="h-5 w-5" />
             </div>
@@ -220,10 +220,10 @@ export function Dashboard() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-3 shrink-0">
             <Link
               to="/settings?tab=youtube-api"
-              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold"
+              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold whitespace-nowrap"
             >
               <KeyRound className="h-4 w-4" />
               {t.home.apiWelcomeCta}
@@ -232,7 +232,7 @@ export function Dashboard() {
               type="button"
               onClick={handleDismissWelcomeBanner}
               aria-label={t.common.dismiss}
-              className="absolute right-3 top-3 rounded-lg p-1.5 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              className="absolute right-3.5 top-3.5 sm:static inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-black/8 dark:hover:bg-white/10 cursor-pointer"
               style={{ color: 'var(--text-muted)' }}
             >
               <X className="h-4 w-4" />

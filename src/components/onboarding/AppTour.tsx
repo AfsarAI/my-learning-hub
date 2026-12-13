@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  Cloud,
   Compass,
   FolderKanban,
   Flame,
@@ -92,19 +93,38 @@ export function AppTour() {
     },
     {
       id: 'streaks-analytics',
-      selector: '[data-tour="account-menu-trigger"]',
+      selector: '[data-tour="study-dashboard-link"]',
+      fallbackSelector: '[data-tour="account-menu-trigger"]',
       title: t.tour.steps.streaksAnalytics.title,
       description: t.tour.steps.streaksAnalytics.description,
       hint: t.tour.steps.streaksAnalytics.hint,
       icon: Flame,
     },
     {
-      id: 'sync-settings',
-      selector: '[data-tour="sync-settings"]',
+      id: 'sync-status',
+      selector: '[data-tour="sync-status-pill"]',
       fallbackSelector: '[data-tour="account-menu-trigger"]',
-      title: t.tour.steps.syncSettings.title,
-      description: t.tour.steps.syncSettings.description,
-      hint: t.tour.steps.syncSettings.hint,
+      title:
+        authMode === 'guest'
+          ? t.tour.steps.syncStatusGuest.title
+          : t.tour.steps.syncStatusAuth.title,
+      description:
+        authMode === 'guest'
+          ? t.tour.steps.syncStatusGuest.description
+          : t.tour.steps.syncStatusAuth.description,
+      hint:
+        authMode === 'guest'
+          ? t.tour.steps.syncStatusGuest.hint
+          : t.tour.steps.syncStatusAuth.hint,
+      icon: authMode === 'guest' ? Compass : Cloud,
+    },
+    {
+      id: 'settings',
+      selector: '[data-tour="sidebar-settings"]',
+      fallbackSelector: '[data-tour="account-menu-trigger"]',
+      title: t.tour.steps.settings.title,
+      description: t.tour.steps.settings.description,
+      hint: t.tour.steps.settings.hint,
       icon: Settings2,
     },
   ];
@@ -382,7 +402,7 @@ export function AppTour() {
                   >
                     {tf(t.tour.stepOf, { current: stepIndex + 1, total: tourSteps.length })}
                   </span>
-                  {authMode === 'guest' && stepIndex === tourSteps.length - 1 && (
+                  {authMode === 'guest' && currentStep.id === 'sync-status' && (
                     <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-500">
                       {t.header.guestExplorer}
                     </span>

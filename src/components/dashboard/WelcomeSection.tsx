@@ -38,6 +38,7 @@ export function WelcomeSection() {
 
       <Link
         to="/dashboard"
+        data-tour="study-dashboard-link"
         className="inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs sm:text-sm font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/6"
         style={{
           backgroundColor: 'var(--bg-surface)',

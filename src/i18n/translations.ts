@@ -58,10 +58,43 @@ const en = {
     evening: 'Good evening',
   },
   auth: {
-    badge: 'Saved in your browser • Syncs to your Google Drive',
+    badge: '100% Free & Private • Saved in Browser & Google Drive',
     title: 'Your calm YouTube study space',
     subtitle:
       'Save your study playlists, videos, and teachers in one clean place. No distracting home feed or random suggestions.',
+    heroHeadline: "Study from YouTube's best teachers — without losing hours to Shorts & recommendations.",
+    heroMotive:
+      "YouTube has the world's best free courses for school, college, coding, and competitive exams — yet its feed is built to steal your attention. My Learning Hub turns YouTube into your calm study desk where you only see the subjects, playlists, and teachers you choose.",
+    featuresTitle: 'What you can do inside',
+    feature1Title: 'Distraction-Free Player & Notes',
+    feature1Desc:
+      'Watch lectures with zero Shorts or random recommendations, Cinema Ambient Mode, Zen Focus, study notes, and exact-second Resume Watching.',
+    feature2Title: 'Custom Subjects & Channel Explorer',
+    feature2Desc:
+      'Organize Math, Exams, Coding, or Design in custom folders, and browse your favorite teachers’ latest videos and playlists in-app with Shorts hidden.',
+    feature3Title: 'Study Dashboard & Streaks',
+    feature3Desc:
+      'Track real daily study hours, grow consistency on a GitHub-style study heatmap, and monitor lesson completion across every course.',
+    feature4Title: '100% Free, Private & Synced to Drive',
+    feature4Desc:
+      'Zero subscriptions, zero ads, and no external database. Everything stays locally in your browser and privately syncs to your own Google Drive.',
+    compareTitle: 'Normal YouTube vs. My Learning Hub',
+    compareYtHeader: 'Normal YouTube',
+    compareMlhHeader: 'My Learning Hub',
+    compareRow1Yt: 'Endless home feed, Shorts & viral distractions',
+    compareRow1Mlh: 'Only the subjects, playlists & teachers you choose',
+    compareRow2Yt: 'Clickbait sidebar tempting you off-topic',
+    compareRow2Mlh: 'Related lessons strictly from your saved study library',
+    compareRow3Yt: 'Lost lecture timestamps & scattered notes',
+    compareRow3Mlh: 'Auto-resumes 5s before pause + time-stamped notes',
+    compareRow4Yt: 'No idea how consistently you studied',
+    compareRow4Mlh: 'Daily study streaks, watch hours & completion progress',
+    stepsTitle: 'How it works in 30 seconds',
+    step1Title: 'Sign in with Google or Try as Guest',
+    step2Title: 'Add your favorite teachers, playlists & subjects',
+    step3Title: 'Study calmly, take notes & grow your streak',
+    loginCardTitle: 'Open your study desk',
+    loginCardSub: 'Sign in once to sync quietly with your private Google Drive, or explore freely as a Guest.',
     highlightZero: 'No Distracting Feeds',
     highlightSync: 'Syncs With Your Google Drive',
     highlightPrivate: '100% Private — Only You See Your Data',
@@ -316,14 +349,26 @@ const en = {
       streaksAnalytics: {
         title: 'Track Your Study Streak',
         description:
-          'Open your Profile menu or "Study Dashboard" to see how many hours you studied, your daily streak, and resume right where you stopped.',
+          'Click "Study Dashboard" here anytime (or open it from the left menu) to view daily study hours, your consistency heatmap, and resume right where you paused.',
         hint: 'Tracks your real watch time automatically',
       },
-      syncSettings: {
+      syncStatusAuth: {
+        title: 'Live Google Drive Sync',
+        description:
+          'This pill shows your private Google Drive backup status. Everything auto-saves in your browser and syncs to Drive — click here anytime for an instant manual sync.',
+        hint: 'Stored privately in your own Google Drive app folder',
+      },
+      syncStatusGuest: {
+        title: 'Guest Mode (Temporary Tab)',
+        description:
+          'You are currently exploring in Guest Mode, so your changes stay only in this browser tab. Click this pill anytime to sign in with Google and save everything permanently.',
+        hint: 'Sign in with Google whenever you want permanent Drive sync',
+      },
+      settings: {
         title: 'Settings, Language & Free API Key',
         description:
-          'Change your theme, switch between English / Hindi / Hinglish, set daily study reminders, or add your free YouTube API key inside Settings.',
-        hint: 'Your Google Drive keeps everything backed up',
+          'Open Settings from the bottom of the left sidebar — OR click your Profile icon in the top-right corner → Settings — to switch Dark/Light theme, pick English / हिन्दी / Hinglish, set study reminders, or add your free YouTube API key.',
+        hint: 'Look at the bottom of the left sidebar (or Profile menu on mobile)',
       },
     },
   },
@@ -448,10 +493,43 @@ const hi: TranslationDict = {
     evening: 'शुभ संध्या',
   },
   auth: {
-    badge: 'आपके ब्राउज़र में सेव • Google Drive से सिंक',
+    badge: '100% मुफ्त और प्राइवेट • ब्राउज़र व Google Drive में सुरक्षित',
     title: 'बिना भटकाव वाला YouTube स्टडी स्पेस',
     subtitle:
       'अपनी पढ़ाई की प्लेलिस्ट, वीडियो और टीचर्स को एक साफ जगह पर रखें। कोई बेकार वीडियो फ़ीड या भटकाव नहीं।',
+    heroHeadline: 'YouTube के बेस्ट टीचर्स से पढ़ें — Shorts और बेकार सुझावों में समय गंवाए बिना।',
+    heroMotive:
+      'स्कूल, कॉलेज, कोडिंग और प्रतियोगी परीक्षाओं के सबसे अच्छे मुफ्त कोर्स YouTube पर हैं — लेकिन इसका फ़ीड आपका ध्यान भटकाने के लिए बनाया गया है। My Learning Hub इसे आपकी शांत स्टडी टेबल में बदल देता है जहाँ सिर्फ आपके चुने हुए विषय, प्लेलिस्ट और टीचर्स दिखते हैं।',
+    featuresTitle: 'यहाँ आप क्या कर सकते हैं',
+    feature1Title: 'ध्यान भटकाव-मुक्त प्लेयर और नोट्स',
+    feature1Desc:
+      'बिना Shorts या बेकार सुझावों के लेक्चर देखें, Cinema Ambient Mode, Zen Focus, टाइम-स्टैम्प नोट्स और वहीं से वीडियो फिर शुरू करने की सुविधा पाएं।',
+    feature2Title: 'खुद के विषय और चैनल एक्सप्लोरर',
+    feature2Desc:
+      'Maths, Exams, Coding या Design के लिए अपने फ़ोल्डर बनाएं और ऐप के अंदर ही अपने पसंदीदा टीचर्स के नए वीडियो व प्लेलिस्ट देखें — Shorts अपने आप छिपे रहते हैं।',
+    feature3Title: 'स्टडी डैशबोर्ड और डेली स्ट्रीक',
+    feature3Desc:
+      'अपनी रोज़ की पढ़ाई का समय देखें, 20-सप्ताह के हीटमैप पर अपनी निरंतरता बढ़ाएं और हर कोर्स की पूरी प्रगति ट्रैक करें।',
+    feature4Title: '100% मुफ्त, प्राइवेट और Drive सिंक',
+    feature4Desc:
+      'कोई सब्सक्रिप्शन नहीं, कोई विज्ञापन नहीं और कोई बाहरी डेटाबेस नहीं। सब कुछ आपके ब्राउज़र में और आपके निजी Google Drive में सुरक्षित रहता है।',
+    compareTitle: 'आम YouTube बनाम My Learning Hub',
+    compareYtHeader: 'आम YouTube',
+    compareMlhHeader: 'My Learning Hub',
+    compareRow1Yt: 'खत्म न होने वाला होम फ़ीड, Shorts और भटकाव',
+    compareRow1Mlh: 'सिर्फ आपके चुने हुए विषय, प्लेलिस्ट और टीचर्स',
+    compareRow2Yt: 'ध्यान भटकाने वाले साइडबार सुझाव',
+    compareRow2Mlh: 'सिर्फ आपकी सेव की हुई पढ़ाई से जुड़े अगले पाठ',
+    compareRow3Yt: 'वीडियो का टाइम भूल जाना और बिखरे नोट्स',
+    compareRow3Mlh: 'जहाँ रोका था उससे 5 सेकंड पहले ऑटो-रिज़्यूम + नोट्स',
+    compareRow4Yt: 'पढ़ाई की नियमितता का कोई हिसाब नहीं',
+    compareRow4Mlh: 'रोज़ाना स्ट्रीक, पढ़ाई के घंटे और कोर्स प्रगति',
+    stepsTitle: '30 सेकंड में कैसे शुरू करें',
+    step1Title: 'Google से साइन इन करें या Guest मोड आज़माएं',
+    step2Title: 'अपने पसंदीदा टीचर्स, प्लेलिस्ट और विषय जोड़ें',
+    step3Title: 'शांति से पढ़ें, नोट्स लिखें और स्ट्रीक बढ़ाएं',
+    loginCardTitle: 'अपनी स्टडी डेस्क खोलें',
+    loginCardSub: 'अपने निजी Google Drive से बैकअप जोड़ने के लिए साइन इन करें, या Guest बनकर अभी आज़माएं।',
     highlightZero: 'कोई भटकाव वाला फ़ीड नहीं',
     highlightSync: 'Google Drive पर सुरक्षित सिंक',
     highlightPrivate: '100% प्राइवेट — सिर्फ आपका डेटा',
@@ -704,14 +782,26 @@ const hi: TranslationDict = {
       streaksAnalytics: {
         title: 'अपनी स्ट्रीक और समय देखें',
         description:
-          'प्रोफाइल मेनू या "स्टडी डैशबोर्ड" खोलें — देखें आपने कितने घंटे पढ़ाई की, आपकी स्ट्रीक कितनी है, और वीडियो वहीं से शुरू करें जहाँ छोड़ा था।',
+          'यहाँ "स्टडी डैशबोर्ड" बटन पर क्लिक करें (या बाईं तरफ के मेनू से खोलें) — देखें आपने कितने घंटे पढ़ाई की, आपकी स्ट्रीक और जहाँ वीडियो रोका था वहीं से शुरू करें।',
         hint: 'पढ़ाई का असली समय अपने आप जुड़ता है',
       },
-      syncSettings: {
+      syncStatusAuth: {
+        title: 'लाइव Google Drive सिंक',
+        description:
+          'यह बैज आपके निजी Google Drive बैकअप की स्थिति दिखाता है। सब कुछ अपने आप सेव होता है — तुरंत मैनुअल सिंक के लिए कभी भी यहाँ क्लिक करें।',
+        hint: 'सिर्फ आपके निजी Google Drive ऐप फ़ोल्डर में सुरक्षित रहता है',
+      },
+      syncStatusGuest: {
+        title: 'Guest Mode (अस्थायी टैब)',
+        description:
+          'आप अभी Guest Mode में हैं, इसलिए बदलाव सिर्फ इसी टैब तक रहेंगे। सब कुछ हमेशा के लिए Google Drive में सेव करने के लिए इस पर क्लिक करके साइन इन करें।',
+        hint: 'हमेशा के लिए सेव करने हेतु कभी भी Google से साइन इन करें',
+      },
+      settings: {
         title: 'सेटिंग्स, भाषा और मुफ्त API Key',
         description:
-          'सेटिंग्स में थीम बदलें, English / हिन्दी / Hinglish चुनें, रोज़ की पढ़ाई का रिमाइंडर लगाएं, या अपनी मुफ्त YouTube API key जोड़ें।',
-        hint: 'आपका Google Drive डेटा सुरक्षित रखता है',
+          'आप दो जगहों से Settings खोल सकते हैं: बाईं साइडबार में सबसे नीचे "सेटिंग्स" दबाएं — या ऊपर दाईं तरफ अपनी प्रोफ़ाइल आइकन → सेटिंग्स खोलें। यहाँ थीम, भाषा (English / हिन्दी / Hinglish), स्टडी रिमाइंडर या अपनी मुफ्त YouTube API key जोड़ सकते हैं।',
+        hint: 'बाईं साइडबार के नीचे (या ऊपर दाईं प्रोफ़ाइल मेनू में)',
       },
     },
   },
@@ -833,10 +923,43 @@ const hinglish: TranslationDict = {
     evening: 'Good evening',
   },
   auth: {
-    badge: 'Browser mein saved • Google Drive se synced',
+    badge: '100% Free & Private • Browser aur Google Drive mein saved',
     title: 'Aapka shant YouTube study space',
     subtitle:
       'Apni padhai ki playlists, videos aur teachers ko ek saaf jagah save karein. Koi time-waste feed ya Shorts distraction nahi.',
+    heroHeadline: 'YouTube ke best teachers se padhein — bina Shorts aur faltu suggestions mein ghanton waste kiye.',
+    heroMotive:
+      'School, college, coding aur exams ke liye sabse behtareen free lectures YouTube par hain — lekin uska algorithm aapka dhyan bhatkane ke liye bana hai. My Learning Hub aapke liye ek shant study desk banata hai jahan sirf aapke chune hue subjects, playlists aur teachers dikhte hain.',
+    featuresTitle: 'Is app mein kya-kya milta hai',
+    feature1Title: 'Distraction-Free Player & Notes',
+    feature1Desc:
+      'Zero Shorts aur bina random suggestions ke lectures dekhein. Cinema Ambient Mode, Zen Focus, time-stamped notes aur exact-second Resume Watching ke saath.',
+    feature2Title: 'Apne Subjects & Channel Explorer',
+    feature2Desc:
+      'Math, Exams, Coding ya Design ke alag folders banayein aur app ke andar hi apne favorite teachers ke naye videos aur playlists dekhein — Shorts automatic hide rehte hain.',
+    feature3Title: 'Study Dashboard & Daily Streaks',
+    feature3Desc:
+      'Roz ki asli padhai ke ghante dekhein, GitHub-style heatmap par apni consistency track karein aur har playlist ki completion progress dekhein.',
+    feature4Title: '100% Free, Private & Google Drive Sync',
+    feature4Desc:
+      'Koi subscription nahi, koi ads nahi, aur koi external database nahi. Sab kuch aapke browser aur aapke private Google Drive mein safe rehta hai.',
+    compareTitle: 'Normal YouTube vs. My Learning Hub',
+    compareYtHeader: 'Normal YouTube',
+    compareMlhHeader: 'My Learning Hub',
+    compareRow1Yt: 'Endless home feed, Shorts aur viral distractions',
+    compareRow1Mlh: 'Sirf aapke chune hue subjects, playlists aur teachers',
+    compareRow2Yt: 'Clickbait sidebar jo topic se bhatka de',
+    compareRow2Mlh: 'Video ke paas sirf aapke saved lessons',
+    compareRow3Yt: 'Video timestamp bhool jana aur bikhre notes',
+    compareRow3Mlh: 'Pause se 5 second pehle auto-resume + quick notes',
+    compareRow4Yt: 'Kitni regular padhai ki — koi hisaab nahi',
+    compareRow4Mlh: 'Daily study streaks, watch hours aur progress tracking',
+    stepsTitle: '30 second mein kaise shuru karein',
+    step1Title: 'Google se Sign In karein ya Guest try karein',
+    step2Title: 'Apne favorite teachers, playlists & subjects add karein',
+    step3Title: 'Shanti se padhein, notes banayein aur streak badhayein',
+    loginCardTitle: 'Apni study desk kholein',
+    loginCardSub: 'Apne private Google Drive se backup rakhne ke liye sign in karein, ya bina login Guest Mode mein try karein.',
     highlightZero: 'No Distracting Feeds',
     highlightSync: 'Google Drive Par Safe Sync',
     highlightPrivate: '100% Private — Sirf Aapka Data',
@@ -1089,14 +1212,26 @@ const hinglish: TranslationDict = {
       streaksAnalytics: {
         title: 'Apni Study Streak Track Karein',
         description:
-          'Profile menu ya "Study Dashboard" kholein — dekhein aapne kitne ghante padhai ki, aapki daily streak kya hai, aur jahan video chhoda tha wahin se resume karein.',
+          'Yahan "Study Dashboard" par click karein (ya left menu se kholein) — dekhein aapne kitne ghante padhai ki, aapki consistency heatmap aur jahan video chhoda tha wahin se resume karein.',
         hint: 'Aapka asli watch time automatic save hota hai',
       },
-      syncSettings: {
+      syncStatusAuth: {
+        title: 'Live Google Drive Sync',
+        description:
+          'Yeh pill aapka private Google Drive backup status dikhata hai. Sab browser aur Drive mein auto-save hota hai — instant manual sync ke liye kabhi bhi click karein.',
+        hint: 'Aapke private Google Drive app folder mein safe rehta hai',
+      },
+      syncStatusGuest: {
+        title: 'Guest Mode (Temporary Tab)',
+        description:
+          'Abhi aap Guest Mode mein try kar rahe hain, isliye changes sirf is tab mein rahenge. Sab kuch hamesha ke liye save karne ke liye is pill par click karke Google se Sign In karein.',
+        hint: 'Permanent Drive backup ke liye kabhi bhi Google Sign In karein',
+      },
+      settings: {
         title: 'Settings, Bhasha aur Free API Key',
         description:
-          'Settings mein theme badlein, English / Hindi / Hinglish select karein, daily study reminders lagayein, ya apni free YouTube API key add karein.',
-        hint: 'Aapka Google Drive sab kuch safe backup rakhta hai',
+          'Aap 2 jagah se Settings khol sakte hain: left sidebar ke bottom mein "Settings" dabayein — YA top-right Profile icon → Settings kholein. Yahan Dark/Light theme, English / हिन्दी / Hinglish bhasha, daily study reminders aur apni free YouTube API key set karein.',
+        hint: 'Left sidebar ke neeche (ya mobile par top-right Profile menu mein)',
       },
     },
   },
