@@ -1,6 +1,7 @@
 import { CheckCircle2, Loader2, Radio, RefreshCw, Sparkles } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
+import { useLanguage } from '../../context/LanguageContext';
 import { useLearning } from '../../context/LearningContext';
 import { resolveAndFetchChannel } from '../../services/youtubeApiService';
 import type { Channel, ChannelDetails } from '../../types';
@@ -23,6 +24,7 @@ export function ChannelModal({
   editingChannel,
 }: ChannelModalProps) {
   const { sortedCategories, resolvedApi, addChannel, updateChannel } = useLearning();
+  const { t } = useLanguage();
   const [name, setName] = useState('');
   const [channelUrl, setChannelUrl] = useState('');
   const [categoryId, setCategoryId] = useState('');
@@ -216,21 +218,21 @@ export function ChannelModal({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={editingChannel ? 'Edit Channel' : 'Add YouTube Channel'}
+      title={editingChannel ? t.modals.editChannelTitle : t.modals.addChannelTitle}
       subtitle={
         resolvedApi.apiKey
-          ? 'Paste any YouTube channel URL or @handle — avatar, banner, stats, and uploads auto-sync in 1 API unit.'
-          : 'Save trusted educational channels without subscribing to noisy feeds.'
+          ? 'Paste a channel link or @handle — logo, stats, and videos load automatically.'
+          : 'Save your favorite teachers without seeing noisy home feeds.'
       }
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label className="mb-1.5 flex items-center justify-between text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+          <label className="mb-1.5 flex items-center justify-between text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
             <span>Channel URL, @handle, or ID *</span>
             {resolvedApi.apiKey && (
-              <span className="inline-flex items-center gap-1 text-[11px] text-emerald-500">
+              <span className="inline-flex items-center gap-1 text-xs text-emerald-500">
                 <Sparkles className="h-3 w-3" />
-                Auto-fetches via API
+                Auto-fills
               </span>
             )}
           </label>
@@ -318,8 +320,8 @@ export function ChannelModal({
         )}
 
         <div>
-          <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-            Channel Name {resolvedApi.apiKey && !editingChannel ? '(auto-filled or override)' : '*'}
+          <label className="mb-1.5 block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+            Channel Name {resolvedApi.apiKey && !editingChannel ? '(auto-filled or custom)' : '*'}
           </label>
           <input
             type="text"
@@ -330,40 +332,40 @@ export function ChannelModal({
             }}
             placeholder={
               resolvedApi.apiKey && !editingChannel
-                ? 'Auto-filled from YouTube or enter custom name...'
-                : 'e.g., Kunal Kushwaha, Abdul Bari, 3Blue1Brown'
+                ? 'Auto-fills from YouTube or type a name...'
+                : 'e.g., Khan Academy, Physics Wallah, 3Blue1Brown'
             }
-            className="input-field w-full rounded-lg px-3 py-2 text-sm"
+            className="input-field w-full rounded-lg px-3 py-2 text-[15px]"
           />
         </div>
 
         <div>
-          <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-            Category *
+          <label className="mb-1.5 block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+            {t.modals.categoryLabel}
           </label>
           <CategorySelectWithCreate
             value={categoryId}
             onChange={setCategoryId}
             disabled={fetchingMeta}
-            selectAriaLabel="Channel category"
+            selectAriaLabel="Channel subject"
           />
         </div>
 
         <div>
-          <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-            Notes / Description (optional)
+          <label className="mb-1.5 block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+            Notes (optional)
           </label>
           <textarea
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             rows={2}
-            placeholder="What subjects this channel teaches best..."
-            className="input-field w-full rounded-lg px-3 py-2 text-sm resize-none"
+            placeholder="Which topics this teacher explains best..."
+            className="input-field w-full rounded-lg px-3 py-2 text-[15px] resize-none"
           />
         </div>
 
         {error && (
-          <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-500">
+          <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-500">
             {error}
           </p>
         )}
@@ -372,17 +374,17 @@ export function ChannelModal({
           <button
             type="button"
             onClick={onClose}
-            className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium cursor-pointer"
+            className="btn-secondary rounded-lg px-4 py-2 text-sm font-medium cursor-pointer"
           >
-            Cancel
+            {t.common.cancel}
           </button>
           <button
             type="submit"
             disabled={fetchingMeta}
-            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer disabled:opacity-60"
+            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold cursor-pointer disabled:opacity-60"
           >
             {fetchingMeta && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            {editingChannel ? 'Save Changes' : 'Save Channel'}
+            {editingChannel ? t.common.saveChanges : t.modals.saveChannelBtn}
           </button>
         </div>
       </form>

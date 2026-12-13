@@ -20,7 +20,9 @@ import {
 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { useLanguage } from '../../context/LanguageContext';
 import { useLearning } from '../../context/LearningContext';
+import { LanguageSwitcher } from '../common/LanguageSwitcher';
 import { SyncStatusPill } from '../common/SyncStatusPill';
 
 interface HeaderProps {
@@ -41,6 +43,7 @@ export function Header({
   onOpenAddChannel,
 }: HeaderProps) {
   const { authMode, user, isAuthenticating, signInWithGoogle, exitGuestMode, signOut } = useAuth();
+  const { t } = useLanguage();
   const {
     firstName,
     setCommandPaletteOpen,
@@ -153,13 +156,13 @@ export function Header({
                 className="whitespace-nowrap text-sm sm:text-[15px] font-semibold tracking-tight"
                 style={{ color: 'var(--text-primary)' }}
               >
-                My Learning Hub
+                {t.common.appName}
               </span>
               <span
-                className="hidden md:block whitespace-nowrap text-[10px]"
+                className="hidden md:block whitespace-nowrap text-[11px]"
                 style={{ color: 'var(--text-muted)' }}
               >
-                Distraction-free YouTube
+                {t.common.tagline}
               </span>
             </div>
           </Link>
@@ -188,11 +191,11 @@ export function Header({
             ref={desktopSearchInputRef}
             id="header-search-input"
             name="headerSearch"
-            aria-label="Search your library or YouTube"
+            aria-label={t.header.searchPlaceholder}
             type="text"
             value={headerSearch}
             onChange={(e) => setHeaderSearch(e.target.value)}
-            placeholder="Search your library or YouTube..."
+            placeholder={t.header.searchPlaceholder}
             className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm focus:outline-none"
             style={{ color: 'var(--text-primary)' }}
           />
@@ -275,7 +278,7 @@ export function Header({
             className="btn-primary inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Add</span>
+            <span className="hidden sm:inline">{t.header.add}</span>
             <ChevronDown className="h-3 w-3 opacity-70" />
           </button>
 
@@ -287,7 +290,7 @@ export function Header({
                 exit={{ opacity: 0, y: 4, scale: 0.97 }}
                 transition={{ duration: 0.14 }}
                 role="menu"
-                className="surface-card absolute right-0 mt-2 w-52 rounded-xl p-1.5 shadow-2xl z-50 space-y-0.5"
+                className="surface-card absolute right-0 mt-2 w-60 rounded-xl p-1.5 shadow-2xl z-50 space-y-0.5"
               >
                 <button
                   type="button"
@@ -296,14 +299,14 @@ export function Header({
                     setAddMenuOpen(false);
                     onOpenAddPlaylist();
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/8 cursor-pointer"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/8 cursor-pointer"
                   style={{ color: 'var(--text-primary)' }}
                 >
                   <ListVideo className="h-4 w-4 text-rose-500 shrink-0" />
                   <div>
-                    <p className="font-semibold">Add Playlist</p>
-                    <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      Sync full course queue
+                    <p className="font-semibold">{t.header.addPlaylist}</p>
+                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                      {t.header.addPlaylistDesc}
                     </p>
                   </div>
                 </button>
@@ -315,14 +318,14 @@ export function Header({
                     setAddMenuOpen(false);
                     onOpenAddVideo();
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/8 cursor-pointer"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/8 cursor-pointer"
                   style={{ color: 'var(--text-primary)' }}
                 >
                   <PlaySquare className="h-4 w-4 text-emerald-500 shrink-0" />
                   <div>
-                    <p className="font-semibold">Add Video</p>
-                    <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      Single lecture or tutorial
+                    <p className="font-semibold">{t.header.addVideo}</p>
+                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                      {t.header.addVideoDesc}
                     </p>
                   </div>
                 </button>
@@ -334,14 +337,14 @@ export function Header({
                     setAddMenuOpen(false);
                     onOpenAddChannel();
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/8 cursor-pointer"
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/8 cursor-pointer"
                   style={{ color: 'var(--text-primary)' }}
                 >
                   <Tv className="h-4 w-4 text-amber-500 shrink-0" />
                   <div>
-                    <p className="font-semibold">Add Channel</p>
-                    <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      Explore creator in-app
+                    <p className="font-semibold">{t.header.addChannel}</p>
+                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                      {t.header.addChannelDesc}
                     </p>
                   </div>
                 </button>
@@ -370,28 +373,32 @@ export function Header({
               <User className="h-3.5 w-3.5 opacity-80" />
             )}
             <span className="hidden xl:inline max-w-[90px] truncate">
-              {authMode === 'guest' ? 'Guest' : firstName}
+              {authMode === 'guest' ? t.common.guest : firstName}
             </span>
             <ChevronDown className="h-3 w-3 opacity-60" />
           </button>
 
           {accountMenuOpen && (
             <div
-              className="surface-card absolute right-0 mt-2 w-60 rounded-xl p-1.5 shadow-2xl z-50"
+              className="surface-card absolute right-0 mt-2 w-68 rounded-xl p-1.5 shadow-2xl z-50"
               role="menu"
             >
               <div
                 className="border-b px-2.5 py-2"
                 style={{ borderColor: 'var(--border-subtle)' }}
               >
-                <p className="truncate text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {authMode === 'guest' ? 'Guest Explorer' : firstName}
+                <p className="truncate text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {authMode === 'guest' ? t.header.guestExplorer : firstName}
                 </p>
-                <p className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                <p className="truncate text-xs" style={{ color: 'var(--text-muted)' }}>
                   {authMode === 'guest'
-                    ? 'Temporary session — data not synced'
-                    : user?.email || 'Signed in with Google'}
+                    ? t.header.guestSubtitle
+                    : user?.email || t.header.signedInWithGoogle}
                 </p>
+              </div>
+
+              <div className="border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+                <LanguageSwitcher variant="dropdown" />
               </div>
 
               <div className="py-1 space-y-0.5">
@@ -401,12 +408,12 @@ export function Header({
                     setAccountMenuOpen(false);
                     navigate('/dashboard');
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition-colors hover:bg-black/5 dark:hover:bg-white/6 cursor-pointer"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm font-semibold transition-colors hover:bg-black/5 dark:hover:bg-white/6 cursor-pointer"
                   style={{ color: 'var(--text-primary)' }}
                   role="menuitem"
                 >
-                  <BarChart3 className="h-3.5 w-3.5 text-rose-500" />
-                  Study Dashboard
+                  <BarChart3 className="h-4 w-4 text-rose-500" />
+                  {t.nav.studyDashboard}
                 </button>
 
                 <div
@@ -423,11 +430,11 @@ export function Header({
                         setAccountMenuOpen(false);
                         void signInWithGoogle();
                       }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-semibold text-amber-500 transition-colors hover:bg-amber-500/12 cursor-pointer disabled:opacity-60"
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-semibold text-amber-500 transition-colors hover:bg-amber-500/12 cursor-pointer disabled:opacity-60"
                       role="menuitem"
                     >
-                      <LogIn className="h-3.5 w-3.5" />
-                      Sign in with Google
+                      <LogIn className="h-4 w-4" />
+                      {t.header.signInGoogle}
                     </button>
                     <button
                       type="button"
@@ -435,11 +442,11 @@ export function Header({
                         setAccountMenuOpen(false);
                         exitGuestMode();
                       }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-rose-500 transition-colors hover:bg-rose-500/10 cursor-pointer"
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-medium text-rose-500 transition-colors hover:bg-rose-500/10 cursor-pointer"
                       role="menuitem"
                     >
-                      <LogOut className="h-3.5 w-3.5" />
-                      Exit Guest Mode
+                      <LogOut className="h-4 w-4" />
+                      {t.header.exitGuest}
                     </button>
                     <div
                       className="my-1 border-t"
@@ -454,12 +461,12 @@ export function Header({
                     setAccountMenuOpen(false);
                     navigate('/settings');
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-black/5 dark:hover:bg-white/6 cursor-pointer"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors hover:bg-black/5 dark:hover:bg-white/6 cursor-pointer"
                   style={{ color: 'var(--text-secondary)' }}
                   role="menuitem"
                 >
-                  <Settings className="h-3.5 w-3.5" />
-                  Settings
+                  <Settings className="h-4 w-4" />
+                  {t.nav.settings}
                 </button>
 
                 <button
@@ -468,12 +475,12 @@ export function Header({
                     setAccountMenuOpen(false);
                     openTour();
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-black/5 dark:hover:bg-white/6 cursor-pointer"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors hover:bg-black/5 dark:hover:bg-white/6 cursor-pointer"
                   style={{ color: 'var(--text-secondary)' }}
                   role="menuitem"
                 >
-                  <Compass className="h-3.5 w-3.5" />
-                  Replay App Tour
+                  <Compass className="h-4 w-4" />
+                  {t.header.replayTour}
                 </button>
 
                 <button
@@ -482,13 +489,13 @@ export function Header({
                     setAccountMenuOpen(false);
                     setShortcutsOpen(true);
                   }}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-black/5 dark:hover:bg-white/6 cursor-pointer"
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors hover:bg-black/5 dark:hover:bg-white/6 cursor-pointer"
                   style={{ color: 'var(--text-secondary)' }}
                   role="menuitem"
                 >
                   <span className="flex items-center gap-2">
-                    <Keyboard className="h-3.5 w-3.5" />
-                    Keyboard Shortcuts
+                    <Keyboard className="h-4 w-4" />
+                    {t.header.shortcuts}
                   </span>
                   <kbd
                     className="font-mono-stats rounded border px-1 py-0.5 text-[10px]"
@@ -510,11 +517,11 @@ export function Header({
                         setAccountMenuOpen(false);
                         signOut();
                       }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-rose-500 transition-colors hover:bg-rose-500/10 cursor-pointer"
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-medium text-rose-500 transition-colors hover:bg-rose-500/10 cursor-pointer"
                       role="menuitem"
                     >
-                      <LogOut className="h-3.5 w-3.5" />
-                      Sign Out
+                      <LogOut className="h-4 w-4" />
+                      {t.header.signOut}
                     </button>
                   </>
                 )}
@@ -547,7 +554,7 @@ export function Header({
               type="text"
               value={headerSearch}
               onChange={(e) => setHeaderSearch(e.target.value)}
-              placeholder="Search your library or YouTube..."
+              placeholder={t.header.searchPlaceholder}
               className="min-w-0 flex-1 bg-transparent text-sm focus:outline-none"
               style={{ color: 'var(--text-primary)' }}
             />
@@ -556,7 +563,7 @@ export function Header({
             type="submit"
             className="btn-primary shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold cursor-pointer"
           >
-            Search
+            {t.common.search}
           </button>
         </form>
       )}

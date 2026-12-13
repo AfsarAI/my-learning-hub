@@ -1,16 +1,16 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
+  Bell,
+  BellRing,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Cloud,
   Compass,
   Database,
   Download,
-  ExternalLink,
   Eye,
   EyeOff,
+  Globe,
   Info,
   KeyRound,
   Keyboard,
@@ -34,8 +34,11 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { LanguageSwitcher } from '../components/common/LanguageSwitcher';
 import { SyncStatusPill } from '../components/common/SyncStatusPill';
+import { YouTubeApiGuide } from '../components/settings/YouTubeApiGuide';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 import { useLearning, useSyncStatus } from '../context/LearningContext';
 import { testYouTubeApiKey } from '../services/youtubeApiService';
 import type {
@@ -48,7 +51,7 @@ import type {
 import { exportDataAsJson, parseImportFile } from '../utils/exportImport';
 import { formatRelativeTime } from '../utils/format';
 
-type SettingsTabId = 'general' | 'youtube' | 'sync' | 'data' | 'danger';
+type SettingsTabId = 'general' | 'youtube-api' | 'sync' | 'data' | 'danger';
 
 interface SettingsDraft {
   displayName: string;
@@ -62,21 +65,9 @@ interface SettingsDraft {
   syncApiKeyToDrive: boolean;
   syncMode: SyncMode;
   syncIntervalMinutes: SyncIntervalMinutes;
+  studyReminderEnabled: boolean;
+  studyReminderTime: string;
 }
-
-const THEME_OPTIONS: { value: ThemeMode; label: string; desc: string; icon: typeof Moon }[] = [
-  { value: 'dark', label: 'Dark', desc: 'Calm obsidian canvas', icon: Moon },
-  { value: 'light', label: 'Light', desc: 'Crisp alabaster paper', icon: Sun },
-  { value: 'system', label: 'System', desc: 'Match OS setting', icon: Monitor },
-];
-
-const SETTINGS_TABS: { id: SettingsTabId; label: string; icon: typeof SlidersHorizontal }[] = [
-  { id: 'general', label: 'General & Appearance', icon: SlidersHorizontal },
-  { id: 'youtube', label: 'YouTube API (BYOK)', icon: KeyRound },
-  { id: 'sync', label: 'Cloud Sync & Account', icon: Cloud },
-  { id: 'data', label: 'Data & Backup', icon: Database },
-  { id: 'danger', label: 'Danger Zone & About', icon: ShieldOff },
-];
 
 function buildDraftFromSettings(settings: Settings): SettingsDraft {
   return {
@@ -91,14 +82,26 @@ function buildDraftFromSettings(settings: Settings): SettingsDraft {
     syncApiKeyToDrive: settings.syncApiKeyToDrive,
     syncMode: settings.syncMode,
     syncIntervalMinutes: settings.syncIntervalMinutes,
+    studyReminderEnabled: settings.studyReminder?.enabled ?? false,
+    studyReminderTime: settings.studyReminder?.time ?? '20:00',
   };
 }
 
 function parseTabId(raw: string | null): SettingsTabId {
-  if (raw === 'youtube' || raw === 'sync' || raw === 'data' || raw === 'danger') {
+  if (raw === 'youtube-api' || raw === 'youtube') return 'youtube-api';
+  if (raw === 'sync' || raw === 'data' || raw === 'danger') {
     return raw;
   }
   return 'general';
+}
+
+type BrowserNotifPermission = NotificationPermission | 'unsupported';
+
+function getBrowserNotifPermission(): BrowserNotifPermission {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return 'unsupported';
+  }
+  return Notification.permission;
 }
 
 export function SettingsPage() {
@@ -123,17 +126,41 @@ export function SettingsPage() {
     importAllData,
     resetAllData,
   } = useLearning();
+  const { t, tf } = useLanguage();
   const { syncStatus, lastSyncedAt, hasPendingChanges, syncNow } = useSyncStatus();
 
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = parseTabId(searchParams.get('tab'));
 
+  const themeOptions: { value: ThemeMode; label: string; desc: string; icon: typeof Moon }[] = [
+    { value: 'dark', label: t.settings.themeDark, desc: t.settings.themeDarkDesc, icon: Moon },
+    { value: 'light', label: t.settings.themeLight, desc: t.settings.themeLightDesc, icon: Sun },
+    { value: 'system', label: t.settings.themeSystem, desc: t.settings.themeSystemDesc, icon: Monitor },
+  ];
+
+  const settingsTabs: { id: SettingsTabId; label: string; icon: typeof SlidersHorizontal }[] = [
+    { id: 'general', label: t.settings.tabs.general, icon: SlidersHorizontal },
+    { id: 'youtube-api', label: t.settings.tabs.youtube, icon: KeyRound },
+    { id: 'sync', label: t.settings.tabs.sync, icon: Cloud },
+    { id: 'data', label: t.settings.tabs.data, icon: Database },
+    { id: 'danger', label: t.settings.tabs.danger, icon: ShieldOff },
+  ];
+
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const youtubeSectionRef = useRef<HTMLDivElement>(null);
 
   const savedDraft = useMemo(() => buildDraftFromSettings(data.settings), [data.settings]);
+  const prevSavedDraftRef = useRef<SettingsDraft>(savedDraft);
   const [draft, setDraft] = useState<SettingsDraft>(() => savedDraft);
   const [showApiKey, setShowApiKey] = useState(false);
-  const [guideOpen, setGuideOpen] = useState(false);
+
+  const hasPersonalKey = Boolean(data.settings.youtubeApiKey.trim());
+  const prevHasPersonalKeyRef = useRef(hasPersonalKey);
+  const [guideOpen, setGuideOpen] = useState(() => !data.settings.youtubeApiKey.trim());
+
+  const [notifPermission, setNotifPermission] = useState<BrowserNotifPermission>(() =>
+    getBrowserNotifPermission()
+  );
   const [testingKey, setTestingKey] = useState(false);
   const [keyTestResult, setKeyTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(
@@ -156,15 +183,73 @@ export function SettingsPage() {
     if (draft.syncApiKeyToDrive !== savedDraft.syncApiKeyToDrive) count += 1;
     if (draft.syncMode !== savedDraft.syncMode) count += 1;
     if (draft.syncIntervalMinutes !== savedDraft.syncIntervalMinutes) count += 1;
+    if (draft.studyReminderEnabled !== savedDraft.studyReminderEnabled) count += 1;
+    if (draft.studyReminderTime !== savedDraft.studyReminderTime) count += 1;
     return count;
   }, [draft, savedDraft]);
 
   const isDirty = changedFieldsCount > 0;
 
-  // Keep local draft synchronized if settings change upstream when clean
+  // Merge upstream settings changes into unmodified draft fields
   useEffect(() => {
-    setDraft(savedDraft);
+    const prevSaved = prevSavedDraftRef.current;
+    prevSavedDraftRef.current = savedDraft;
+    setDraft((curr) => ({
+      displayName: curr.displayName === prevSaved.displayName ? savedDraft.displayName : curr.displayName,
+      theme: curr.theme === prevSaved.theme ? savedDraft.theme : curr.theme,
+      defaultLandingPage:
+        curr.defaultLandingPage === prevSaved.defaultLandingPage
+          ? savedDraft.defaultLandingPage
+          : curr.defaultLandingPage,
+      sidebarCollapsed:
+        curr.sidebarCollapsed === prevSaved.sidebarCollapsed
+          ? savedDraft.sidebarCollapsed
+          : curr.sidebarCollapsed,
+      showRelatedFromCategory:
+        curr.showRelatedFromCategory === prevSaved.showRelatedFromCategory
+          ? savedDraft.showRelatedFromCategory
+          : curr.showRelatedFromCategory,
+      autoplay: curr.autoplay === prevSaved.autoplay ? savedDraft.autoplay : curr.autoplay,
+      ambientMode:
+        curr.ambientMode === prevSaved.ambientMode ? savedDraft.ambientMode : curr.ambientMode,
+      youtubeApiKey:
+        curr.youtubeApiKey === prevSaved.youtubeApiKey ? savedDraft.youtubeApiKey : curr.youtubeApiKey,
+      syncApiKeyToDrive:
+        curr.syncApiKeyToDrive === prevSaved.syncApiKeyToDrive
+          ? savedDraft.syncApiKeyToDrive
+          : curr.syncApiKeyToDrive,
+      syncMode: curr.syncMode === prevSaved.syncMode ? savedDraft.syncMode : curr.syncMode,
+      syncIntervalMinutes:
+        curr.syncIntervalMinutes === prevSaved.syncIntervalMinutes
+          ? savedDraft.syncIntervalMinutes
+          : curr.syncIntervalMinutes,
+      studyReminderEnabled:
+        curr.studyReminderEnabled === prevSaved.studyReminderEnabled
+          ? savedDraft.studyReminderEnabled
+          : curr.studyReminderEnabled,
+      studyReminderTime:
+        curr.studyReminderTime === prevSaved.studyReminderTime
+          ? savedDraft.studyReminderTime
+          : curr.studyReminderTime,
+    }));
   }, [savedDraft]);
+
+  // Keep 4-step guide open by default when no personal key is saved, collapsible once saved
+  useEffect(() => {
+    if (prevHasPersonalKeyRef.current !== hasPersonalKey) {
+      prevHasPersonalKeyRef.current = hasPersonalKey;
+      setGuideOpen(!hasPersonalKey);
+    }
+  }, [hasPersonalKey]);
+
+  // Smoothly scroll to YouTube API section when deep-linked (?tab=youtube-api)
+  useEffect(() => {
+    if (activeTab !== 'youtube-api') return;
+    const timer = window.setTimeout(() => {
+      youtubeSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [activeTab]);
 
   const setTab = (tab: SettingsTabId) => {
     setSearchParams(tab === 'general' ? {} : { tab }, { replace: true });
@@ -198,17 +283,78 @@ export function SettingsPage() {
       syncApiKeyToDrive: draft.syncApiKeyToDrive,
       syncMode: draft.syncMode,
       syncIntervalMinutes: draft.syncIntervalMinutes,
+      studyReminder: {
+        enabled: draft.studyReminderEnabled,
+        time: draft.studyReminderTime,
+      },
     });
 
     toast.success(
       authMode === 'authenticated'
-        ? 'Settings saved & queued for Google Drive sync'
-        : 'Settings saved cleanly'
+        ? t.settings.savedToastDrive
+        : t.settings.savedToast
     );
     setStatusMessage({
       type: 'success',
-      text: 'All settings changes have been saved.',
+      text: t.settings.savedToast,
     });
+  };
+
+  const handleToggleStudyReminder = async (enabled: boolean) => {
+    patchDraft('studyReminderEnabled', enabled);
+    if (!enabled) return;
+
+    const perm = getBrowserNotifPermission();
+    setNotifPermission(perm);
+    if (perm === 'unsupported') {
+      toast.info('This browser does not support desktop notifications.');
+      return;
+    }
+    if (perm === 'default') {
+      try {
+        const result = await Notification.requestPermission();
+        setNotifPermission(result);
+        if (result === 'granted') {
+          toast.success('Study reminder notifications allowed!');
+        } else if (result === 'denied') {
+          toast.info('Notifications were blocked. You can allow them anytime in browser site settings.');
+        }
+      } catch {
+        // Ignore permission request errors
+      }
+    } else if (perm === 'denied') {
+      toast.info('Browser notifications are blocked in your browser site settings.');
+    }
+  };
+
+  const handleSendTestNotification = async () => {
+    let perm = getBrowserNotifPermission();
+    setNotifPermission(perm);
+    if (perm === 'unsupported') {
+      toast.error('Notifications are not supported in this browser.');
+      return;
+    }
+    if (perm === 'default') {
+      try {
+        perm = await Notification.requestPermission();
+        setNotifPermission(perm);
+      } catch {
+        // Ignore
+      }
+    }
+    if (perm !== 'granted') {
+      toast.error('Please allow browser notifications to test alerts.');
+      return;
+    }
+    try {
+      new Notification(t.common.appName, {
+        body: "Don't break your study streak! Complete at least 1 lesson today.",
+        icon: '/favicon.svg',
+      });
+      toast.success('Test study reminder sent!');
+    } catch {
+      toast.error('Could not open browser notification.');
+    }
   };
 
   const workspaceBytes = new Blob([JSON.stringify(data)]).size;
@@ -264,11 +410,11 @@ export function SettingsPage() {
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4 border-b pb-5" style={{ borderColor: 'var(--border-subtle)' }}>
         <div>
-          <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-            Settings
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+            {t.settings.pageTitle}
           </h1>
-          <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
-            Configure appearance, BYOK YouTube Data API v3, Google Drive sync, and portable backups.
+          <p className="mt-1.5 text-[15px] sm:text-base leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+            {t.settings.pageSubtitle}
           </p>
         </div>
 
@@ -304,10 +450,10 @@ export function SettingsPage() {
       {/* Mobile / Tablet Pill Sub-Navigation */}
       <nav
         aria-label="Settings sections"
-        className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none lg:hidden"
+        className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none lg:hidden"
         role="tablist"
       >
-        {SETTINGS_TABS.map((tab) => {
+        {settingsTabs.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
           return (
@@ -317,18 +463,22 @@ export function SettingsPage() {
               role="tab"
               aria-selected={active}
               onClick={() => setTab(tab.id)}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-4 py-2 text-sm font-semibold transition-colors cursor-pointer ${
                 active
                   ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950'
                   : 'btn-secondary'
               }`}
             >
-              <Icon className="h-3.5 w-3.5" />
+              <Icon className="h-4 w-4" />
               <span>{tab.label}</span>
-              {tab.id === 'youtube' && (
+              {tab.id === 'youtube-api' && (
                 <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    resolvedApi.source === 'none' ? 'bg-amber-500' : 'bg-emerald-500'
+                  className={`h-2 w-2 rounded-full ${
+                    resolvedApi.mode === 'personal'
+                      ? 'bg-emerald-500'
+                      : resolvedApi.mode === 'shared'
+                        ? 'bg-amber-400'
+                        : 'bg-amber-500'
                   }`}
                 />
               )}
@@ -338,11 +488,11 @@ export function SettingsPage() {
       </nav>
 
       {/* Two-Column SaaS Settings Workspace */}
-      <div className="grid gap-8 lg:grid-cols-[224px_1fr]">
+      <div className="grid gap-8 lg:grid-cols-[240px_1fr]">
         {/* Left Sticky Desktop Sub-Navigation Rail */}
         <aside className="hidden lg:block lg:sticky lg:top-24 lg:self-start">
           <nav aria-label="Settings sections" className="space-y-1" role="tablist">
-            {SETTINGS_TABS.map((tab) => {
+            {settingsTabs.map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
               return (
@@ -352,7 +502,7 @@ export function SettingsPage() {
                   role="tab"
                   aria-selected={active}
                   onClick={() => setTab(tab.id)}
-                  className={`relative flex w-full items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-sm font-medium transition-colors cursor-pointer ${
+                  className={`relative flex w-full items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-[15px] font-medium transition-colors cursor-pointer ${
                     active
                       ? 'text-zinc-950 dark:text-zinc-50 font-semibold'
                       : 'hover:bg-black/4 dark:hover:bg-white/5'
@@ -373,24 +523,22 @@ export function SettingsPage() {
                   <span className="relative z-10 flex items-center gap-2.5 min-w-0">
                     <Icon
                       className={`h-4 w-4 shrink-0 ${
-                        active
-                          ? tab.id === 'danger'
-                            ? 'text-rose-500'
-                            : 'text-rose-500'
-                          : 'opacity-75'
+                        active ? 'text-rose-500' : 'opacity-75'
                       }`}
                     />
                     <span className="truncate">{tab.label}</span>
                   </span>
-                  {tab.id === 'youtube' && (
+                  {tab.id === 'youtube-api' && (
                     <span
                       className={`relative z-10 h-2 w-2 shrink-0 rounded-full ${
-                        resolvedApi.source === 'none' ? 'bg-amber-500' : 'bg-emerald-500'
+                        resolvedApi.mode === 'personal'
+                          ? 'bg-emerald-500'
+                          : 'bg-amber-500'
                       }`}
                       title={
-                        resolvedApi.source === 'none'
-                          ? 'YouTube API key not configured'
-                          : 'YouTube API key active'
+                        resolvedApi.mode === 'personal'
+                          ? 'Personal YouTube API key active'
+                          : 'Add personal YouTube API key for unlimited searches'
                       }
                     />
                   )}
@@ -412,24 +560,41 @@ export function SettingsPage() {
                 transition={{ duration: 0.16 }}
                 className="space-y-6"
               >
+                {/* Language Switcher */}
+                <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-4">
+                  <div className="flex items-start gap-2.5">
+                    <Globe className="h-5 w-5 text-rose-500 mt-0.5 shrink-0" />
+                    <div>
+                      <h2 className="text-lg sm:text-xl font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {t.settings.languageTitle}
+                      </h2>
+                      <p className="mt-1 text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                        {t.settings.languageDesc}
+                      </p>
+                    </div>
+                  </div>
+
+                  <LanguageSwitcher variant="cards" />
+                </section>
+
                 {/* Profile Greeting */}
                 <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-4">
                   <div>
-                    <h2 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      Profile &amp; Greeting
+                    <h2 className="text-lg sm:text-xl font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      {t.settings.profileTitle}
                     </h2>
-                    <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-                      Customize the name shown in your Home greeting and dashboard header.
+                    <p className="mt-1 text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                      {t.settings.profileDesc}
                     </p>
                   </div>
 
                   <div className="max-w-md space-y-1.5">
                     <label
                       htmlFor="display-name-input"
-                      className="block text-xs font-medium"
+                      className="block text-[15px] font-medium"
                       style={{ color: 'var(--text-secondary)' }}
                     >
-                      Dashboard Display Name
+                      {t.settings.displayNameLabel}
                     </label>
                     <input
                       id="display-name-input"
@@ -438,10 +603,10 @@ export function SettingsPage() {
                       value={draft.displayName}
                       onChange={(e) => patchDraft('displayName', e.target.value)}
                       placeholder={authMode === 'guest' ? 'Guest' : user?.given_name || 'Your first name'}
-                      className="input-field w-full rounded-xl px-3.5 py-2.5 text-sm"
+                      className="input-field w-full rounded-xl px-3.5 py-2.5 text-[15px]"
                     />
-                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      Leave blank to fall back cleanly to your Google first name.
+                    <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
+                      {t.settings.displayNameHint}
                     </p>
                   </div>
                 </section>
@@ -449,16 +614,16 @@ export function SettingsPage() {
                 {/* Theme Selection */}
                 <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-4">
                   <div>
-                    <h2 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      Appearance
+                    <h2 className="text-lg sm:text-xl font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      {t.settings.appearanceTitle}
                     </h2>
-                    <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-                      Choose how My Learning Hub looks across desktop and mobile.
+                    <p className="mt-1 text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                      {t.settings.appearanceDesc}
                     </p>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    {THEME_OPTIONS.map(({ value, label, desc, icon: Icon }) => {
+                    {themeOptions.map(({ value, label, desc, icon: Icon }) => {
                       const active = draft.theme === value;
                       return (
                         <button
@@ -466,7 +631,7 @@ export function SettingsPage() {
                           type="button"
                           onClick={() => patchDraft('theme', value)}
                           aria-pressed={active}
-                          className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
+                          className={`flex items-start gap-3 rounded-xl border p-4 text-left transition-all cursor-pointer ${
                             active
                               ? 'border-rose-500/60 bg-rose-500/8 shadow-xs'
                               : 'hover:bg-black/3 dark:hover:bg-white/4'
@@ -490,10 +655,10 @@ export function SettingsPage() {
                             <Icon className="h-4 w-4" />
                           </div>
                           <div className="min-w-0">
-                            <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                            <p className="text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>
                               {label}
                             </p>
-                            <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                            <p className="text-[13px]" style={{ color: 'var(--text-muted)' }}>
                               {desc}
                             </p>
                           </div>
@@ -503,14 +668,114 @@ export function SettingsPage() {
                   </div>
                 </section>
 
+                {/* Study Reminders Foundation */}
+                <section
+                  data-testid="study-reminders-card"
+                  className="surface-card rounded-2xl p-5 sm:p-6 space-y-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <BellRing className="h-5 w-5 text-amber-500 mt-0.5 shrink-0" />
+                      <div>
+                        <h2 className="text-lg sm:text-xl font-semibold" style={{ color: 'var(--text-primary)' }}>
+                          {t.settings.remindersTitle}
+                        </h2>
+                        <p className="mt-1 text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                          {t.settings.remindersDesc}
+                        </p>
+                      </div>
+                    </div>
+
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
+                        notifPermission === 'granted'
+                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500'
+                          : notifPermission === 'denied'
+                            ? 'border-rose-500/30 bg-rose-500/10 text-rose-500'
+                            : 'border-amber-500/30 bg-amber-500/10 text-amber-500'
+                      }`}
+                    >
+                      <Bell className="h-3.5 w-3.5" />
+                      {notifPermission === 'granted'
+                        ? t.settings.remindersPermGranted
+                        : notifPermission === 'denied'
+                          ? t.settings.remindersPermDenied
+                          : notifPermission === 'unsupported'
+                            ? t.settings.remindersPermUnsupported
+                            : t.settings.remindersPermDefault}
+                    </span>
+                  </div>
+
+                  <div className="space-y-4 pt-1">
+                    <label
+                      className="flex items-start gap-3 text-[15px] cursor-pointer"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={draft.studyReminderEnabled}
+                        onChange={(e) => void handleToggleStudyReminder(e.target.checked)}
+                        className="mt-1 h-4 w-4 rounded border-zinc-500 text-rose-600 focus:ring-rose-500"
+                      />
+                      <span>
+                        <span className="font-semibold block" style={{ color: 'var(--text-primary)' }}>
+                          {t.settings.remindersToggleLabel}
+                        </span>
+                        <span className="block text-sm mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          {t.settings.remindersToggleHint}
+                        </span>
+                      </span>
+                    </label>
+
+                    <div className="flex flex-wrap items-end gap-4">
+                      <div>
+                        <label
+                          htmlFor="study-reminder-time"
+                          className="mb-1.5 block text-[15px] font-medium"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          {t.settings.remindersTimeLabel}
+                        </label>
+                        <input
+                          id="study-reminder-time"
+                          type="time"
+                          value={draft.studyReminderTime}
+                          onChange={(e) => patchDraft('studyReminderTime', e.target.value)}
+                          className="input-field rounded-xl px-3.5 py-2 text-[15px] font-mono-stats"
+                        />
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleSendTestNotification()}
+                        className="btn-secondary inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold cursor-pointer"
+                      >
+                        <Bell className="h-4 w-4 text-amber-500" />
+                        {t.settings.remindersTestBtn}
+                      </button>
+                    </div>
+
+                    <p
+                      className="rounded-xl border px-3.5 py-2.5 text-sm leading-relaxed"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        backgroundColor: 'var(--bg-canvas)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      {t.settings.remindersNote}
+                    </p>
+                  </div>
+                </section>
+
                 {/* Navigation & Player Preferences */}
                 <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-5">
                   <div>
-                    <h2 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      Workspace &amp; Player
+                    <h2 className="text-lg sm:text-xl font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      {t.settings.workspaceTitle}
                     </h2>
-                    <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-                      Control your default landing view, sidebar state, and embedded player comfort.
+                    <p className="mt-1 text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                      {t.settings.workspaceDesc}
                     </p>
                   </div>
 
@@ -518,105 +783,105 @@ export function SettingsPage() {
                     <div>
                       <label
                         htmlFor="default-landing-select"
-                        className="mb-1.5 block text-xs font-medium"
+                        className="mb-1.5 block text-[15px] font-medium"
                         style={{ color: 'var(--text-secondary)' }}
                       >
-                        Default Landing Page
+                        {t.settings.defaultLandingLabel}
                       </label>
                       <select
                         id="default-landing-select"
                         value={draft.defaultLandingPage}
                         onChange={(e) => patchDraft('defaultLandingPage', e.target.value)}
-                        className="input-field w-full rounded-xl px-3.5 py-2.5 text-sm"
+                        className="input-field w-full rounded-xl px-3.5 py-2.5 text-[15px]"
                       >
-                        <option value="/">Home (Distraction-Free Feed)</option>
-                        <option value="/dashboard">Study Dashboard (Analytics &amp; Streaks)</option>
-                        <option value="/categories">All Categories</option>
-                        <option value="/playlists">My Playlists</option>
-                        <option value="/videos">Saved Videos</option>
-                        <option value="/watch-later">Watch Later</option>
-                        <option value="/favorites">Favorites</option>
+                        <option value="/">{t.nav.home}</option>
+                        <option value="/dashboard">{t.nav.studyDashboard}</option>
+                        <option value="/categories">{t.nav.allCategories}</option>
+                        <option value="/playlists">{t.nav.myPlaylists}</option>
+                        <option value="/videos">{t.nav.savedVideos}</option>
+                        <option value="/watch-later">{t.nav.watchLater}</option>
+                        <option value="/favorites">{t.nav.favorites}</option>
                       </select>
                     </div>
                   </div>
 
-                  <div className="space-y-3 border-t pt-4" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="space-y-4 border-t pt-4" style={{ borderColor: 'var(--border-subtle)' }}>
                     <label
-                      className="flex items-start gap-2.5 text-xs sm:text-sm cursor-pointer"
+                      className="flex items-start gap-3 text-[15px] cursor-pointer"
                       style={{ color: 'var(--text-secondary)' }}
                     >
                       <input
                         type="checkbox"
                         checked={draft.sidebarCollapsed}
                         onChange={(e) => patchDraft('sidebarCollapsed', e.target.checked)}
-                        className="mt-0.5 rounded border-zinc-500 text-rose-600 focus:ring-rose-500"
+                        className="mt-1 h-4 w-4 rounded border-zinc-500 text-rose-600 focus:ring-rose-500"
                       />
                       <span>
-                        <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                          Collapse desktop sidebar by default
+                        <span className="font-semibold block" style={{ color: 'var(--text-primary)' }}>
+                          {t.settings.collapseSidebarLabel}
                         </span>
-                        <span className="block text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          Starts in the compact YouTube mini-rail (72px) view.
+                        <span className="block text-sm mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          {t.settings.collapseSidebarHint}
                         </span>
                       </span>
                     </label>
 
                     <label
-                      className="flex items-start gap-2.5 text-xs sm:text-sm cursor-pointer"
+                      className="flex items-start gap-3 text-[15px] cursor-pointer"
                       style={{ color: 'var(--text-secondary)' }}
                     >
                       <input
                         type="checkbox"
                         checked={draft.showRelatedFromCategory}
                         onChange={(e) => patchDraft('showRelatedFromCategory', e.target.checked)}
-                        className="mt-0.5 rounded border-zinc-500 text-rose-600 focus:ring-rose-500"
+                        className="mt-1 h-4 w-4 rounded border-zinc-500 text-rose-600 focus:ring-rose-500"
                       />
                       <span>
-                        <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                          Show saved items from same category next to player
+                        <span className="font-semibold block" style={{ color: 'var(--text-primary)' }}>
+                          {t.settings.showRelatedLabel}
                         </span>
-                        <span className="block text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          Only shows courses and videos you saved in that category.
+                        <span className="block text-sm mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          {t.settings.showRelatedHint}
                         </span>
                       </span>
                     </label>
 
                     <label
-                      className="flex items-start gap-2.5 text-xs sm:text-sm cursor-pointer"
+                      className="flex items-start gap-3 text-[15px] cursor-pointer"
                       style={{ color: 'var(--text-secondary)' }}
                     >
                       <input
                         type="checkbox"
                         checked={draft.autoplay}
                         onChange={(e) => patchDraft('autoplay', e.target.checked)}
-                        className="mt-0.5 rounded border-zinc-500 text-rose-600 focus:ring-rose-500"
+                        className="mt-1 h-4 w-4 rounded border-zinc-500 text-rose-600 focus:ring-rose-500"
                       />
                       <span>
-                        <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                          Autoplay embedded videos on open
+                        <span className="font-semibold block" style={{ color: 'var(--text-primary)' }}>
+                          {t.settings.autoplayLabel}
                         </span>
-                        <span className="block text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          Off by default for calm, intentional study sessions.
+                        <span className="block text-sm mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          {t.settings.autoplayHint}
                         </span>
                       </span>
                     </label>
 
                     <label
-                      className="flex items-start gap-2.5 text-xs sm:text-sm cursor-pointer"
+                      className="flex items-start gap-3 text-[15px] cursor-pointer"
                       style={{ color: 'var(--text-secondary)' }}
                     >
                       <input
                         type="checkbox"
                         checked={draft.ambientMode}
                         onChange={(e) => patchDraft('ambientMode', e.target.checked)}
-                        className="mt-0.5 rounded border-zinc-500 text-rose-600 focus:ring-rose-500"
+                        className="mt-1 h-4 w-4 rounded border-zinc-500 text-rose-600 focus:ring-rose-500"
                       />
                       <span>
-                        <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                          Cinema Ambient Mode glow behind video player
+                        <span className="font-semibold block" style={{ color: 'var(--text-primary)' }}>
+                          {t.settings.ambientLabel}
                         </span>
-                        <span className="block text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          Soft blurred color bleed behind active lessons in Player view.
+                        <span className="block text-sm mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          {t.settings.ambientHint}
                         </span>
                       </span>
                     </label>
@@ -625,121 +890,65 @@ export function SettingsPage() {
               </motion.div>
             )}
 
-            {activeTab === 'youtube' && (
+            {activeTab === 'youtube-api' && (
               <motion.div
-                key="tab-youtube"
+                ref={youtubeSectionRef}
+                key="tab-youtube-api"
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -4 }}
                 transition={{ duration: 0.16 }}
-                className="space-y-6"
+                className="space-y-6 scroll-mt-24"
               >
                 <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
                     <div className="flex items-center gap-2.5">
-                      <KeyRound className="h-4.5 w-4.5 text-rose-500" />
-                      <h2 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        YouTube Data API v3 (Bring Your Own Key)
+                      <KeyRound className="h-5 w-5 text-rose-500" />
+                      <h2 className="text-lg sm:text-xl font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {t.settings.ytTitle}
                       </h2>
                     </div>
 
                     <span
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
-                        resolvedApi.source === 'none'
-                          ? 'border-amber-500/30 bg-amber-500/10 text-amber-500'
-                          : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500'
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
+                        resolvedApi.mode === 'personal'
+                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500'
+                          : 'border-amber-500/30 bg-amber-500/10 text-amber-500'
                       }`}
                     >
                       <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          resolvedApi.source === 'none' ? 'bg-amber-500' : 'bg-emerald-500'
+                        className={`h-2 w-2 rounded-full ${
+                          resolvedApi.mode === 'personal' ? 'bg-emerald-500' : 'bg-amber-500'
                         }`}
                       />
-                      {resolvedApi.source === 'settings'
-                        ? 'Active (Personal BYOK)'
-                        : resolvedApi.source === 'env'
-                          ? 'Active (.env fallback)'
-                          : 'Not configured'}
+                      {resolvedApi.mode === 'personal'
+                        ? t.settings.ytBadgePersonal
+                        : resolvedApi.mode === 'shared'
+                          ? t.settings.ytBadgeShared
+                          : t.settings.ytBadgeNone}
                     </span>
                   </div>
 
-                  <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                    External YouTube search and standard embedded playback work with <strong>0 API quota</strong>. Adding your own free Google Cloud YouTube Data API v3 key unlocks full in-app search, channel explorer feeds, and batch metadata sync—keeping this platform 100% free with Google&apos;s <strong>10,000 free daily quota units</strong>.
+                  <p className="text-[15px] sm:text-base leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                    {t.settings.ytIntro}
                   </p>
 
-                  {/* Collapsible 4-Step Setup Guide */}
-                  <div
-                    className="rounded-xl border overflow-hidden"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setGuideOpen((prev) => !prev)}
-                      aria-expanded={guideOpen}
-                      className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-semibold cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      <span>4-Step Interactive Setup Guide (Free Google Cloud Key)</span>
-                      {guideOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-                    </button>
-
-                    {guideOpen && (
-                      <ol
-                        className="space-y-2.5 border-t px-4 py-3.5 text-xs leading-relaxed"
-                        style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
-                      >
-                        <li>
-                          <strong>Step 1:</strong> Open{' '}
-                          <a
-                            href="https://console.cloud.google.com/projectcreate"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 font-medium underline hover:opacity-80"
-                            style={{ color: 'var(--text-primary)' }}
-                          >
-                            Google Cloud Console
-                            <ExternalLink className="h-3 w-3" />
-                          </a>{' '}
-                          and create a new project (e.g., <code className="font-mono-stats">My Learning Hub</code>).
-                        </li>
-                        <li>
-                          <strong>Step 2:</strong> Go to <strong>APIs &amp; Services → Library</strong>, search for{' '}
-                          <a
-                            href="https://console.cloud.google.com/apis/library/youtube.googleapis.com"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 font-medium underline hover:opacity-80"
-                            style={{ color: 'var(--text-primary)' }}
-                          >
-                            YouTube Data API v3
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                          , and click <strong>Enable</strong>.
-                        </li>
-                        <li>
-                          <strong>Step 3:</strong> Go to <strong>APIs &amp; Services → Credentials → Create Credentials → API Key</strong>.
-                        </li>
-                        <li>
-                          <strong>Step 4:</strong> Click <strong>Edit API key</strong>, restrict it to <strong>YouTube Data API v3</strong>, and optionally add{' '}
-                          <code className="font-mono-stats px-1 py-0.5 rounded bg-black/15 dark:bg-white/10">
-                            https://my-learning-hub-steel.vercel.app/*
-                          </code>{' '}
-                          under Website Restrictions—then paste your key below and click Save Changes.
-                        </li>
-                      </ol>
-                    )}
-                  </div>
+                  {/* Always-open (when no personal key) 4-Step Guide + Visual Walkthroughs + Video Card */}
+                  <YouTubeApiGuide
+                    guideOpen={guideOpen}
+                    onToggleGuide={() => setGuideOpen((prev) => !prev)}
+                  />
 
                   {/* Key Input + Instant Test API Key */}
-                  <div className="space-y-3">
+                  <div className="space-y-3 pt-2">
                     <label
                       htmlFor="youtube-byok-key"
-                      className="block text-xs font-medium"
-                      style={{ color: 'var(--text-secondary)' }}
+                      className="block text-[15px] font-semibold"
+                      style={{ color: 'var(--text-primary)' }}
                     >
-                      Personal YouTube Data API v3 Key
+                      {t.settings.ytKeyInputLabel}
                     </label>
-                    <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="flex flex-col sm:flex-row gap-2.5">
                       <div className="relative flex-1">
                         <input
                           id="youtube-byok-key"
@@ -751,17 +960,17 @@ export function SettingsPage() {
                             patchDraft('youtubeApiKey', e.target.value);
                             if (keyTestResult) setKeyTestResult(null);
                           }}
-                          placeholder="AIza... (paste your personal YouTube Data API v3 key)"
-                          className="input-field w-full rounded-xl pl-3.5 pr-10 py-2.5 text-sm font-mono-stats"
+                          placeholder={t.settings.ytKeyInputPlaceholder}
+                          className="input-field w-full rounded-xl pl-4 pr-11 py-3 text-[15px] font-mono-stats"
                         />
                         <button
                           type="button"
                           onClick={() => setShowApiKey((prev) => !prev)}
                           aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                          className="absolute right-3 top-1/2 -translate-y-1/2 rounded-md p-1 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
                           style={{ color: 'var(--text-muted)' }}
                         >
-                          {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                          {showApiKey ? <EyeOff className="h-4.5 w-4.5" /> : <Eye className="h-4.5 w-4.5" />}
                         </button>
                       </div>
 
@@ -769,25 +978,25 @@ export function SettingsPage() {
                         type="button"
                         disabled={testingKey}
                         onClick={() => void handleTestApiKey()}
-                        className="btn-secondary inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                        className="btn-secondary inline-flex items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold cursor-pointer disabled:opacity-60"
                       >
-                        {testingKey && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                        Test API Key
+                        {testingKey && <Loader2 className="h-4 w-4 animate-spin" />}
+                        {testingKey ? t.settings.ytTestingBtn : t.settings.ytTestBtn}
                       </button>
                     </div>
 
                     {keyTestResult && (
                       <div
-                        className={`flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                        className={`flex items-start gap-2.5 rounded-xl border px-4 py-3 text-[15px] ${
                           keyTestResult.ok
                             ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500'
                             : 'border-rose-500/30 bg-rose-500/10 text-rose-500'
                         }`}
                       >
                         {keyTestResult.ok ? (
-                          <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+                          <CheckCircle2 className="h-5 w-5 shrink-0 mt-0.5" />
                         ) : (
-                          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                          <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" />
                         )}
                         <span>{keyTestResult.message}</span>
                       </div>
@@ -795,22 +1004,21 @@ export function SettingsPage() {
 
                     {authMode === 'authenticated' && (
                       <label
-                        className="flex items-start gap-2.5 text-xs cursor-pointer pt-2 border-t"
+                        className="flex items-start gap-3 text-[15px] cursor-pointer pt-3 border-t"
                         style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
                       >
                         <input
                           type="checkbox"
                           checked={draft.syncApiKeyToDrive}
                           onChange={(e) => patchDraft('syncApiKeyToDrive', e.target.checked)}
-                          className="mt-0.5 rounded border-zinc-500 text-rose-600 focus:ring-rose-500"
+                          className="mt-1 h-4 w-4 rounded border-zinc-500 text-rose-600 focus:ring-rose-500"
                         />
                         <span>
-                          <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                            Sync my YouTube API key privately inside my Google Drive{' '}
-                            <code className="font-mono-stats">appDataFolder</code>
+                          <span className="font-semibold block" style={{ color: 'var(--text-primary)' }}>
+                            {t.settings.ytSyncDriveLabel}
                           </span>
-                          <span className="block text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                            Stored strictly inside your own private Drive appDataFolder so you don&apos;t need to re-enter it on other devices. Never shared with anyone.
+                          <span className="block text-sm mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            {t.settings.ytSyncDriveHint}
                           </span>
                         </span>
                       </label>
@@ -853,12 +1061,12 @@ export function SettingsPage() {
                         </div>
                       )}
                       <div>
-                        <h2 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        <h2 className="text-lg sm:text-xl font-semibold" style={{ color: 'var(--text-primary)' }}>
                           {authMode === 'guest' ? 'Guest Explore Session' : user?.name || firstName}
                         </h2>
-                        <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                        <p className="text-[15px]" style={{ color: 'var(--text-muted)' }}>
                           {authMode === 'guest'
-                            ? 'Temporary browser session — sign in with Google to persist & sync permanently.'
+                            ? 'Temporary browser session — sign in with Google to keep everything saved.'
                             : user?.email || 'Signed in with Google'}
                         </p>
                       </div>
@@ -901,18 +1109,18 @@ export function SettingsPage() {
                 <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <Cloud className="h-4.5 w-4.5 text-emerald-500" />
-                      <h2 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      <Cloud className="h-5 w-5 text-emerald-500" />
+                      <h2 className="text-lg sm:text-xl font-semibold" style={{ color: 'var(--text-primary)' }}>
                         Google Drive Sync &amp; Local Cache
                       </h2>
                     </div>
                     <SyncStatusPill />
                   </div>
 
-                  <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                  <p className="text-[15px] sm:text-base leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                     {authMode === 'authenticated'
-                      ? 'Your workspace is mirrored locally in per-user IndexedDB for instant offline access and synced automatically to your private Google Drive appDataFolder (my-learning-hub-workspace.json).'
-                      : 'In Guest Mode, changes stay temporarily in sessionStorage for this browser tab. Sign in with Google to unlock permanent IndexedDB + private Google Drive sync across devices.'}
+                      ? 'Your courses and notes stay saved in your browser for offline use and sync automatically to your private Google Drive folder.'
+                      : 'In Guest Mode, your items stay only in this browser tab. Sign in with Google to save permanently across devices.'}
                   </p>
 
                   {authMode === 'authenticated' && (
@@ -1028,28 +1236,28 @@ export function SettingsPage() {
 
                 {/* Helpful Onboarding & Shortcuts */}
                 <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-3">
-                  <h2 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    Onboarding &amp; Productivity
+                  <h2 className="text-lg sm:text-xl font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    App Tour &amp; Shortcuts
                   </h2>
-                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                    Revisit the interactive walkthrough or check global keyboard shortcuts.
+                  <p className="text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    Watch the step-by-step tour again or check keyboard shortcuts.
                   </p>
                   <div className="flex flex-wrap items-center gap-2.5 pt-1">
                     <button
                       type="button"
                       onClick={openTour}
-                      className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium cursor-pointer"
+                      className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium cursor-pointer"
                     >
-                      <Compass className="h-3.5 w-3.5" />
-                      Replay App Tour
+                      <Compass className="h-4 w-4" />
+                      {t.header.replayTour}
                     </button>
                     <button
                       type="button"
                       onClick={() => setShortcutsOpen(true)}
-                      className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium cursor-pointer"
+                      className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium cursor-pointer"
                     >
-                      <Keyboard className="h-3.5 w-3.5" />
-                      Keyboard Shortcuts
+                      <Keyboard className="h-4 w-4" />
+                      {t.header.shortcuts}
                     </button>
                   </div>
                 </section>
@@ -1068,11 +1276,11 @@ export function SettingsPage() {
                 <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-5">
                   <div className="flex items-start justify-between gap-4">
                     <div>
-                      <h2 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      <h2 className="text-lg sm:text-xl font-semibold" style={{ color: 'var(--text-primary)' }}>
                         JSON Backup &amp; Workspace Summary
                       </h2>
-                      <p className="mt-1 text-xs sm:text-sm" style={{ color: 'var(--text-muted)' }}>
-                        Current workspace size: <span className="font-mono-stats">{workspaceKb} KB</span>. Export a portable JSON snapshot or restore from an existing backup.
+                      <p className="mt-1 text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                        Current workspace size: <span className="font-mono-stats">{workspaceKb} KB</span>. Download a backup file or restore from one anytime.
                       </p>
                     </div>
                     <span
@@ -1151,8 +1359,8 @@ export function SettingsPage() {
                 {/* Danger Zone: Clear Local Data & Revoke Drive Access */}
                 <section className="surface-card rounded-2xl border-rose-500/25 p-5 sm:p-6 space-y-5">
                   <div className="flex items-center gap-2">
-                    <AlertTriangle className="h-4.5 w-4.5 text-rose-500" />
-                    <h2 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    <AlertTriangle className="h-5 w-5 text-rose-500" />
+                    <h2 className="text-lg sm:text-xl font-semibold" style={{ color: 'var(--text-primary)' }}>
                       Danger Zone
                     </h2>
                   </div>
@@ -1162,11 +1370,11 @@ export function SettingsPage() {
                     style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
                   >
                     <div>
-                      <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      <p className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
                         Clear All Workspace Data
                       </p>
-                      <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-                        Removes saved playlists, videos, channels, notes, and custom categories from this workspace. Export JSON first if needed.
+                      <p className="mt-0.5 text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                        Removes all saved playlists, videos, channels, notes, and subjects from this workspace. Download a JSON backup first if needed.
                       </p>
                     </div>
                     <button
@@ -1185,11 +1393,11 @@ export function SettingsPage() {
                       style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
                     >
                       <div>
-                        <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        <p className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
                           Revoke Google Drive Access
                         </p>
-                        <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-                          Normal <strong>Sign Out</strong> keeps your Drive permission intact for fast future logins. Only revoke if you want Google to remove My Learning Hub&apos;s Drive access completely.
+                        <p className="mt-0.5 text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                          Normal <strong>Sign Out</strong> keeps your Drive link safe for quick sign-in later. Only revoke if you want Google to disconnect My Learning Hub completely.
                         </p>
                       </div>
                       <button
@@ -1209,8 +1417,8 @@ export function SettingsPage() {
                 <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-4">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <Info className="h-4 w-4" style={{ color: 'var(--text-muted)' }} />
-                      <h2 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      <Info className="h-4.5 w-4.5" style={{ color: 'var(--text-muted)' }} />
+                      <h2 className="text-lg sm:text-xl font-semibold" style={{ color: 'var(--text-primary)' }}>
                         About &amp; Privacy
                       </h2>
                     </div>
@@ -1222,8 +1430,8 @@ export function SettingsPage() {
                     </span>
                   </div>
 
-                  <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                    My Learning Hub is a 100% client-side, distraction-free YouTube study workspace with zero developer database or server tracking. Your data lives inside your browser IndexedDB and your private Google Drive <code className="font-mono-stats">appDataFolder</code>.
+                  <p className="text-[15px] sm:text-base leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    My Learning Hub runs 100% in your browser with zero tracking or external servers. Your study library stays safe in your browser and your own private Google Drive.
                   </p>
 
                   <div className="flex flex-wrap items-center gap-4 pt-1 text-xs sm:text-sm">
@@ -1269,10 +1477,10 @@ export function SettingsPage() {
               role="region"
               aria-label="Unsaved settings changes"
             >
-              <div className="flex items-center gap-2.5 text-xs sm:text-sm">
-                <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500 animate-pulse" />
+              <div className="flex items-center gap-2.5 text-sm">
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-amber-500 animate-pulse" />
                 <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
-                  You have unsaved changes ({changedFieldsCount})
+                  {tf(t.settings.unsavedCount, { count: changedFieldsCount })}
                 </span>
               </div>
 
@@ -1280,18 +1488,18 @@ export function SettingsPage() {
                 <button
                   type="button"
                   onClick={handleDiscardChanges}
-                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium cursor-pointer"
+                  className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium cursor-pointer"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  Discard
+                  {t.common.discard}
                 </button>
                 <button
                   type="button"
                   onClick={handleSaveChanges}
-                  className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold cursor-pointer"
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold cursor-pointer"
                 >
                   <Save className="h-3.5 w-3.5" />
-                  Save Changes
+                  {t.common.saveChanges}
                 </button>
               </div>
             </div>
@@ -1334,7 +1542,7 @@ export function SettingsPage() {
           toast.success('Workspace reset to defaults');
           setStatusMessage({
             type: 'success',
-            text: 'All workspace data has been cleared and reset to default categories.',
+            text: 'All workspace data has been cleared.',
           });
         }}
         title="Clear All Workspace Data?"

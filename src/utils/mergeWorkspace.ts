@@ -14,11 +14,13 @@ import type {
  */
 export function hasUserContent(data: LearningHubData): boolean {
   return (
+    data.categories.length > 0 ||
     data.playlists.length > 0 ||
     data.videos.length > 0 ||
     data.channels.length > 0 ||
     Object.keys(data.activityLog).length > 0 ||
     Object.keys(data.videoNotes).length > 0 ||
+    Boolean(data.lastPlayed) ||
     Boolean(data.settings.youtubeApiKey.trim())
   );
 }
@@ -174,6 +176,27 @@ export function mergeWorkspaces(
     }
   }
 
+  // 7. Merge playbackPositions & pick newest lastPlayed (remapping playlist/video id if needed)
+  const playbackPositions: Record<string, number> = {
+    ...(cloud.playbackPositions ?? {}),
+  };
+  for (const [vid, pos] of Object.entries(local.playbackPositions ?? {})) {
+    const cloudPos = playbackPositions[vid];
+    if (cloudPos === undefined || pos > cloudPos) {
+      playbackPositions[vid] = pos;
+    }
+  }
+
+  let lastPlayed = cloud.lastPlayed;
+  if (local.lastPlayed) {
+    if (
+      !lastPlayed ||
+      new Date(local.lastPlayed.updatedAt).getTime() > new Date(lastPlayed.updatedAt).getTime()
+    ) {
+      lastPlayed = local.lastPlayed;
+    }
+  }
+
   return {
     schemaVersion: SCHEMA_VERSION,
     updatedAt: new Date().toISOString(),
@@ -183,10 +206,13 @@ export function mergeWorkspaces(
     channels: Array.from(channelsByUrl.values()),
     activityLog,
     videoNotes,
+    ...(lastPlayed ? { lastPlayed } : {}),
+    playbackPositions,
     settings: {
       ...cloud.settings,
       youtubeApiKey: cloud.settings.youtubeApiKey || local.settings.youtubeApiKey,
       displayName: cloud.settings.displayName || local.settings.displayName,
+      language: cloud.settings.language || local.settings.language || 'en',
     },
   };
 }

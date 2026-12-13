@@ -89,6 +89,18 @@ export function formatTotalDuration(totalSeconds: number): string {
   return `${Math.max(1, minutes)}m`;
 }
 
+export function formatTimestamp(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const seconds = safe % 60;
+  const paddedSec = String(seconds).padStart(2, '0');
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${paddedSec}`;
+  }
+  return `${minutes}:${paddedSec}`;
+}
+
 export function formatStudyMinutes(minutes?: number): string {
   const total = Math.max(0, Math.round(minutes ?? 0));
   if (total === 0) return '0m';

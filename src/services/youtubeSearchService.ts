@@ -1,4 +1,9 @@
-import type { YouTubeSearchResult, YouTubeSearchType } from '../types';
+import type { ApiKeyMode, YouTubeSearchResult, YouTubeSearchType } from '../types';
+import {
+  consumeSharedSearchQuota,
+  DailySearchQuotaExceededError,
+  getSharedSearchQuota,
+} from './searchQuotaService';
 import { getCachedSearchResults, setCachedSearchResults } from './storageService';
 import {
   fetchChannelsBatchStats,
@@ -45,6 +50,7 @@ function decodeHtmlEntities(input: string): string {
 
 export interface SearchApiOptions {
   apiKey: string;
+  apiKeyMode?: ApiKeyMode;
   query: string;
   type: YouTubeSearchType;
   maxResults?: number;
@@ -59,12 +65,17 @@ export interface SearchApiOutput {
   cachedAt?: string;
 }
 
+const inFlightSearches = new Map<string, Promise<SearchApiOutput>>();
+
 /**
- * In-app YouTube Data API v3 `search.list` with per-user IndexedDB caching.
- * Triggered ONLY on explicit form submit (never on keystroke) to protect daily quota.
+ * In-app YouTube Data API v3 `search.list` with per-user caching and smart shared-mode quota.
+ * - Cached queries NEVER deduct a daily shared search.
+ * - Personal BYOK keys are unlimited.
+ * - Shared fallback key is capped at 2 live searches per calendar day per user.
  */
 export async function searchYouTubeApi({
   apiKey,
+  apiKeyMode = 'personal',
   query,
   type,
   maxResults = 15,
@@ -75,9 +86,9 @@ export async function searchYouTubeApi({
   const trimmedKey = apiKey.trim();
   const trimmedQuery = query.trim();
 
-  if (!trimmedKey) {
+  if (!trimmedKey || apiKeyMode === 'none') {
     throw new Error(
-      'YouTube Data API v3 key is not configured. Add it in Settings or .env.local to search inside the app.'
+      'YouTube Data API v3 key is not configured. Add your free key in Settings to search inside the app.'
     );
   }
 
@@ -85,6 +96,7 @@ export async function searchYouTubeApi({
     return { results: [], fromCache: false };
   }
 
+  // 1. Always check 6-hour cache first — cached results never consume daily shared searches
   if (!bypassCache) {
     const cached = await getCachedSearchResults(trimmedQuery, type, cacheScope);
     if (cached) {
@@ -92,116 +104,142 @@ export async function searchYouTubeApi({
     }
   }
 
-  const apiType = type === 'all' ? 'video,playlist,channel' : type;
-  const params = new URLSearchParams({
-    part: 'snippet',
-    q: trimmedQuery,
-    type: apiType,
-    maxResults: String(Math.min(Math.max(maxResults, 1), 25)),
-    key: trimmedKey,
-  });
-
-  const response = await fetch(`https://www.googleapis.com/youtube/v3/search?${params.toString()}`, {
-    signal,
-  });
-
-  const data = (await response.json()) as YouTubeApiResponse;
-
-  if (!response.ok) {
-    throw new Error(formatYouTubeApiError(response.status, data, 'YouTube search failed'));
+  // 2. Enforce 2 live searches/day cap on shared mode only
+  if (apiKeyMode === 'shared') {
+    const quota = getSharedSearchQuota(cacheScope);
+    if (quota.exhausted) {
+      throw new DailySearchQuotaExceededError(quota);
+    }
   }
 
-  const items = data.items ?? [];
-  const results: YouTubeSearchResult[] = [];
+  const inflightKey = `${apiKeyMode}:${cacheScope}:${type}:${trimmedQuery.toLowerCase()}`;
+  const existingFlight = inFlightSearches.get(inflightKey);
+  if (existingFlight) {
+    return existingFlight;
+  }
 
-  for (const item of items) {
-    const snippet = item.snippet;
-    if (!snippet || !item.id) continue;
-
-    let itemType: 'video' | 'playlist' | 'channel' | null = null;
-    let id: string | undefined;
-
-    if (item.id.videoId || item.id.kind === 'youtube#video') {
-      itemType = 'video';
-      id = item.id.videoId;
-    } else if (item.id.playlistId || item.id.kind === 'youtube#playlist') {
-      itemType = 'playlist';
-      id = item.id.playlistId;
-    } else if (item.id.channelId || item.id.kind === 'youtube#channel') {
-      itemType = 'channel';
-      id = item.id.channelId;
-    }
-
-    if (!itemType || !id) continue;
-
-    const url =
-      itemType === 'video'
-        ? `https://www.youtube.com/watch?v=${encodeURIComponent(id)}`
-        : itemType === 'playlist'
-          ? `https://www.youtube.com/playlist?list=${encodeURIComponent(id)}`
-          : `https://www.youtube.com/channel/${encodeURIComponent(id)}`;
-
-    const thumbnailUrl =
-      snippet.thumbnails?.high?.url ||
-      snippet.thumbnails?.medium?.url ||
-      snippet.thumbnails?.default?.url ||
-      '';
-
-    results.push({
-      id,
-      type: itemType,
-      title: decodeHtmlEntities(snippet.title ?? 'Untitled'),
-      description: decodeHtmlEntities(snippet.description ?? ''),
-      channelTitle: decodeHtmlEntities(snippet.channelTitle ?? ''),
-      channelId: itemType === 'channel' ? id : snippet.channelId,
-      thumbnailUrl,
-      publishedAt: snippet.publishedAt ?? '',
-      url,
+  const runLiveSearch = async (): Promise<SearchApiOutput> => {
+    const apiType = type === 'all' ? 'video,playlist,channel' : type;
+    const params = new URLSearchParams({
+      part: 'snippet',
+      q: trimmedQuery,
+      type: apiType,
+      maxResults: String(Math.min(Math.max(maxResults, 1), 25)),
+      key: trimmedKey,
     });
-  }
 
-  // Enrich returned video IDs (1 unit batch) and channel IDs (1 unit batch)
-  // so search cards immediately render duration pills, view counts, subscriber stats, and Shorts filtering.
-  const videoIds = results.filter((r) => r.type === 'video').map((r) => r.id);
-  const channelIds = results.filter((r) => r.type === 'channel').map((r) => r.id);
+    const response = await fetch(`https://www.googleapis.com/youtube/v3/search?${params.toString()}`, {
+      signal,
+    });
 
-  const [videoMetaMap, channelMetaMap] = await Promise.all([
-    videoIds.length > 0
-      ? fetchVideosBatchMetadata(videoIds, trimmedKey, signal).catch(() => new Map())
-      : Promise.resolve(new Map()),
-    channelIds.length > 0
-      ? fetchChannelsBatchStats(channelIds, trimmedKey, signal).catch(() => new Map())
-      : Promise.resolve(new Map()),
-  ]);
+    const data = (await response.json()) as YouTubeApiResponse;
 
-  const enrichedResults: YouTubeSearchResult[] = results.map((r) => {
-    if (r.type === 'video') {
-      const meta = videoMetaMap.get(r.id);
-      if (!meta) return r;
-      return {
-        ...r,
-        title: meta.title || r.title,
-        channelTitle: meta.channelTitle || r.channelTitle,
-        channelId: meta.channelId || r.channelId,
-        durationSeconds: meta.durationSeconds,
-        durationFormatted: meta.durationFormatted,
-        viewCount: meta.viewCount,
-      };
+    if (!response.ok) {
+      throw new Error(formatYouTubeApiError(response.status, data, 'YouTube search failed'));
     }
-    if (r.type === 'channel') {
-      const ch = channelMetaMap.get(r.id);
-      if (!ch) return r;
-      return {
-        ...r,
-        title: ch.title || r.title,
-        thumbnailUrl: ch.avatarUrl || r.thumbnailUrl,
-        subscriberCount: ch.subscriberCount,
-        videoCount: ch.videoCount,
-      };
+
+    // Consume 1 shared search only after a successful live search.list response
+    if (apiKeyMode === 'shared') {
+      consumeSharedSearchQuota(cacheScope);
     }
-    return r;
+
+    const items = data.items ?? [];
+    const results: YouTubeSearchResult[] = [];
+
+    for (const item of items) {
+      const snippet = item.snippet;
+      if (!snippet || !item.id) continue;
+
+      let itemType: 'video' | 'playlist' | 'channel' | null = null;
+      let id: string | undefined;
+
+      if (item.id.videoId || item.id.kind === 'youtube#video') {
+        itemType = 'video';
+        id = item.id.videoId;
+      } else if (item.id.playlistId || item.id.kind === 'youtube#playlist') {
+        itemType = 'playlist';
+        id = item.id.playlistId;
+      } else if (item.id.channelId || item.id.kind === 'youtube#channel') {
+        itemType = 'channel';
+        id = item.id.channelId;
+      }
+
+      if (!itemType || !id) continue;
+
+      const url =
+        itemType === 'video'
+          ? `https://www.youtube.com/watch?v=${encodeURIComponent(id)}`
+          : itemType === 'playlist'
+            ? `https://www.youtube.com/playlist?list=${encodeURIComponent(id)}`
+            : `https://www.youtube.com/channel/${encodeURIComponent(id)}`;
+
+      const thumbnailUrl =
+        snippet.thumbnails?.high?.url ||
+        snippet.thumbnails?.medium?.url ||
+        snippet.thumbnails?.default?.url ||
+        '';
+
+      results.push({
+        id,
+        type: itemType,
+        title: decodeHtmlEntities(snippet.title ?? 'Untitled'),
+        description: decodeHtmlEntities(snippet.description ?? ''),
+        channelTitle: decodeHtmlEntities(snippet.channelTitle ?? ''),
+        channelId: itemType === 'channel' ? id : snippet.channelId,
+        thumbnailUrl,
+        publishedAt: snippet.publishedAt ?? '',
+        url,
+      });
+    }
+
+    // Enrich returned video IDs (1 unit batch) and channel IDs (1 unit batch)
+    const videoIds = results.filter((r) => r.type === 'video').map((r) => r.id);
+    const channelIds = results.filter((r) => r.type === 'channel').map((r) => r.id);
+
+    const [videoMetaMap, channelMetaMap] = await Promise.all([
+      videoIds.length > 0
+        ? fetchVideosBatchMetadata(videoIds, trimmedKey, signal).catch(() => new Map())
+        : Promise.resolve(new Map()),
+      channelIds.length > 0
+        ? fetchChannelsBatchStats(channelIds, trimmedKey, signal).catch(() => new Map())
+        : Promise.resolve(new Map()),
+    ]);
+
+    const enrichedResults: YouTubeSearchResult[] = results.map((r) => {
+      if (r.type === 'video') {
+        const meta = videoMetaMap.get(r.id);
+        if (!meta) return r;
+        return {
+          ...r,
+          title: meta.title || r.title,
+          channelTitle: meta.channelTitle || r.channelTitle,
+          channelId: meta.channelId || r.channelId,
+          durationSeconds: meta.durationSeconds,
+          durationFormatted: meta.durationFormatted,
+          viewCount: meta.viewCount,
+        };
+      }
+      if (r.type === 'channel') {
+        const ch = channelMetaMap.get(r.id);
+        if (!ch) return r;
+        return {
+          ...r,
+          title: ch.title || r.title,
+          thumbnailUrl: ch.avatarUrl || r.thumbnailUrl,
+          subscriberCount: ch.subscriberCount,
+          videoCount: ch.videoCount,
+        };
+      }
+      return r;
+    });
+
+    await setCachedSearchResults(trimmedQuery, type, enrichedResults, cacheScope);
+    return { results: enrichedResults, fromCache: false };
+  };
+
+  const promise = runLiveSearch().finally(() => {
+    inFlightSearches.delete(inflightKey);
   });
-
-  await setCachedSearchResults(trimmedQuery, type, enrichedResults, cacheScope);
-  return { results: enrichedResults, fromCache: false };
+  inFlightSearches.set(inflightKey, promise);
+  return promise;
 }

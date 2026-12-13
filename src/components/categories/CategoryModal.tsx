@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useLanguage } from '../../context/LanguageContext';
 import { useLearning } from '../../context/LearningContext';
 import type { Category, CategoryAccent, CategoryIconName } from '../../types';
 import { CATEGORY_ACCENT_OPTIONS } from '../../utils/categoryAccents';
@@ -13,6 +14,7 @@ interface CategoryModalProps {
 
 export function CategoryModal({ isOpen, onClose, editingCategory }: CategoryModalProps) {
   const { addCategory, updateCategory } = useLearning();
+  const { t } = useLanguage();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [icon, setIcon] = useState<CategoryIconName>('BookOpen');
@@ -38,7 +40,7 @@ export function CategoryModal({ isOpen, onClose, editingCategory }: CategoryModa
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
-      setError('Please enter a category name.');
+      setError(t.categories.nameRequired);
       return;
     }
 
@@ -54,13 +56,13 @@ export function CategoryModal({ isOpen, onClose, editingCategory }: CategoryModa
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={editingCategory ? 'Edit Category' : 'Create Category'}
-      subtitle="Organize your YouTube playlists, videos, and channels by topic."
+      title={editingCategory ? t.categories.modalEditTitle : t.categories.modalCreateTitle}
+      subtitle={t.categories.modalSubtitle}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-            Category Name *
+          <label className="mb-1.5 block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+            {t.categories.nameLabel}
           </label>
           <input
             type="text"
@@ -69,29 +71,29 @@ export function CategoryModal({ isOpen, onClose, editingCategory }: CategoryModa
               setName(e.target.value);
               if (error) setError('');
             }}
-            placeholder="e.g., System Design, Rust, DevOps..."
+            placeholder={t.categories.namePlaceholder}
             autoFocus
-            className="input-field w-full rounded-lg px-3 py-2 text-sm"
+            className="input-field w-full rounded-lg px-3 py-2 text-[15px]"
           />
           {error && <p className="mt-1 text-xs text-rose-500">{error}</p>}
         </div>
 
         <div>
-          <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-            Description (optional)
+          <label className="mb-1.5 block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+            {t.categories.descLabel}
           </label>
           <textarea
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             rows={2}
-            placeholder="Topics or goals for this category..."
-            className="input-field w-full rounded-lg px-3 py-2 text-sm resize-none"
+            placeholder={t.categories.descPlaceholder}
+            className="input-field w-full rounded-lg px-3 py-2 text-[15px] resize-none"
           />
         </div>
 
         <div>
-          <label className="mb-2 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-            Accent Tone
+          <label className="mb-2 block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+            {t.categories.accentLabel}
           </label>
           <div className="flex flex-wrap items-center gap-2">
             {CATEGORY_ACCENT_OPTIONS.map((option) => {
@@ -101,7 +103,7 @@ export function CategoryModal({ isOpen, onClose, editingCategory }: CategoryModa
                   key={option.name}
                   type="button"
                   onClick={() => setAccent(option.name)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
                     selected
                       ? 'border-zinc-900 bg-zinc-900/8 text-zinc-950 dark:border-zinc-200 dark:bg-white/10 dark:text-zinc-50'
                       : 'hover:bg-black/5 dark:hover:bg-white/5'
@@ -121,8 +123,8 @@ export function CategoryModal({ isOpen, onClose, editingCategory }: CategoryModa
         </div>
 
         <div>
-          <label className="mb-2 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-            Icon
+          <label className="mb-2 block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+            {t.categories.iconLabel}
           </label>
           <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
             {CATEGORY_ICON_OPTIONS.map((option) => {
@@ -160,15 +162,15 @@ export function CategoryModal({ isOpen, onClose, editingCategory }: CategoryModa
           <button
             type="button"
             onClick={onClose}
-            className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium cursor-pointer"
+            className="btn-secondary rounded-lg px-4 py-2 text-sm font-medium cursor-pointer"
           >
-            Cancel
+            {t.common.cancel}
           </button>
           <button
             type="submit"
-            className="btn-primary rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
+            className="btn-primary rounded-lg px-4 py-2 text-sm font-semibold cursor-pointer"
           >
-            {editingCategory ? 'Save Changes' : 'Create Category'}
+            {editingCategory ? t.common.saveChanges : t.categories.modalCreateTitle}
           </button>
         </div>
       </form>

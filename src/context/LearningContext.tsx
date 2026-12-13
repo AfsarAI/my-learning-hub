@@ -46,6 +46,7 @@ import type {
   CategoryIconName,
   Channel,
   CloudConflictState,
+  LastPlayedItem,
   LearningHubData,
   Playlist,
   PlaylistItem,
@@ -184,6 +185,7 @@ interface LearningContextValue {
 
   // Interactive Tour, Command Palette, & Shortcuts
   tourOpen: boolean;
+  tourJustCompleted: boolean;
   openTour: () => void;
   closeTour: (markCompleted?: boolean) => void;
   commandPaletteOpen: boolean;
@@ -234,9 +236,20 @@ interface LearningContextValue {
   syncVideoById: (id: string) => Promise<Video | null>;
   syncMissingVideosMetadata: () => Promise<number>;
 
-  // Video Study Notes & Real Study Time
+  // Video Study Notes, Playback Resume & Real Study Time
   saveVideoNote: (videoId: string, content: string) => void;
   recordStudyMinutes: (minutesDelta: number) => void;
+  savePlaybackProgress: (input: {
+    type?: 'playlist' | 'video';
+    id?: string;
+    videoId: string;
+    title: string;
+    thumbnailUrl?: string;
+    positionSeconds: number;
+    durationSeconds?: number;
+    ended?: boolean;
+  }) => void;
+  markLastPlayed: (item: Omit<LastPlayedItem, 'updatedAt'>) => void;
 
   // Channels CRUD & API Sync
   addChannel: (input: CreateChannelInput) => { channel?: Channel; duplicate?: boolean; existing?: Channel };
@@ -270,6 +283,8 @@ function computeWorkspaceHash(payload: LearningHubData): string {
     channels: payload.channels,
     activityLog: payload.activityLog,
     videoNotes: payload.videoNotes,
+    lastPlayed: payload.lastPlayed,
+    playbackPositions: payload.playbackPositions,
     settings: payload.settings,
   });
 }
@@ -304,6 +319,13 @@ export function LearningProvider({ children }: { children: ReactNode }) {
   const [storageNotice, setStorageNotice] = useState<string | null>(null);
 
   const [tourOpen, setTourOpen] = useState(false);
+  const [tourJustCompleted, setTourJustCompleted] = useState<boolean>(() => {
+    try {
+      return window.sessionStorage.getItem('mlh_tour_just_completed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
@@ -457,6 +479,12 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       setIsInitialBootLoading(false);
       setHasHydratedOnce(false);
       setTourOpen(false);
+      setTourJustCompleted(false);
+      try {
+        window.sessionStorage.removeItem('mlh_tour_just_completed');
+      } catch {
+        // Ignore sessionStorage errors
+      }
       setCommandPaletteOpen(false);
       setShortcutsOpen(false);
       const reset = createInitialData();
@@ -708,6 +736,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       saveUiPrefs({
         theme: next.settings.theme,
         sidebarCollapsed: next.settings.sidebarCollapsed,
+        language: next.settings.language ?? 'en',
       });
 
       if (authModeRef.current === 'guest') {
@@ -786,6 +815,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           ...prev.settings,
           theme: uiPrefs.theme,
           sidebarCollapsed: uiPrefs.sidebarCollapsed,
+          language: uiPrefs.language,
         },
       }));
     }
@@ -822,16 +852,22 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     (markCompleted = true) => {
       setTourOpen(false);
       if (!markCompleted) return;
+      setTourJustCompleted(true);
+      try {
+        window.sessionStorage.setItem('mlh_tour_just_completed', '1');
+      } catch {
+        // Ignore sessionStorage errors
+      }
       if (authModeRef.current === 'guest') {
         setGuestTourCompleted(true);
-        return;
       }
-      if (authModeRef.current === 'authenticated') {
+      if (authModeRef.current === 'guest' || authModeRef.current === 'authenticated') {
         commit((prev) => ({
           ...prev,
           settings: {
             ...prev.settings,
             onboarding: {
+              ...prev.settings.onboarding,
               completedTour: true,
               dismissedAt: new Date().toISOString(),
             },
@@ -1216,6 +1252,9 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       commit((prev) => ({
         ...prev,
         playlists: prev.playlists.filter((p) => p.id !== id),
+        ...(prev.lastPlayed?.type === 'playlist' && prev.lastPlayed.id === id
+          ? { lastPlayed: undefined }
+          : {}),
       }));
       toast.success('Playlist removed');
     },
@@ -1281,9 +1320,19 @@ export function LearningProvider({ children }: { children: ReactNode }) {
             }),
           };
         });
+        const nextPositions =
+          becameCompleted && prev.playbackPositions?.[videoId] !== undefined
+            ? { ...prev.playbackPositions, [videoId]: 0 }
+            : prev.playbackPositions;
+        const nextLastPlayed =
+          becameCompleted && prev.lastPlayed?.videoId === videoId
+            ? { ...prev.lastPlayed, positionSeconds: 0 }
+            : prev.lastPlayed;
         return {
           ...prev,
           playlists: nextPlaylists,
+          playbackPositions: nextPositions,
+          ...(nextLastPlayed ? { lastPlayed: nextLastPlayed } : {}),
           activityLog: becameCompleted ? bumpActivity(prev.activityLog, 'completed', 1) : prev.activityLog,
         };
       });
@@ -1411,6 +1460,9 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       commit((prev) => ({
         ...prev,
         videos: prev.videos.filter((v) => v.id !== id),
+        ...(prev.lastPlayed?.type === 'video' && prev.lastPlayed.id === id
+          ? { lastPlayed: undefined }
+          : {}),
       }));
       toast.success('Video removed');
     },
@@ -1444,13 +1496,22 @@ export function LearningProvider({ children }: { children: ReactNode }) {
   const toggleVideoCompleted = useCallback(
     (id: string) => {
       let becameCompleted = false;
+      let targetVideoId = '';
       commit((prev) => ({
         ...prev,
         videos: prev.videos.map((v) => {
           if (v.id !== id) return v;
           becameCompleted = !v.completed;
+          targetVideoId = v.videoId;
           return { ...v, completed: !v.completed, updatedAt: new Date().toISOString() };
         }),
+        playbackPositions:
+          becameCompleted && targetVideoId && prev.playbackPositions?.[targetVideoId] !== undefined
+            ? { ...prev.playbackPositions, [targetVideoId]: 0 }
+            : prev.playbackPositions,
+        ...(becameCompleted && targetVideoId && prev.lastPlayed?.videoId === targetVideoId
+          ? { lastPlayed: { ...prev.lastPlayed, positionSeconds: 0 } }
+          : {}),
         activityLog: becameCompleted ? bumpActivity(prev.activityLog, 'completed', 1) : prev.activityLog,
       }));
     },
@@ -1600,6 +1661,99 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         ...prev,
         activityLog: bumpActivity(prev.activityLog, 'studyMinutes', clean),
       }));
+    },
+    [commit]
+  );
+
+  const savePlaybackProgress = useCallback(
+    (input: {
+      type?: 'playlist' | 'video';
+      id?: string;
+      videoId: string;
+      title: string;
+      thumbnailUrl?: string;
+      positionSeconds: number;
+      durationSeconds?: number;
+      ended?: boolean;
+    }) => {
+      const cleanVideoId = input.videoId.trim();
+      if (!cleanVideoId) return;
+
+      const rawSec = Number.isFinite(input.positionSeconds) ? Math.max(0, Math.floor(input.positionSeconds)) : 0;
+      const durSec =
+        input.durationSeconds !== undefined && Number.isFinite(input.durationSeconds) && input.durationSeconds > 0
+          ? Math.floor(input.durationSeconds)
+          : undefined;
+      const reachedEnd = Boolean(input.ended || (durSec !== undefined && durSec > 10 && rawSec >= durSec - 2));
+      const nextPos = reachedEnd ? 0 : rawSec;
+
+      commit((prev) => {
+        const prevPos = prev.playbackPositions?.[cleanVideoId] ?? 0;
+        const targetSame =
+          !input.type ||
+          !input.id ||
+          (prev.lastPlayed?.type === input.type &&
+            prev.lastPlayed?.id === input.id &&
+            prev.lastPlayed?.videoId === cleanVideoId);
+
+        if (!reachedEnd && targetSame && Math.abs(prevPos - nextPos) < 3) {
+          return prev;
+        }
+
+        const nextPositions = {
+          ...(prev.playbackPositions ?? {}),
+          [cleanVideoId]: nextPos,
+        };
+
+        const nextLastPlayed: LastPlayedItem | undefined =
+          input.type && input.id
+            ? {
+                type: input.type,
+                id: input.id,
+                videoId: cleanVideoId,
+                title: input.title || prev.lastPlayed?.title || 'Lesson',
+                thumbnailUrl: input.thumbnailUrl || prev.lastPlayed?.thumbnailUrl,
+                positionSeconds: nextPos,
+                durationSeconds: durSec ?? prev.lastPlayed?.durationSeconds,
+                updatedAt: new Date().toISOString(),
+              }
+            : prev.lastPlayed;
+
+        return {
+          ...prev,
+          playbackPositions: nextPositions,
+          ...(nextLastPlayed ? { lastPlayed: nextLastPlayed } : {}),
+        };
+      });
+    },
+    [commit]
+  );
+
+  const markLastPlayed = useCallback(
+    (item: Omit<LastPlayedItem, 'updatedAt'>) => {
+      commit((prev) => {
+        const storedPos = item.videoId ? prev.playbackPositions?.[item.videoId] : undefined;
+        const positionSeconds =
+          storedPos !== undefined ? storedPos : Math.max(0, Math.floor(item.positionSeconds));
+
+        if (
+          prev.lastPlayed?.type === item.type &&
+          prev.lastPlayed?.id === item.id &&
+          prev.lastPlayed?.videoId === item.videoId &&
+          prev.lastPlayed?.positionSeconds === positionSeconds
+        ) {
+          return prev;
+        }
+
+        return {
+          ...prev,
+          lastPlayed: {
+            ...item,
+            positionSeconds,
+            updatedAt: new Date().toISOString(),
+          },
+        };
+      });
     },
     [commit]
   );
@@ -1799,6 +1953,10 @@ export function LearningProvider({ children }: { children: ReactNode }) {
             ...prev.settings.onboarding,
             ...(partial.onboarding ?? {}),
           },
+          studyReminder: {
+            enabled: partial.studyReminder?.enabled ?? prev.settings.studyReminder?.enabled ?? false,
+            time: partial.studyReminder?.time ?? prev.settings.studyReminder?.time ?? '20:00',
+          },
         },
       }));
     },
@@ -1866,6 +2024,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       storageNotice,
       dismissNotice,
       tourOpen,
+      tourJustCompleted,
       openTour,
       closeTour,
       commandPaletteOpen,
@@ -1899,6 +2058,8 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       syncMissingVideosMetadata,
       saveVideoNote,
       recordStudyMinutes,
+      savePlaybackProgress,
+      markLastPlayed,
       addChannel,
       updateChannel,
       deleteChannel,
@@ -1917,6 +2078,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       storageNotice,
       dismissNotice,
       tourOpen,
+      tourJustCompleted,
       openTour,
       closeTour,
       commandPaletteOpen,
@@ -1948,6 +2110,8 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       syncMissingVideosMetadata,
       saveVideoNote,
       recordStudyMinutes,
+      savePlaybackProgress,
+      markLastPlayed,
       addChannel,
       updateChannel,
       deleteChannel,

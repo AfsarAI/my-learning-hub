@@ -29,9 +29,16 @@ import {
 } from 'recharts';
 import { TiltSurface } from '../components/common/TiltSurface';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 import { useLearning } from '../context/LearningContext';
 import { getCategoryAccent } from '../utils/categoryAccents';
-import { formatRelativeTime, formatStudyMinutes, getLastNDays, getLocalDateKey } from '../utils/format';
+import {
+  formatRelativeTime,
+  formatStudyMinutes,
+  formatTimestamp,
+  getLastNDays,
+  getLocalDateKey,
+} from '../utils/format';
 import { buildStudyHeatmap, calculateStreakStats, type HeatmapCell } from '../utils/streaks';
 
 const LEVEL_CLASSES: Record<0 | 1 | 2 | 3 | 4, string> = {
@@ -46,7 +53,9 @@ type ChartViewMode = 'minutes' | 'lessons';
 
 export function UserDashboardPage() {
   const { authMode, user } = useAuth();
-  const { data, firstName, sortedCategories, getCategoryCounts, getCategoryById } = useLearning();
+  const { data, firstName, sortedCategories, recentItems, getCategoryCounts, getCategoryById } =
+    useLearning();
+  const { t, tf } = useLanguage();
   const [hoveredCell, setHoveredCell] = useState<HeatmapCell | null>(null);
   const [chartMode, setChartMode] = useState<ChartViewMode>('minutes');
 
@@ -118,6 +127,62 @@ export function UserDashboardPage() {
       .slice(0, 6);
   }, [data.playlists]);
 
+  const resumeTarget = useMemo(() => {
+    const lp = data.lastPlayed;
+    if (lp) {
+      if (lp.type === 'playlist') {
+        const pl = data.playlists.find((p) => p.id === lp.id);
+        if (pl) {
+          return {
+            hasHistory: true,
+            to: lp.videoId
+              ? `/watch/playlist/${pl.id}?v=${encodeURIComponent(lp.videoId)}`
+              : `/watch/playlist/${pl.id}`,
+            title: lp.title,
+            positionSeconds: lp.positionSeconds,
+          };
+        }
+      } else if (lp.type === 'video') {
+        const vid = data.videos.find((v) => v.id === lp.id);
+        if (vid) {
+          return {
+            hasHistory: true,
+            to: `/watch/video/${vid.id}`,
+            title: lp.title,
+            positionSeconds: lp.positionSeconds,
+          };
+        }
+      }
+    }
+
+    const fallbackRecent = recentItems[0];
+    if (fallbackRecent) {
+      return {
+        hasHistory: true,
+        to: fallbackRecent.activeVideoId
+          ? `/watch/${fallbackRecent.itemType}/${fallbackRecent.id}?v=${encodeURIComponent(
+              fallbackRecent.activeVideoId
+            )}`
+          : `/watch/${fallbackRecent.itemType}/${fallbackRecent.id}`,
+        title: fallbackRecent.title,
+        positionSeconds: 0,
+      };
+    }
+
+    const firstCourse = data.playlists[0];
+    const firstVideo = data.videos[0];
+    return {
+      hasHistory: false,
+      to: firstCourse
+        ? `/watch/playlist/${firstCourse.id}`
+        : firstVideo
+          ? `/watch/video/${firstVideo.id}`
+          : '/',
+      title: '',
+      positionSeconds: 0,
+    };
+  }, [data.lastPlayed, data.playlists, data.videos, recentItems]);
+
   const totalHoursNumeric = (stats.totalStudyMinutes / 60).toFixed(1);
   const overallCompletionPct =
     totalTrackedItems > 0 ? Math.round((fallbackCompletedCount / totalTrackedItems) * 100) : 0;
@@ -158,42 +223,59 @@ export function UserDashboardPage() {
                   className="text-2xl sm:text-3xl font-bold tracking-tight truncate"
                   style={{ color: 'var(--text-primary)' }}
                 >
-                  {authMode === 'guest' ? 'Guest Study Dashboard' : `${firstName}'s Study Dashboard`}
+                  {authMode === 'guest'
+                    ? t.dashboard.guestTitle
+                    : tf(t.dashboard.userTitle, { name: firstName })}
                 </h1>
                 {stats.currentStreak >= 7 && (
                   <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 py-0.5 text-xs font-semibold text-amber-500">
                     <Sparkles className="h-3.5 w-3.5" />
-                    {stats.currentStreak}-Day Streak
+                    {tf(t.dashboard.dayStreakBadge, { count: stats.currentStreak })}
                   </span>
                 )}
               </div>
 
-              <p className="text-sm truncate" style={{ color: 'var(--text-secondary)' }}>
+              <p className="text-[15px] truncate" style={{ color: 'var(--text-secondary)' }}>
                 {authMode === 'guest'
-                  ? 'Guest session analytics • Sign in with Google anytime to sync permanently'
-                  : user?.email || 'Real study activity synced across your workspace'}
+                  ? t.dashboard.guestSub
+                  : user?.email || t.dashboard.authSub}
               </p>
 
-              <div className="flex flex-wrap items-center gap-3 pt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-                <span>{data.playlists.length} playlists</span>
+              <div className="flex flex-wrap items-center gap-3 pt-1 text-xs sm:text-sm" style={{ color: 'var(--text-muted)' }}>
+                <span>{tf(t.home.playlistsCount, { count: data.playlists.length })}</span>
                 <span>•</span>
-                <span>{data.videos.length} saved videos</span>
+                <span>{tf(t.home.videosCount, { count: data.videos.length })}</span>
                 <span>•</span>
                 <span>{data.channels.length} channels</span>
                 <span>•</span>
-                <span>{sortedCategories.length} categories</span>
+                <span>{tf(t.home.subjectsCount, { count: sortedCategories.length })}</span>
               </div>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-col items-start sm:items-end gap-1.5 shrink-0">
             <Link
-              to="/"
-              className="btn-primary inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs sm:text-sm font-semibold"
+              to={resumeTarget.to}
+              data-testid="dashboard-resume-btn"
+              title={resumeTarget.title || undefined}
+              className="btn-primary inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold"
             >
-              <Play className="h-3.5 w-3.5 fill-current" />
-              Resume Watching
+              <Play className="h-4 w-4 fill-current" />
+              {resumeTarget.hasHistory ? t.dashboard.resumeWatching : t.dashboard.startLearning}
             </Link>
+            {resumeTarget.hasHistory && resumeTarget.title && (
+              <span
+                className="max-w-[260px] truncate text-xs"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {resumeTarget.positionSeconds > 5
+                  ? `${tf(t.dashboard.resumedFromPrefix, {
+                      time: formatTimestamp(Math.max(0, Math.floor(resumeTarget.positionSeconds) - 5)),
+                    })} • `
+                  : ''}
+                {resumeTarget.title}
+              </span>
+            )}
           </div>
         </div>
       </section>
@@ -204,7 +286,7 @@ export function UserDashboardPage() {
           <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                Current Streak
+                {t.dashboard.currentStreak}
               </span>
               <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500/12 text-amber-500">
                 <Flame className="h-4 w-4" />
@@ -214,12 +296,12 @@ export function UserDashboardPage() {
               <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
                 {stats.currentStreak}
                 <span className="ml-1 text-sm font-medium" style={{ color: 'var(--text-muted)' }}>
-                  days
+                  {t.dashboard.days}
                 </span>
               </p>
               <span className="inline-flex items-center gap-1 text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
                 <Award className="h-3.5 w-3.5 text-violet-400" />
-                Best: {stats.longestStreak}d
+                {tf(t.dashboard.bestStreak, { count: stats.longestStreak })}
               </span>
             </div>
           </div>
@@ -229,7 +311,7 @@ export function UserDashboardPage() {
           <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                Studied Today
+                {t.dashboard.studiedToday}
               </span>
               <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-500/12 text-rose-500">
                 <Clock className="h-4 w-4" />
@@ -240,7 +322,7 @@ export function UserDashboardPage() {
                 {formatStudyMinutes(stats.studiedTodayMinutes)}
               </p>
               <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                {todayEntry?.opened ?? 0} opened today
+                {tf(t.dashboard.openedToday, { count: todayEntry?.opened ?? 0 })}
               </span>
             </div>
           </div>
@@ -250,7 +332,7 @@ export function UserDashboardPage() {
           <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                Total Study Hours
+                {t.dashboard.totalStudyHours}
               </span>
               <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-cyan-500/12 text-cyan-500">
                 <Timer className="h-4 w-4" />
@@ -260,11 +342,11 @@ export function UserDashboardPage() {
               <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
                 {totalHoursNumeric}
                 <span className="ml-1 text-sm font-medium" style={{ color: 'var(--text-muted)' }}>
-                  hrs
+                  {t.dashboard.hrs}
                 </span>
               </p>
               <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                {stats.activeDays} active day{stats.activeDays === 1 ? '' : 's'}
+                {tf(t.dashboard.activeDays, { count: stats.activeDays })}
               </span>
             </div>
           </div>
@@ -274,7 +356,7 @@ export function UserDashboardPage() {
           <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                Lessons Completed
+                {t.dashboard.lessonsCompleted}
               </span>
               <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-500">
                 <CheckCircle2 className="h-4 w-4" />
@@ -285,7 +367,9 @@ export function UserDashboardPage() {
                 {stats.totalCompleted}
               </p>
               <span className="font-mono-stats text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                {totalTrackedItems > 0 ? `${overallCompletionPct}% of library` : 'Marked done'}
+                {totalTrackedItems > 0
+                  ? tf(t.dashboard.pctOfLibrary, { pct: overallCompletionPct })
+                  : t.dashboard.markedDone}
               </span>
             </div>
           </div>
@@ -300,11 +384,11 @@ export function UserDashboardPage() {
               <Flame className="h-4.5 w-4.5" />
             </div>
             <div>
-              <h2 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                Study Consistency Heatmap
+              <h2 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                {t.dashboard.heatmapTitle}
               </h2>
-              <p className="text-xs sm:text-sm" style={{ color: 'var(--text-muted)' }}>
-                20-week record of lectures opened, completed, and real minutes studied
+              <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
+                {t.dashboard.heatmapSub}
               </p>
             </div>
           </div>
@@ -394,8 +478,8 @@ export function UserDashboardPage() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <TrendingUp className="h-4.5 w-4.5 text-rose-500" />
-              <h2 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                14-Day Study Activity
+              <h2 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                {t.dashboard.activityChartTitle}
               </h2>
             </div>
 
@@ -411,7 +495,7 @@ export function UserDashboardPage() {
                 }`}
                 style={chartMode === 'minutes' ? undefined : { color: 'var(--text-muted)' }}
               >
-                Study Time
+                {t.dashboard.studyTimeTab}
               </button>
               <button
                 type="button"
@@ -421,7 +505,7 @@ export function UserDashboardPage() {
                 }`}
                 style={chartMode === 'lessons' ? undefined : { color: 'var(--text-muted)' }}
               >
-                Lessons
+                {t.dashboard.lessonsTab}
               </button>
             </div>
           </div>
@@ -534,8 +618,8 @@ export function UserDashboardPage() {
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <GraduationCap className="h-4.5 w-4.5 text-emerald-500" />
-              <h2 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                Category Mastery
+              <h2 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                {t.dashboard.categoryMastery}
               </h2>
             </div>
             {totalTrackedItems > 0 && (
@@ -593,27 +677,27 @@ export function UserDashboardPage() {
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <ListVideo className="h-4.5 w-4.5 text-rose-500" />
-            <h2 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              Active Courses &amp; Quick Resume
+            <h2 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+              {t.dashboard.activeCoursesTitle}
             </h2>
           </div>
           <Link
             to="/playlists"
-            className="inline-flex items-center gap-1 text-xs sm:text-sm font-medium hover:underline"
+            className="inline-flex items-center gap-1 text-sm font-medium hover:underline"
             style={{ color: 'var(--text-secondary)' }}
           >
-            All playlists
+            {t.dashboard.allPlaylists}
             <ArrowRight className="h-3.5 w-3.5" />
           </Link>
         </div>
 
         {activeCourses.length === 0 ? (
           <div className="py-8 text-center">
-            <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-              No courses in progress yet
+            <p className="text-[15px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+              {t.dashboard.noCoursesYet}
             </p>
-            <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-              Save a YouTube playlist to track lesson-by-lesson completion here.
+            <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
+              {t.dashboard.noCoursesDesc}
             </p>
           </div>
         ) : (

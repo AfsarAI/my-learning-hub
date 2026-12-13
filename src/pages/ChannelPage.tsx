@@ -1092,11 +1092,11 @@ function ChannelExplorerInner({
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <Link
-              to="/settings"
+              to="/settings?tab=youtube-api"
               className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold"
             >
               <KeyRound className="h-3.5 w-3.5" />
-              4-Step BYOK Guide
+              4-Step Setup Guide
             </Link>
             <a
               href={externalYouTubeUrl}

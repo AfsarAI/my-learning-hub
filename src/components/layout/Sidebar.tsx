@@ -18,6 +18,7 @@ import {
   Tv,
   X,
 } from 'lucide-react';
+import { useLanguage } from '../../context/LanguageContext';
 import { useLearning } from '../../context/LearningContext';
 import {
   loadSidebarSectionPrefs,
@@ -41,24 +42,25 @@ interface NavItem {
   end?: boolean;
 }
 
-const WORKSPACE_NAV: NavItem[] = [
-  { to: '/', label: 'Home', shortLabel: 'Home', icon: Home, end: true },
-  { to: '/channels', label: 'My Channels', shortLabel: 'Channels', icon: Tv },
-  { to: '/playlists', label: 'My Playlists', shortLabel: 'Playlists', icon: ListVideo },
-  { to: '/videos', label: 'Saved Videos', shortLabel: 'Videos', icon: PlaySquare },
-];
-
-const LIBRARY_NAV: NavItem[] = [
-  { to: '/dashboard', label: 'Study Dashboard', shortLabel: 'Dashboard', icon: BarChart3 },
-  { to: '/watch-later', label: 'Watch Later', shortLabel: 'Later', icon: Clock },
-  { to: '/recent', label: 'Recently Watched', shortLabel: 'Recent', icon: History },
-  { to: '/favorites', label: 'Favorites', shortLabel: 'Favorites', icon: Heart },
-  { to: '/categories', label: 'All Categories', shortLabel: 'Categories', icon: FolderOpen },
-];
-
 export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: SidebarProps) {
   const { data, sortedCategories, getCategoryCounts } = useLearning();
+  const { t, tf } = useLanguage();
   const collapsed = data.settings.sidebarCollapsed;
+
+  const workspaceNav: NavItem[] = [
+    { to: '/', label: t.nav.home, shortLabel: t.nav.home, icon: Home, end: true },
+    { to: '/channels', label: t.nav.myChannels, shortLabel: 'Channels', icon: Tv },
+    { to: '/playlists', label: t.nav.myPlaylists, shortLabel: 'Playlists', icon: ListVideo },
+    { to: '/videos', label: t.nav.savedVideos, shortLabel: 'Videos', icon: PlaySquare },
+  ];
+
+  const libraryNav: NavItem[] = [
+    { to: '/dashboard', label: t.nav.studyDashboard, shortLabel: 'Dashboard', icon: BarChart3 },
+    { to: '/watch-later', label: t.nav.watchLater, shortLabel: 'Later', icon: Clock },
+    { to: '/recent', label: t.nav.recentlyWatched, shortLabel: 'Recent', icon: History },
+    { to: '/favorites', label: t.nav.favorites, shortLabel: 'Favorites', icon: Heart },
+    { to: '/categories', label: t.nav.allCategories, shortLabel: 'Subjects', icon: FolderOpen },
+  ];
   const location = useLocation();
   const [showAllChannels, setShowAllChannels] = useState(false);
   const [sectionPrefs, setSectionPrefs] = useState<SidebarSectionPrefs>(() =>
@@ -174,10 +176,10 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
                   className="truncate text-sm font-semibold tracking-tight"
                   style={{ color: 'var(--text-primary)' }}
                 >
-                  My Learning Hub
+                  {t.common.appName}
                 </p>
-                <p className="truncate text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                  Distraction-free YouTube
+                <p className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  {t.common.tagline}
                 </p>
               </div>
             </NavLink>
@@ -205,10 +207,10 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
             className="space-y-3"
             aria-label="Main navigation"
           >
-            {renderNavSection('Workspace', WORKSPACE_NAV, isCollapsed, isMobile)}
+            {renderNavSection(t.nav.workspace, workspaceNav, isCollapsed, isMobile)}
 
             <div className="pt-2.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-              {renderNavSection('Library', LIBRARY_NAV, isCollapsed, isMobile)}
+              {renderNavSection(t.nav.library, libraryNav, isCollapsed, isMobile)}
             </div>
           </nav>
 
@@ -235,7 +237,7 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
                     className="text-[11px] font-semibold tracking-wider uppercase"
                     style={{ color: 'var(--text-muted)' }}
                   >
-                    My Channels
+                    {t.nav.myChannels}
                   </span>
                 </button>
                 <NavLink
@@ -304,8 +306,8 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
                           style={{ color: 'var(--text-muted)' }}
                         >
                           {showAllChannels
-                            ? 'Show fewer channels'
-                            : `Show ${data.channels.length - 6} more`}
+                            ? t.nav.showFewer
+                            : tf(t.nav.showMoreCount, { count: data.channels.length - 6 })}
                         </button>
                       )}
                     </div>
@@ -338,7 +340,7 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
                     className="truncate text-[10px] font-semibold tracking-wider uppercase"
                     style={{ color: 'var(--text-muted)' }}
                   >
-                    My Learning Categories
+                    {t.nav.myLearningCategories}
                   </span>
                 </button>
                 <button
@@ -402,9 +404,18 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
                       })}
 
                       {sortedCategories.length === 0 && (
-                        <p className="px-3 py-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-                          No categories yet.
-                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isMobile) onCloseMobile();
+                            onOpenAddCategory();
+                          }}
+                          className="mx-1 mt-1 flex w-[calc(100%-8px)] items-center gap-2 rounded-xl border border-dashed px-3 py-2 text-left text-[13px] font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                          style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}
+                        >
+                          <Plus className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+                          <span className="truncate">{t.nav.createFirstSubjectShort}</span>
+                        </button>
                       )}
                     </div>
                   </motion.div>
@@ -444,10 +455,10 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
                   />
                   {isCollapsed ? (
                     <span className="max-w-[62px] truncate text-center text-[10px] font-medium leading-tight">
-                      Settings
+                      {t.nav.settings}
                     </span>
                   ) : (
-                    <span>Settings</span>
+                    <span>{t.nav.settings}</span>
                   )}
                 </>
               )}

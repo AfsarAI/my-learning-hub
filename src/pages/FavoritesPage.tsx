@@ -9,6 +9,7 @@ import { AddPlaylistModal } from '../components/playlists/AddPlaylistModal';
 import { PlaylistCard } from '../components/playlists/PlaylistCard';
 import { AddVideoModal } from '../components/videos/AddVideoModal';
 import { VideoCard } from '../components/videos/VideoCard';
+import { useLanguage } from '../context/LanguageContext';
 import { useLearning } from '../context/LearningContext';
 import type { Playlist, Video } from '../types';
 
@@ -26,6 +27,7 @@ export function FavoritesPage() {
     deleteVideo,
     syncMissingVideosMetadata,
   } = useLearning();
+  const { t } = useLanguage();
 
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
@@ -89,10 +91,10 @@ export function FavoritesPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-            Favorites
+            {t.nav.favorites}
           </h1>
-          <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
-            Your highest-value courses, lectures, and reference videos.
+          <p className="mt-1 text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+            Your top saved courses, lectures, and reference videos.
           </p>
         </div>
 

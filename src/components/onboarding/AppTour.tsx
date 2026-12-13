@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -15,10 +15,11 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { useLanguage } from '../../context/LanguageContext';
 import { useLearning } from '../../context/LearningContext';
 import { useAuth } from '../../context/AuthContext';
 
-interface TourStep {
+interface TourStepConfig {
   id: string;
   selector: string;
   fallbackSelector?: string;
@@ -27,75 +28,6 @@ interface TourStep {
   hint: string;
   icon: React.ComponentType<{ className?: string }>;
 }
-
-const TOUR_STEPS: TourStep[] = [
-  {
-    id: 'welcome',
-    selector: '[data-tour="welcome"]',
-    title: 'Welcome to My Learning Hub',
-    description:
-      'Your distraction-free YouTube study workspace. Zero algorithmic feeds, zero Shorts, and zero unrelated recommendations — only content you intentionally curate.',
-    hint: 'Step 1 of 7 • Use Left/Right arrows or Esc anytime',
-    icon: Sparkles,
-  },
-  {
-    id: 'search',
-    selector: '[data-tour="header-search"]',
-    fallbackSelector: '[data-tour="mobile-search-trigger"]',
-    title: 'Unified YouTube & Library Search',
-    description:
-      'Type right in the top YouTube-style search bar to filter your saved courses for free, or switch to live YouTube Search in-app. Press Ctrl/Cmd + K anytime for quick jump commands.',
-    hint: 'Shortcut: Ctrl/Cmd + K from anywhere',
-    icon: Search,
-  },
-  {
-    id: 'add-actions',
-    selector: '[data-tour="add-actions"]',
-    title: 'Add Playlists, Videos & Channels',
-    description:
-      'Use + Add in the top bar to sync a full playlist, save an individual video, or follow an educational channel — even creating new categories inline as you save.',
-    hint: 'Supports youtube.com, youtu.be & @handles',
-    icon: Plus,
-  },
-  {
-    id: 'categories',
-    selector: '[data-tour="categories"]',
-    title: 'Organize Into Learning Categories',
-    description:
-      'Group your courses into dedicated subjects like Java & DSA, Python, or System Design. Create, customize icons, reorder, or remove categories whenever you want.',
-    hint: 'Click any card to enter its curated shelf',
-    icon: FolderKanban,
-  },
-  {
-    id: 'sidebar-nav',
-    selector: '[data-tour="sidebar-nav"]',
-    fallbackSelector: '[data-tour="mobile-menu-trigger"]',
-    title: 'Sidebar Channels & Study Views',
-    description:
-      'Use the top-left menu button to collapse into a compact YouTube mini-rail, jump straight into saved Channels, or collapse and expand your Learning Categories.',
-    hint: 'Collapsible rail on desktop • Drawer on mobile',
-    icon: PanelLeft,
-  },
-  {
-    id: 'streaks-analytics',
-    selector: '[data-tour="account-menu-trigger"]',
-    title: 'Study Dashboard & Streaks',
-    description:
-      'Open your User Profile menu (or Library in the sidebar) to view Study Dashboard — tracking real study hours, daily streaks, 20-week consistency heatmaps, and course charts.',
-    hint: '100% real data from lessons you watch & complete',
-    icon: Flame,
-  },
-  {
-    id: 'sync-settings',
-    selector: '[data-tour="sync-settings"]',
-    fallbackSelector: '[data-tour="account-menu-trigger"]',
-    title: 'Appearance, Cloud Sync & BYOK Settings',
-    description:
-      'Signed-in accounts sync automatically to your private Google Drive App Data folder. Open Settings from the sidebar or profile menu to customize Light/Dark theme or add your YouTube API v3 key (BYOK).',
-    hint: 'Clean tabbed Settings with sticky Save Changes bar',
-    icon: Settings2,
-  },
-];
 
 interface TargetRect {
   top: number;
@@ -111,16 +43,81 @@ function clamp(value: number, min: number, max: number): number {
 export function AppTour() {
   const { tourOpen, closeTour } = useLearning();
   const { authMode } = useAuth();
+  const { t, tf } = useLanguage();
   const navigate = useNavigate();
   const location = useLocation();
+
+  const tourSteps: TourStepConfig[] = [
+    {
+      id: 'welcome',
+      selector: '[data-tour="welcome"]',
+      title: t.tour.steps.welcome.title,
+      description: t.tour.steps.welcome.description,
+      hint: t.tour.steps.welcome.hint,
+      icon: Sparkles,
+    },
+    {
+      id: 'search',
+      selector: '[data-tour="header-search"]',
+      fallbackSelector: '[data-tour="mobile-search-trigger"]',
+      title: t.tour.steps.search.title,
+      description: t.tour.steps.search.description,
+      hint: t.tour.steps.search.hint,
+      icon: Search,
+    },
+    {
+      id: 'add-actions',
+      selector: '[data-tour="add-actions"]',
+      title: t.tour.steps.addActions.title,
+      description: t.tour.steps.addActions.description,
+      hint: t.tour.steps.addActions.hint,
+      icon: Plus,
+    },
+    {
+      id: 'categories',
+      selector: '[data-tour="categories"]',
+      title: t.tour.steps.categories.title,
+      description: t.tour.steps.categories.description,
+      hint: t.tour.steps.categories.hint,
+      icon: FolderKanban,
+    },
+    {
+      id: 'sidebar-nav',
+      selector: '[data-tour="sidebar-nav"]',
+      fallbackSelector: '[data-tour="mobile-menu-trigger"]',
+      title: t.tour.steps.sidebarNav.title,
+      description: t.tour.steps.sidebarNav.description,
+      hint: t.tour.steps.sidebarNav.hint,
+      icon: PanelLeft,
+    },
+    {
+      id: 'streaks-analytics',
+      selector: '[data-tour="account-menu-trigger"]',
+      title: t.tour.steps.streaksAnalytics.title,
+      description: t.tour.steps.streaksAnalytics.description,
+      hint: t.tour.steps.streaksAnalytics.hint,
+      icon: Flame,
+    },
+    {
+      id: 'sync-settings',
+      selector: '[data-tour="sync-settings"]',
+      fallbackSelector: '[data-tour="account-menu-trigger"]',
+      title: t.tour.steps.syncSettings.title,
+      description: t.tour.steps.syncSettings.description,
+      hint: t.tour.steps.syncSettings.hint,
+      icon: Settings2,
+    },
+  ];
 
   const [stepIndex, setStepIndex] = useState(0);
   const [targetRect, setTargetRect] = useState<TargetRect | null>(null);
   const [viewport, setViewport] = useState({ width: 1440, height: 900 });
+  const [measuredHeight, setMeasuredHeight] = useState(320);
+  const popoverRef = useRef<HTMLDivElement>(null);
 
-  const currentStep = TOUR_STEPS[stepIndex] ?? TOUR_STEPS[0];
+  const currentStep = tourSteps[stepIndex] ?? tourSteps[0];
   const isFirst = stepIndex === 0;
-  const isLast = stepIndex === TOUR_STEPS.length - 1;
+  const isLast = stepIndex === tourSteps.length - 1;
 
   // Reset step index and return to dashboard when tour opens
   useEffect(() => {
@@ -131,7 +128,7 @@ export function AppTour() {
     }
   }, [tourOpen, location.pathname, navigate]);
 
-  const resolveVisibleTarget = useCallback((step: TourStep): HTMLElement | null => {
+  const resolveVisibleTarget = useCallback((step: TourStepConfig): HTMLElement | null => {
     const candidates = [step.selector, step.fallbackSelector].filter(Boolean) as string[];
     for (const sel of candidates) {
       const el = document.querySelector<HTMLElement>(sel);
@@ -147,6 +144,11 @@ export function AppTour() {
   const measureCurrentTarget = useCallback(() => {
     if (!tourOpen) return;
     setViewport({ width: window.innerWidth, height: window.innerHeight });
+
+    if (popoverRef.current) {
+      const h = popoverRef.current.offsetHeight;
+      if (h > 100) setMeasuredHeight(h);
+    }
 
     const el = resolveVisibleTarget(currentStep);
     if (!el) {
@@ -194,9 +196,9 @@ export function AppTour() {
     if (isLast) {
       closeTour(true);
     } else {
-      setStepIndex((prev) => Math.min(prev + 1, TOUR_STEPS.length - 1));
+      setStepIndex((prev) => Math.min(prev + 1, tourSteps.length - 1));
     }
-  }, [isLast, closeTour]);
+  }, [isLast, closeTour, tourSteps.length]);
 
   const handleBack = useCallback(() => {
     setStepIndex((prev) => Math.max(prev - 1, 0));
@@ -229,16 +231,16 @@ export function AppTour() {
 
   const isMobile = viewport.width < 640;
   const padding = 8;
-  const popoverWidth = isMobile ? Math.min(viewport.width - 24, 360) : 376;
-  const estimatedPopoverHeight = 268;
+  const popoverWidth = isMobile ? Math.min(viewport.width - 24, 390) : 420;
+  const estimatedPopoverHeight = Math.max(300, measuredHeight);
   const margin = 12;
 
   const spotlight = targetRect
     ? {
-        top: clamp(targetRect.top - padding, margin / 2, viewport.height - 20),
-        left: clamp(targetRect.left - padding, margin / 2, viewport.width - 20),
-        width: Math.min(targetRect.width + padding * 2, viewport.width - margin),
-        height: Math.min(targetRect.height + padding * 2, viewport.height - margin),
+        top: clamp(targetRect.top - padding, 0, Math.max(0, viewport.height - 20)),
+        left: clamp(targetRect.left - padding, 0, Math.max(0, viewport.width - 20)),
+        width: Math.min(targetRect.width + padding * 2, viewport.width),
+        height: Math.min(targetRect.height + padding * 2, viewport.height),
       }
     : null;
 
@@ -294,48 +296,65 @@ export function AppTour() {
         className="fixed inset-0 z-[80]"
         role="dialog"
         aria-modal="true"
-        aria-label={`Product tour step ${stepIndex + 1} of ${TOUR_STEPS.length}: ${currentStep.title}`}
+        aria-label={`Product tour step ${stepIndex + 1} of ${tourSteps.length}: ${currentStep.title}`}
       >
-        {/* Backdrop click closes/skips only on explicit backdrop or keep modal focused */}
-        {!spotlight && (
+        {/* Strong Backdrop Blur Scrim around the cutout while keeping spotlight target 100% sharp */}
+        {!spotlight ? (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black/75 backdrop-blur-[2px]"
+            className="fixed inset-0 bg-black/78 backdrop-blur-md"
           />
-        )}
+        ) : (
+          <>
+            {/* Top blurred scrim */}
+            <div
+              className="fixed left-0 right-0 top-0 bg-black/78 backdrop-blur-md transition-all duration-200"
+              style={{ height: Math.max(0, spotlight.top) }}
+            />
+            {/* Bottom blurred scrim */}
+            <div
+              className="fixed left-0 right-0 bottom-0 bg-black/78 backdrop-blur-md transition-all duration-200"
+              style={{ top: Math.max(0, spotlight.top + spotlight.height) }}
+            />
+            {/* Left blurred scrim */}
+            <div
+              className="fixed left-0 bg-black/78 backdrop-blur-md transition-all duration-200"
+              style={{
+                top: Math.max(0, spotlight.top),
+                height: Math.max(0, spotlight.height),
+                width: Math.max(0, spotlight.left),
+              }}
+            />
+            {/* Right blurred scrim */}
+            <div
+              className="fixed right-0 bg-black/78 backdrop-blur-md transition-all duration-200"
+              style={{
+                top: Math.max(0, spotlight.top),
+                height: Math.max(0, spotlight.height),
+                left: Math.max(0, spotlight.left + spotlight.width),
+              }}
+            />
 
-        {/* Spotlight cutout using huge box-shadow so target remains razor sharp */}
-        {spotlight && (
-          <motion.div
-            initial={false}
-            animate={{
-              top: spotlight.top,
-              left: spotlight.left,
-              width: spotlight.width,
-              height: spotlight.height,
-            }}
-            transition={{ type: 'spring', stiffness: 360, damping: 34 }}
-            className="pointer-events-none fixed rounded-xl ring-2 ring-white/80 dark:ring-zinc-100"
-            style={{
-              boxShadow: '0 0 0 9999px rgba(4, 4, 8, 0.72)',
-            }}
-          />
+            {/* Razor-sharp elevated focus ring around the active element */}
+            <motion.div
+              initial={false}
+              animate={{
+                top: spotlight.top,
+                left: spotlight.left,
+                width: spotlight.width,
+                height: spotlight.height,
+              }}
+              transition={{ type: 'spring', stiffness: 360, damping: 34 }}
+              className="pointer-events-none fixed z-[82] rounded-xl ring-2 ring-white/95 shadow-[0_0_0_4px_rgba(244,63,94,0.38),0_0_28px_rgba(244,63,94,0.3)]"
+            />
+          </>
         )}
-
-        {/* Click blocker layer outside spotlight & popover */}
-        <div
-          className="fixed inset-0"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              // Keep focus inside tour instead of accidental dismissal
-            }
-          }}
-        />
 
         {/* Tour Popover Card */}
         <motion.div
+          ref={popoverRef}
           key={currentStep.id}
           initial={{ opacity: 0, scale: 0.96, y: 6 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -348,29 +367,29 @@ export function AppTour() {
             backgroundColor: 'var(--bg-card)',
             borderColor: 'var(--border-strong)',
           }}
-          className="fixed z-[85] rounded-2xl border p-5 shadow-2xl"
+          className="fixed z-[85] rounded-2xl border p-5 sm:p-6 shadow-2xl"
         >
           <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950">
-                <StepIcon className="h-4 w-4" />
+            <div className="flex items-center gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950">
+                <StepIcon className="h-4.5 w-4.5" />
               </div>
               <div>
                 <div className="flex items-center gap-2">
                   <span
-                    className="font-mono text-[11px] font-semibold uppercase tracking-wider"
+                    className="font-mono text-xs font-semibold uppercase tracking-wider"
                     style={{ color: 'var(--text-muted)' }}
                   >
-                    Step {stepIndex + 1} / {TOUR_STEPS.length}
+                    {tf(t.tour.stepOf, { current: stepIndex + 1, total: tourSteps.length })}
                   </span>
-                  {authMode === 'guest' && stepIndex === TOUR_STEPS.length - 1 && (
-                    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-500">
-                      Guest Mode
+                  {authMode === 'guest' && stepIndex === tourSteps.length - 1 && (
+                    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-500">
+                      {t.header.guestExplorer}
                     </span>
                   )}
                 </div>
                 <h3
-                  className="text-sm font-semibold tracking-tight"
+                  className="text-lg font-bold tracking-tight leading-snug"
                   style={{ color: 'var(--text-primary)' }}
                 >
                   {currentStep.title}
@@ -381,44 +400,44 @@ export function AppTour() {
             <button
               type="button"
               onClick={handleSkip}
-              className="rounded-lg p-1.5 transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              className="rounded-lg p-1.5 transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
               style={{ color: 'var(--text-muted)' }}
-              aria-label="Skip tour"
-              title="Skip tour (Esc)"
+              aria-label={t.tour.skipTour}
+              title={`${t.tour.skipTour} (Esc)`}
             >
-              <X className="h-4 w-4" />
+              <X className="h-4.5 w-4.5" />
             </button>
           </div>
 
           <p
-            className="mt-3 text-[13px] leading-relaxed"
+            className="mt-3.5 text-[15px] sm:text-base leading-relaxed"
             style={{ color: 'var(--text-secondary)' }}
           >
             {currentStep.description}
           </p>
 
           <p
-            className="mt-2.5 flex items-center gap-1.5 text-[11px]"
+            className="mt-3 flex items-center gap-1.5 text-sm"
             style={{ color: 'var(--text-muted)' }}
           >
-            <Compass className="h-3.5 w-3.5 shrink-0" />
+            <Compass className="h-4 w-4 shrink-0 text-rose-500" />
             <span>{currentStep.hint}</span>
           </p>
 
           {/* Progress dots */}
           <div className="mt-4 flex items-center gap-1.5">
-            {TOUR_STEPS.map((step, idx) => (
+            {tourSteps.map((step, idx) => (
               <button
                 key={step.id}
                 type="button"
                 onClick={() => setStepIndex(idx)}
                 aria-label={`Go to step ${idx + 1}: ${step.title}`}
-                className={`h-1.5 rounded-full transition-all ${
+                className={`h-2 rounded-full transition-all cursor-pointer ${
                   idx === stepIndex
-                    ? 'w-5 bg-zinc-900 dark:bg-zinc-100'
+                    ? 'w-6 bg-zinc-900 dark:bg-zinc-100'
                     : idx < stepIndex
-                      ? 'w-2 bg-emerald-500/70'
-                      : 'w-1.5 bg-zinc-300 dark:bg-zinc-700'
+                      ? 'w-2.5 bg-emerald-500/75'
+                      : 'w-2 bg-zinc-300 dark:bg-zinc-700'
                 }`}
               />
             ))}
@@ -426,16 +445,16 @@ export function AppTour() {
 
           {/* Actions */}
           <div
-            className="mt-4 flex items-center justify-between border-t pt-3.5"
+            className="mt-4 flex items-center justify-between border-t pt-4"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
             <button
               type="button"
               onClick={handleSkip}
-              className="text-xs font-medium transition-colors hover:underline"
+              className="text-sm font-medium transition-colors hover:underline cursor-pointer"
               style={{ color: 'var(--text-muted)' }}
             >
-              Skip Tour
+              {t.tour.skipTour}
             </button>
 
             <div className="flex items-center gap-2">
@@ -443,31 +462,31 @@ export function AppTour() {
                 <button
                   type="button"
                   onClick={handleBack}
-                  className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-sm font-medium transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
                   style={{
                     borderColor: 'var(--border-subtle)',
                     color: 'var(--text-secondary)',
                   }}
                 >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  Back
+                  <ArrowLeft className="h-4 w-4" />
+                  {t.tour.back}
                 </button>
               )}
 
               <button
                 type="button"
                 onClick={handleNext}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200 cursor-pointer"
               >
                 {isLast ? (
                   <>
-                    <Check className="h-3.5 w-3.5" />
-                    Finish
+                    <Check className="h-4 w-4" />
+                    {t.tour.finish}
                   </>
                 ) : (
                   <>
-                    Next
-                    <ArrowRight className="h-3.5 w-3.5" />
+                    {t.tour.next}
+                    <ArrowRight className="h-4 w-4" />
                   </>
                 )}
               </button>

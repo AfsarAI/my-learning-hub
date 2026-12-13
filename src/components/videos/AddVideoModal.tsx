@@ -1,6 +1,7 @@
 import { CheckCircle2, Loader2, RefreshCw, Sparkles } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
+import { useLanguage } from '../../context/LanguageContext';
 import { useLearning } from '../../context/LearningContext';
 import { fetchVideoMetadata, type FetchedVideoMetadata } from '../../services/youtubeApiService';
 import type { Video } from '../../types';
@@ -23,6 +24,7 @@ export function AddVideoModal({
   editingVideo,
 }: AddVideoModalProps) {
   const { sortedCategories, resolvedApi, addVideo, updateVideo } = useLearning();
+  const { t } = useLanguage();
   const [urlInput, setUrlInput] = useState('');
   const [title, setTitle] = useState('');
   const [categoryId, setCategoryId] = useState('');
@@ -193,12 +195,12 @@ export function AddVideoModal({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={editingVideo ? 'Edit Video' : 'Add YouTube Video'}
-      subtitle="Supports standard watch links, youtu.be short links, Shorts, and embed URLs."
+      title={editingVideo ? t.modals.editVideoTitle : t.modals.addVideoTitle}
+      subtitle="Works with regular YouTube links, youtu.be links, and video IDs."
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+          <label className="mb-1.5 block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
             Video URL or ID *
           </label>
           <div className="flex gap-2">
@@ -285,12 +287,12 @@ export function AddVideoModal({
         )}
 
         <div>
-          <label className="mb-1.5 flex items-center justify-between text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-            <span>Video Title {resolvedApi.apiKey && !editingVideo ? '(auto-filled or override)' : '(optional)'}</span>
+          <label className="mb-1.5 flex items-center justify-between text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+            <span>Video Title {resolvedApi.apiKey && !editingVideo ? '(auto-filled or custom)' : '(optional)'}</span>
             {resolvedApi.apiKey && !editingVideo && (
-              <span className="inline-flex items-center gap-1 text-[11px] text-emerald-500">
+              <span className="inline-flex items-center gap-1 text-xs text-emerald-500">
                 <Sparkles className="h-3 w-3" />
-                Auto-fetches via API
+                Auto-fills
               </span>
             )}
           </label>
@@ -301,27 +303,27 @@ export function AddVideoModal({
             disabled={fetching}
             placeholder={
               resolvedApi.apiKey && !editingVideo
-                ? 'Auto-filled on URL paste or enter custom title...'
-                : 'e.g., Dynamic Programming Explained'
+                ? 'Auto-fills when you paste a link...'
+                : 'e.g., Quadratic Equations One Shot'
             }
-            className="input-field w-full rounded-lg px-3 py-2 text-sm"
+            className="input-field w-full rounded-lg px-3 py-2 text-[15px]"
           />
         </div>
 
         <div>
-          <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-            Category *
+          <label className="mb-1.5 block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+            {t.modals.categoryLabel}
           </label>
           <CategorySelectWithCreate
             value={categoryId}
             onChange={setCategoryId}
             disabled={fetching}
-            selectAriaLabel="Video category"
+            selectAriaLabel="Video subject"
           />
         </div>
 
         <div>
-          <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+          <label className="mb-1.5 block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
             Study Notes (optional)
           </label>
           <textarea
@@ -329,13 +331,13 @@ export function AddVideoModal({
             onChange={(e) => setDescription(e.target.value)}
             rows={2}
             disabled={fetching}
-            placeholder="Key concepts or timestamps to revisit..."
-            className="input-field w-full rounded-lg px-3 py-2 text-sm resize-none"
+            placeholder="Key concepts or timestamps to revise..."
+            className="input-field w-full rounded-lg px-3 py-2 text-[15px] resize-none"
           />
         </div>
 
         <div className="flex flex-wrap items-center gap-5">
-          <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+          <label className="inline-flex items-center gap-2 text-sm font-medium cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
             <input
               type="checkbox"
               checked={isFavorite}
@@ -344,7 +346,7 @@ export function AddVideoModal({
             />
             Add to Favorites
           </label>
-          <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+          <label className="inline-flex items-center gap-2 text-sm font-medium cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
             <input
               type="checkbox"
               checked={isWatchLater}
@@ -356,7 +358,7 @@ export function AddVideoModal({
         </div>
 
         {error && (
-          <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-500">
+          <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-500">
             {error}
           </p>
         )}
@@ -366,17 +368,17 @@ export function AddVideoModal({
             type="button"
             onClick={onClose}
             disabled={fetching}
-            className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium cursor-pointer"
+            className="btn-secondary rounded-lg px-4 py-2 text-sm font-medium cursor-pointer"
           >
-            Cancel
+            {t.common.cancel}
           </button>
           <button
             type="submit"
             disabled={fetching}
-            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer disabled:opacity-60"
+            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold cursor-pointer disabled:opacity-60"
           >
             {fetching && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            {editingVideo ? 'Save Changes' : 'Save Video'}
+            {editingVideo ? t.common.saveChanges : t.modals.saveVideoBtn}
           </button>
         </div>
       </form>

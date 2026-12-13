@@ -7,6 +7,7 @@ import { EmptyState } from '../components/common/EmptyState';
 import { SearchInput } from '../components/common/SearchInput';
 import { AddVideoModal } from '../components/videos/AddVideoModal';
 import { VideoCard } from '../components/videos/VideoCard';
+import { useLanguage } from '../context/LanguageContext';
 import { useLearning } from '../context/LearningContext';
 import type { Video } from '../types';
 
@@ -22,6 +23,7 @@ export function WatchLaterPage() {
     toggleVideoCompleted,
     syncMissingVideosMetadata,
   } = useLearning();
+  const { t } = useLanguage();
 
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
@@ -74,10 +76,10 @@ export function WatchLaterPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-            Watch Later
+            {t.nav.watchLater}
           </h1>
-          <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
-            Videos you queued up for your next focused study session.
+          <p className="mt-1 text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+            Videos you saved for your next study session.
           </p>
         </div>
 

@@ -23,16 +23,17 @@ import {
   Sparkles,
   Tv,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { CategorySelectWithCreate } from '../components/common/CategorySelectWithCreate';
 import { EmptyState } from '../components/common/EmptyState';
 import { YouTubePlayer } from '../components/player/YouTubePlayer';
+import { useLanguage } from '../context/LanguageContext';
 import { useLearning } from '../context/LearningContext';
 import { fetchPlaylistWithItems, fetchVideoMetadata } from '../services/youtubeApiService';
 import type { PlaylistItem } from '../types';
-import { formatPublishedRelative, formatViewCount } from '../utils/format';
+import { formatPublishedRelative, formatTimestamp, formatViewCount } from '../utils/format';
 import {
   getVideoThumbnailUrl,
   getYouTubePlaylistUrl,
@@ -78,10 +79,13 @@ export function PlayerPage() {
     syncPlaylistById,
     saveVideoNote,
     recordStudyMinutes,
+    savePlaybackProgress,
+    markLastPlayed,
     addVideo,
     addPlaylist,
     updateSettings,
   } = useLearning();
+  const { t, tf } = useLanguage();
 
   // Support both saved routes (`/watch/video/:id`, `/watch/playlist/:id`)
   // and external search preview routes (`/watch/external-video/:id`, `/watch/external-playlist/:id`)
@@ -257,7 +261,7 @@ export function PlayerPage() {
     };
   }, [isPlayableRoute, id, recordStudyMinutes]);
 
-  // Record access timestamp strictly ONCE per (type, id, activePlaylistVideoId) change
+  // Record access timestamp & lastPlayed strictly ONCE per (type, id, activePlaylistVideoId) change
   const lastRecordedAccessKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!id) return;
@@ -272,8 +276,31 @@ export function PlayerPage() {
 
     if (isSavedVideo && savedVideo) {
       markVideoAccessed(savedVideo.id);
+      markLastPlayed({
+        type: 'video',
+        id: savedVideo.id,
+        videoId: savedVideo.videoId,
+        title: savedVideo.title,
+        thumbnailUrl: getVideoThumbnailUrl(savedVideo.videoId),
+        positionSeconds: data.playbackPositions?.[savedVideo.videoId] ?? 0,
+        durationSeconds: savedVideo.durationSeconds,
+      });
     } else if (isSavedPlaylist && savedPlaylist) {
       markPlaylistAccessed(savedPlaylist.id, activePlaylistVideoId ?? undefined);
+      const activeItem = savedPlaylist.items?.find((it) => it.videoId === activePlaylistVideoId);
+      const vidId = activeItem?.videoId || activePlaylistVideoId || '';
+      markLastPlayed({
+        type: 'playlist',
+        id: savedPlaylist.id,
+        videoId: vidId,
+        title: activeItem?.title || savedPlaylist.title,
+        thumbnailUrl:
+          activeItem?.thumbnailUrl ||
+          savedPlaylist.thumbnailUrl ||
+          (vidId ? getVideoThumbnailUrl(vidId) : undefined),
+        positionSeconds: vidId ? data.playbackPositions?.[vidId] ?? 0 : 0,
+        durationSeconds: activeItem?.durationSeconds,
+      });
     }
   }, [
     id,
@@ -282,8 +309,10 @@ export function PlayerPage() {
     isSavedPlaylist,
     savedPlaylist,
     activePlaylistVideoId,
+    data.playbackPositions,
     markVideoAccessed,
     markPlaylistAccessed,
+    markLastPlayed,
   ]);
 
   // Category siblings (used when watching a single saved video)
@@ -469,6 +498,146 @@ export function PlayerPage() {
     }
   };
 
+  const isPlaylistMode = isSavedPlaylist || isExternalPlaylist;
+
+  let embedType: 'video' | 'playlist' = 'video';
+  let embedId = id ?? '';
+  let playerTitle = '';
+  let playerChannel = '';
+  let playerChannelId = '';
+  let playerDuration = '';
+  let playerDurationSeconds: number | undefined;
+  let playerViewCount: number | undefined;
+  let playerPublishedAt: string | undefined;
+  let openOnYouTubeUrl = '';
+
+  if (isSavedVideo && savedVideo) {
+    embedType = 'video';
+    embedId = savedVideo.videoId;
+    playerTitle = savedVideo.title;
+    playerChannel = savedVideo.channelTitle ?? '';
+    playerChannelId = savedVideo.channelId ?? '';
+    playerDuration = savedVideo.durationFormatted ?? '';
+    playerDurationSeconds = savedVideo.durationSeconds;
+    playerViewCount = savedVideo.viewCount;
+    playerPublishedAt = savedVideo.publishedAt;
+    openOnYouTubeUrl = getYouTubeVideoUrl(savedVideo.videoId);
+  } else if (isExternalVideo && id) {
+    embedType = 'video';
+    embedId = id;
+    playerTitle = extTitle || `YouTube Video (${id})`;
+    playerChannel = extChannel;
+    playerChannelId = extChannelId;
+    playerDuration = extDuration;
+    playerDurationSeconds = extDurationSec || undefined;
+    playerViewCount = extViewCount;
+    playerPublishedAt = extPublishedAt;
+    openOnYouTubeUrl = getYouTubeVideoUrl(id);
+  } else if (isPlaylistMode && id) {
+    const playlistExternalId = savedPlaylist?.playlistId ?? id;
+    if (activePlaylistItem) {
+      embedType = 'video';
+      embedId = activePlaylistItem.videoId;
+      playerTitle = activePlaylistItem.title;
+      playerChannel = activePlaylistItem.channelTitle || savedPlaylist?.channelTitle || extChannel;
+      playerChannelId = extChannelId;
+      playerDuration = activePlaylistItem.durationFormatted;
+      playerDurationSeconds = activePlaylistItem.durationSeconds;
+      openOnYouTubeUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(
+        activePlaylistItem.videoId
+      )}&list=${encodeURIComponent(playlistExternalId)}`;
+    } else {
+      embedType = 'playlist';
+      embedId = playlistExternalId;
+      playerTitle = savedPlaylist?.title || extTitle || `YouTube Playlist (${playlistExternalId})`;
+      playerChannel = savedPlaylist?.channelTitle || extChannel;
+      playerChannelId = extChannelId;
+      openOnYouTubeUrl = getYouTubePlaylistUrl(playlistExternalId);
+    }
+  }
+
+  // Compute exact-second resume offset (5s before stopped) ONCE per opened video session
+  const sessionMediaKey = `${embedType}:${embedId}`;
+  const rawSavedSeconds =
+    embedType === 'video' && embedId ? (data.playbackPositions?.[embedId] ?? 0) : 0;
+  const computedStartSeconds =
+    rawSavedSeconds > 5 ? Math.max(0, Math.floor(rawSavedSeconds) - 5) : 0;
+
+  const [frozenResume, setFrozenResume] = useState<{ key: string; startSeconds: number }>({
+    key: '',
+    startSeconds: 0,
+  });
+
+  useEffect(() => {
+    if (!embedId) return;
+    if (frozenResume.key !== sessionMediaKey) {
+      setFrozenResume({
+        key: sessionMediaKey,
+        startSeconds: computedStartSeconds,
+      });
+    }
+  }, [embedId, sessionMediaKey, frozenResume.key, computedStartSeconds]);
+
+  const activeStartSeconds =
+    frozenResume.key === sessionMediaKey ? frozenResume.startSeconds : computedStartSeconds;
+
+  const ambientThumb =
+    embedType === 'video'
+      ? getVideoThumbnailUrl(embedId, 'hqdefault')
+      : savedPlaylist?.thumbnailUrl || extThumb || '';
+
+  const handlePlayerProgress = useCallback(
+    (positionSeconds: number, durationSeconds?: number) => {
+      if (!embedId || embedType !== 'video') return;
+      savePlaybackProgress({
+        type: isSavedPlaylist ? 'playlist' : isSavedVideo ? 'video' : undefined,
+        id: isSavedPlaylist ? savedPlaylist?.id : isSavedVideo ? savedVideo?.id : undefined,
+        videoId: embedId,
+        title: playerTitle,
+        thumbnailUrl: ambientThumb,
+        positionSeconds,
+        durationSeconds: durationSeconds ?? playerDurationSeconds,
+      });
+    },
+    [
+      embedId,
+      embedType,
+      savePlaybackProgress,
+      isSavedPlaylist,
+      isSavedVideo,
+      savedPlaylist?.id,
+      savedVideo?.id,
+      playerTitle,
+      ambientThumb,
+      playerDurationSeconds,
+    ]
+  );
+
+  const handlePlayerEnded = useCallback(() => {
+    if (!embedId || embedType !== 'video') return;
+    savePlaybackProgress({
+      type: isSavedPlaylist ? 'playlist' : isSavedVideo ? 'video' : undefined,
+      id: isSavedPlaylist ? savedPlaylist?.id : isSavedVideo ? savedVideo?.id : undefined,
+      videoId: embedId,
+      title: playerTitle,
+      thumbnailUrl: ambientThumb,
+      positionSeconds: 0,
+      durationSeconds: playerDurationSeconds,
+      ended: true,
+    });
+  }, [
+    embedId,
+    embedType,
+    savePlaybackProgress,
+    isSavedPlaylist,
+    isSavedVideo,
+    savedPlaylist?.id,
+    savedVideo?.id,
+    playerTitle,
+    ambientThumb,
+    playerDurationSeconds,
+  ]);
+
   // Validate route
   if (
     (!isSavedVideo && !isSavedPlaylist && !isExternalVideo && !isExternalPlaylist) ||
@@ -483,68 +652,13 @@ export function PlayerPage() {
           title="Resource not found"
           description="This video or playlist may have been removed from your Learning Hub."
           action={
-            <Link to="/" className="btn-primary rounded-lg px-4 py-2 text-xs font-semibold">
-              Back to Dashboard
+            <Link to="/" className="btn-primary rounded-lg px-4 py-2 text-sm font-semibold">
+              {t.player.backToHome}
             </Link>
           }
         />
       </div>
     );
-  }
-
-  // Compute player target & action bar metadata
-  const isPlaylistMode = isSavedPlaylist || isExternalPlaylist;
-
-  let embedType: 'video' | 'playlist' = 'video';
-  let embedId = id;
-  let playerTitle = '';
-  let playerChannel = '';
-  let playerChannelId = '';
-  let playerDuration = '';
-  let playerViewCount: number | undefined;
-  let playerPublishedAt: string | undefined;
-  let openOnYouTubeUrl = '';
-
-  if (isSavedVideo && savedVideo) {
-    embedType = 'video';
-    embedId = savedVideo.videoId;
-    playerTitle = savedVideo.title;
-    playerChannel = savedVideo.channelTitle ?? '';
-    playerChannelId = savedVideo.channelId ?? '';
-    playerDuration = savedVideo.durationFormatted ?? '';
-    playerViewCount = savedVideo.viewCount;
-    playerPublishedAt = savedVideo.publishedAt;
-    openOnYouTubeUrl = getYouTubeVideoUrl(savedVideo.videoId);
-  } else if (isExternalVideo) {
-    embedType = 'video';
-    embedId = id;
-    playerTitle = extTitle || `YouTube Video (${id})`;
-    playerChannel = extChannel;
-    playerChannelId = extChannelId;
-    playerDuration = extDuration;
-    playerViewCount = extViewCount;
-    playerPublishedAt = extPublishedAt;
-    openOnYouTubeUrl = getYouTubeVideoUrl(id);
-  } else if (isPlaylistMode) {
-    const playlistExternalId = savedPlaylist?.playlistId ?? id;
-    if (activePlaylistItem) {
-      embedType = 'video';
-      embedId = activePlaylistItem.videoId;
-      playerTitle = activePlaylistItem.title;
-      playerChannel = activePlaylistItem.channelTitle || savedPlaylist?.channelTitle || extChannel;
-      playerChannelId = extChannelId;
-      playerDuration = activePlaylistItem.durationFormatted;
-      openOnYouTubeUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(
-        activePlaylistItem.videoId
-      )}&list=${encodeURIComponent(playlistExternalId)}`;
-    } else {
-      embedType = 'playlist';
-      embedId = playlistExternalId;
-      playerTitle = savedPlaylist?.title || extTitle || `YouTube Playlist (${playlistExternalId})`;
-      playerChannel = savedPlaylist?.channelTitle || extChannel;
-      playerChannelId = extChannelId;
-      openOnYouTubeUrl = getYouTubePlaylistUrl(playlistExternalId);
-    }
   }
 
   const matchedSavedChannel =
@@ -560,10 +674,6 @@ export function PlayerPage() {
       : null;
 
   const ambientEnabled = data.settings.playerPreferences.ambientMode ?? true;
-  const ambientThumb =
-    embedType === 'video'
-      ? getVideoThumbnailUrl(embedId, 'hqdefault')
-      : savedPlaylist?.thumbnailUrl || extThumb || '';
 
   // Previous / Next handlers
   let hasPrev = false;
@@ -694,8 +804,8 @@ export function PlayerPage() {
                     : category
                       ? `Back to ${category.name}`
                       : isExternalVideo || isExternalPlaylist
-                        ? 'Back to Search'
-                        : 'Back to Dashboard'}
+                        ? t.player.backToSearch
+                        : t.player.backToHome}
                 </Link>
                 <span>/</span>
               </>
@@ -759,13 +869,13 @@ export function PlayerPage() {
               }`}
             >
               <Sparkles className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Ambient</span>
+              <span className="hidden sm:inline">{t.player.ambient}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setZenMode((prev) => !prev)}
-              title={zenMode ? 'Exit Zen Focus Mode (Esc or Z)' : 'Enter Zen Focus Mode (Z)'}
+              title={zenMode ? 'Exit Focus Mode (Esc or Z)' : 'Enter Focus Mode (Z)'}
               aria-pressed={zenMode}
               className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                 zenMode
@@ -774,7 +884,7 @@ export function PlayerPage() {
               }`}
             >
               {zenMode ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-              <span>{zenMode ? 'Exit Zen' : 'Zen Focus'}</span>
+              <span>{zenMode ? t.player.exitZen : t.player.zenFocus}</span>
             </button>
 
             <a
@@ -783,7 +893,7 @@ export function PlayerPage() {
               rel="noopener noreferrer"
               className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
             >
-              Open on YouTube
+              {t.common.openOnYouTube}
               <ExternalLink className="h-3.5 w-3.5" />
             </a>
           </div>
@@ -798,9 +908,12 @@ export function PlayerPage() {
             externalId={embedId}
             title={playerTitle}
             autoplay={data.settings.playerPreferences.autoplay}
+            startSeconds={activeStartSeconds}
             externalOpenUrl={openOnYouTubeUrl}
             ambientMode={ambientEnabled}
             ambientThumbnailUrl={ambientThumb}
+            onProgress={handlePlayerProgress}
+            onEnded={handlePlayerEnded}
           />
 
           {/* Action Bar Card */}
@@ -836,6 +949,15 @@ export function PlayerPage() {
                       }}
                     >
                       {playerDuration}
+                    </span>
+                  )}
+                  {activeStartSeconds > 0 && (
+                    <span
+                      data-testid="resumed-from-badge"
+                      className="font-mono-stats inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[11px] font-semibold text-emerald-500"
+                    >
+                      <Clock className="h-3 w-3" />
+                      {tf(t.player.resumedBadge, { time: formatTimestamp(activeStartSeconds) })}
                     </span>
                   )}
                 </div>
@@ -928,7 +1050,7 @@ export function PlayerPage() {
                     }`}
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    {isCurrentCompleted ? 'Completed' : 'Mark Completed'}
+                    {isCurrentCompleted ? t.player.completed : t.player.markCompleted}
                   </button>
                 )}
 
@@ -951,7 +1073,7 @@ export function PlayerPage() {
                         (savedVideo ?? savedPlaylist)?.isFavorite ? 'fill-current' : ''
                       }`}
                     />
-                    {(savedVideo ?? savedPlaylist)?.isFavorite ? 'Favorited' : 'Favorite'}
+                    {(savedVideo ?? savedPlaylist)?.isFavorite ? t.player.favorited : t.player.favorite}
                   </button>
                 )}
 
@@ -966,7 +1088,7 @@ export function PlayerPage() {
                     }`}
                   >
                     <Clock className="h-3.5 w-3.5" />
-                    {savedVideo.isWatchLater ? 'Queued' : 'Watch Later'}
+                    {savedVideo.isWatchLater ? t.player.queued : t.player.watchLater}
                   </button>
                 )}
               </div>
@@ -994,7 +1116,7 @@ export function PlayerPage() {
                   className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                 >
                   <ChevronLeft className="h-4 w-4" />
-                  Previous Video
+                  {t.player.prevVideo}
                 </button>
 
                 <button
@@ -1003,7 +1125,7 @@ export function PlayerPage() {
                   onClick={onNext}
                   className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                 >
-                  Next Video
+                  {t.player.nextVideo}
                   <ChevronRight className="h-4 w-4" />
                 </button>
               </div>
@@ -1038,7 +1160,7 @@ export function PlayerPage() {
                   style={rightTab === 'queue' ? undefined : { color: 'var(--text-secondary)' }}
                 >
                   <ListVideo className="h-3.5 w-3.5" />
-                  Queue
+                  {t.player.queueTab}
                   {playlistItems.length > 0 && (
                     <span className="font-mono-stats text-[10px] opacity-75">
                       ({playlistItems.length})
@@ -1059,7 +1181,7 @@ export function PlayerPage() {
                   style={rightTab === 'notes' ? undefined : { color: 'var(--text-secondary)' }}
                 >
                   <NotebookPen className="h-3.5 w-3.5" />
-                  Study Notes
+                  {t.player.notesTab}
                   {hasSavedNoteText && (
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-label="Has saved note" />
                   )}
@@ -1174,7 +1296,7 @@ export function PlayerPage() {
                           </button>
                         ) : !resolvedApi.apiKey ? (
                           <Link
-                            to="/settings"
+                            to="/settings?tab=youtube-api"
                             className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
                           >
                             <KeyRound className="h-3.5 w-3.5" />

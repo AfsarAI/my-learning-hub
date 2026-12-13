@@ -1,6 +1,7 @@
 import { Loader2, Sparkles } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
+import { useLanguage } from '../../context/LanguageContext';
 import { useLearning } from '../../context/LearningContext';
 import { fetchPlaylistWithItems } from '../../services/youtubeApiService';
 import type { Playlist } from '../../types';
@@ -22,6 +23,7 @@ export function AddPlaylistModal({
   editingPlaylist,
 }: AddPlaylistModalProps) {
   const { sortedCategories, resolvedApi, addPlaylist, updatePlaylist } = useLearning();
+  const { t } = useLanguage();
   const [urlInput, setUrlInput] = useState('');
   const [title, setTitle] = useState('');
   const [categoryId, setCategoryId] = useState('');
@@ -140,16 +142,16 @@ export function AddPlaylistModal({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={editingPlaylist ? 'Edit Playlist' : 'Add YouTube Playlist'}
+      title={editingPlaylist ? t.modals.editPlaylistTitle : t.modals.addPlaylistTitle}
       subtitle={
         resolvedApi.apiKey && !editingPlaylist
-          ? 'Paste a YouTube playlist URL — metadata, all videos, and durations will sync automatically.'
-          : 'Paste a YouTube playlist URL to save and play it distraction-free.'
+          ? 'Paste a YouTube playlist link — videos and durations will load automatically.'
+          : 'Paste a YouTube playlist link to save and watch with zero distractions.'
       }
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+          <label className="mb-1.5 block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
             Playlist URL or ID *
           </label>
           <input
@@ -162,7 +164,7 @@ export function AddPlaylistModal({
             placeholder="https://www.youtube.com/playlist?list=PLxxxxxxxx"
             autoFocus
             disabled={syncing}
-            className="input-field w-full rounded-lg px-3 py-2 text-sm"
+            className="input-field w-full rounded-lg px-3 py-2 text-[15px]"
           />
           {urlInput.trim() && (
             <p className={`mt-1.5 text-xs font-mono-stats ${extractedId ? 'text-emerald-500' : 'text-amber-500'}`}>
@@ -174,12 +176,12 @@ export function AddPlaylistModal({
         </div>
 
         <div>
-          <label className="mb-1.5 flex items-center justify-between text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-            <span>Playlist Title {resolvedApi.apiKey && !editingPlaylist ? '(optional override)' : '(optional)'}</span>
+          <label className="mb-1.5 flex items-center justify-between text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+            <span>Playlist Title {resolvedApi.apiKey && !editingPlaylist ? '(optional)' : '(optional)'}</span>
             {resolvedApi.apiKey && !editingPlaylist && (
-              <span className="inline-flex items-center gap-1 text-[11px] text-emerald-500">
+              <span className="inline-flex items-center gap-1 text-xs text-emerald-500">
                 <Sparkles className="h-3 w-3" />
-                Auto-fetches via API
+                Auto-fills
               </span>
             )}
           </label>
@@ -190,27 +192,27 @@ export function AddPlaylistModal({
             disabled={syncing}
             placeholder={
               resolvedApi.apiKey && !editingPlaylist
-                ? 'Leave blank to use official YouTube title'
-                : 'e.g., Java Complete Course — Kunal Kushwaha'
+                ? 'Leave empty to use the YouTube title'
+                : 'e.g., Class 10 Science Full Course'
             }
-            className="input-field w-full rounded-lg px-3 py-2 text-sm"
+            className="input-field w-full rounded-lg px-3 py-2 text-[15px]"
           />
         </div>
 
         <div>
-          <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-            Category *
+          <label className="mb-1.5 block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+            {t.modals.categoryLabel}
           </label>
           <CategorySelectWithCreate
             value={categoryId}
             onChange={setCategoryId}
             disabled={syncing}
-            selectAriaLabel="Playlist category"
+            selectAriaLabel="Playlist subject"
           />
         </div>
 
         <div>
-          <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+          <label className="mb-1.5 block text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
             Study Notes (optional)
           </label>
           <textarea
@@ -218,13 +220,13 @@ export function AddPlaylistModal({
             onChange={(e) => setDescription(e.target.value)}
             rows={2}
             disabled={syncing}
-            placeholder="Why you saved this playlist or which modules to focus on..."
-            className="input-field w-full rounded-lg px-3 py-2 text-sm resize-none"
+            placeholder="Why you saved this playlist or chapters to focus on..."
+            className="input-field w-full rounded-lg px-3 py-2 text-[15px] resize-none"
           />
         </div>
 
         {error && (
-          <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-500">
+          <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-500">
             {error}
           </p>
         )}
@@ -234,23 +236,23 @@ export function AddPlaylistModal({
             type="button"
             onClick={onClose}
             disabled={syncing}
-            className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-medium cursor-pointer disabled:opacity-50"
+            className="btn-secondary rounded-lg px-4 py-2 text-sm font-medium cursor-pointer disabled:opacity-50"
           >
-            Cancel
+            {t.common.cancel}
           </button>
           <button
             type="submit"
             disabled={syncing}
-            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer disabled:opacity-60"
+            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold cursor-pointer disabled:opacity-60"
           >
             {syncing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             {syncing
-              ? 'Syncing Videos...'
+              ? 'Loading Videos...'
               : editingPlaylist
-                ? 'Save Changes'
+                ? t.common.saveChanges
                 : resolvedApi.apiKey
-                  ? 'Save & Sync Playlist'
-                  : 'Save Playlist'}
+                  ? t.modals.saveSyncPlaylistBtn
+                  : t.modals.savePlaylistBtn}
           </button>
         </div>
       </form>

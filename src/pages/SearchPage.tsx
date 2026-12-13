@@ -18,6 +18,7 @@ import {
   Radio,
   RefreshCw,
   Search,
+  Sparkles,
   Tv,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -27,7 +28,13 @@ import { CategorySelectWithCreate } from '../components/common/CategorySelectWit
 import { EmptyState } from '../components/common/EmptyState';
 import { VideoGridSkeleton } from '../components/common/Skeletons';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 import { useLearning } from '../context/LearningContext';
+import {
+  DailySearchQuotaExceededError,
+  getSharedSearchQuota,
+  type SharedSearchQuotaState,
+} from '../services/searchQuotaService';
 import { fetchPlaylistWithItems, resolveAndFetchChannel } from '../services/youtubeApiService';
 import { searchYouTubeApi } from '../services/youtubeSearchService';
 import { youtubeService } from '../services/youtubeService';
@@ -43,15 +50,9 @@ import {
 
 type SearchMode = 'youtube' | 'local';
 
-const SEARCH_FILTERS: { key: YouTubeSearchType; label: string; icon: typeof Layers }[] = [
-  { key: 'all', label: 'All', icon: Layers },
-  { key: 'video', label: 'Videos', icon: PlaySquare },
-  { key: 'playlist', label: 'Playlists', icon: ListVideo },
-  { key: 'channel', label: 'Channels', icon: Radio },
-];
-
 export function SearchPage() {
   const { user } = useAuth();
+  const { t, tf } = useLanguage();
   const {
     data,
     sortedCategories,
@@ -67,6 +68,13 @@ export function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
 
+  const searchFilters: { key: YouTubeSearchType; label: string; icon: typeof Layers }[] = [
+    { key: 'all', label: t.search.filterAll, icon: Layers },
+    { key: 'video', label: t.search.filterVideos, icon: PlaySquare },
+    { key: 'playlist', label: t.search.filterPlaylists, icon: ListVideo },
+    { key: 'channel', label: t.search.filterChannels, icon: Radio },
+  ];
+
   const query = searchParams.get('q') ?? '';
   const explicitMode = searchParams.get('mode');
   const mode: SearchMode =
@@ -81,6 +89,16 @@ export function SearchPage() {
   const [saveCategoryOverride, setSaveCategoryOverride] = useState('');
   const saveCategoryId = saveCategoryOverride || sortedCategories[0]?.id || '';
   const scopeKey = user?.sub ?? 'guest';
+
+  const [sharedQuota, setSharedQuota] = useState<SharedSearchQuotaState>(() =>
+    getSharedSearchQuota(scopeKey)
+  );
+  const [quotaBlocked, setQuotaBlocked] = useState(false);
+
+  useEffect(() => {
+    setSharedQuota(getSharedSearchQuota(scopeKey));
+    setQuotaBlocked(false);
+  }, [scopeKey, resolvedApi.mode]);
 
   const focusTopSearchBar = () => {
     const desktopInput = document.getElementById('header-search-input') as HTMLInputElement | null;
@@ -112,12 +130,14 @@ export function SearchPage() {
 
       setApiLoading(true);
       setApiError(null);
+      setQuotaBlocked(false);
       const cleanTerm = term.trim();
       lastFetchedSignatureRef.current = `${cleanTerm}::${filterType}`;
 
       try {
         const output = await searchYouTubeApi({
           apiKey: resolvedApi.apiKey,
+          apiKeyMode: resolvedApi.mode,
           query: cleanTerm,
           type: filterType,
           maxResults: 18,
@@ -127,16 +147,23 @@ export function SearchPage() {
         });
         setApiResults(output.results);
         setCacheInfo({ fromCache: output.fromCache, cachedAt: output.cachedAt });
+        setSharedQuota(getSharedSearchQuota(scopeKey));
       } catch (err) {
         if ((err as Error).name === 'AbortError') return;
         setApiResults([]);
         setCacheInfo(null);
-        setApiError(err instanceof Error ? err.message : 'Failed to search YouTube API.');
+        if (err instanceof DailySearchQuotaExceededError) {
+          setSharedQuota(err.quota);
+          setQuotaBlocked(true);
+          setApiError(null);
+        } else {
+          setApiError(err instanceof Error ? err.message : 'Failed to search YouTube API.');
+        }
       } finally {
         setApiLoading(false);
       }
     },
-    [resolvedApi.apiKey, scopeKey]
+    [resolvedApi.apiKey, resolvedApi.mode, scopeKey]
   );
 
   // Fetch live YouTube results on submit / tab switch when YouTube Search is active
@@ -419,20 +446,20 @@ export function SearchPage() {
       <div className="space-y-1">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-            {query.trim() ? `Results for "${query.trim()}"` : 'Search'}
+            {query.trim() ? tf(t.search.titleFor, { query: query.trim() }) : t.search.titleEmpty}
           </h1>
           {!query.trim() && (
             <button
               type="button"
               onClick={focusTopSearchBar}
-              className="text-xs font-medium text-rose-500 hover:underline cursor-pointer"
+              className="text-sm font-medium text-rose-500 hover:underline cursor-pointer"
             >
-              Type in top search bar →
+              {t.search.typeInTopBar}
             </button>
           )}
         </div>
-        <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
-          Use the centered navbar search above — results stay 100% distraction-free.
+        <p className="text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+          {t.search.subtitle}
         </p>
       </div>
 
@@ -443,70 +470,97 @@ export function SearchPage() {
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           {/* Animated Tabs (Left-Aligned): YouTube Search & My Library */}
-          <div
-            className="inline-flex items-center rounded-xl border p-1"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-            role="tablist"
-            aria-label="Search source tabs"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'youtube'}
-              onClick={() => handleSwitchMode('youtube')}
-              className="relative inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
-              style={{ color: mode === 'youtube' ? '#ffffff' : 'var(--text-muted)' }}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div
+              className="inline-flex items-center rounded-xl border p-1"
+              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+              role="tablist"
+              aria-label="Search source tabs"
             >
-              {mode === 'youtube' && (
-                <motion.span
-                  layoutId="search-mode-tab-pill"
-                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                  className="absolute inset-0 rounded-lg bg-rose-600"
-                />
-              )}
-              <PlayCircle className="relative z-10 h-3.5 w-3.5" />
-              <span className="relative z-10">YouTube Search</span>
-              {mode === 'youtube' && visibleApiResults.length > 0 && (
-                <span className="font-mono-stats relative z-10 rounded-full bg-white/20 px-1.5 py-0.5 text-[11px]">
-                  {visibleApiResults.length}
-                </span>
-              )}
-            </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'youtube'}
+                onClick={() => handleSwitchMode('youtube')}
+                className="relative inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+                style={{ color: mode === 'youtube' ? '#ffffff' : 'var(--text-muted)' }}
+              >
+                {mode === 'youtube' && (
+                  <motion.span
+                    layoutId="search-mode-tab-pill"
+                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                    className="absolute inset-0 rounded-lg bg-rose-600"
+                  />
+                )}
+                <PlayCircle className="relative z-10 h-3.5 w-3.5" />
+                <span className="relative z-10">{t.search.tabYouTube}</span>
+                {mode === 'youtube' && visibleApiResults.length > 0 && (
+                  <span className="font-mono-stats relative z-10 rounded-full bg-white/20 px-1.5 py-0.5 text-[11px]">
+                    {visibleApiResults.length}
+                  </span>
+                )}
+              </button>
 
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'local'}
-              onClick={() => handleSwitchMode('local')}
-              className="relative inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
-              style={{ color: mode === 'local' ? 'var(--cta-text)' : 'var(--text-muted)' }}
-            >
-              {mode === 'local' && (
-                <motion.span
-                  layoutId="search-mode-tab-pill"
-                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                  className="absolute inset-0 rounded-lg"
-                  style={{ backgroundColor: 'var(--cta-bg)' }}
-                />
-              )}
-              <FolderOpen className="relative z-10 h-3.5 w-3.5" />
-              <span className="relative z-10">My Library</span>
-              {query.trim() && (
-                <span className="font-mono-stats relative z-10 rounded-full bg-black/15 dark:bg-white/15 px-1.5 py-0.5 text-[11px]">
-                  {totalLocal}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'local'}
+                onClick={() => handleSwitchMode('local')}
+                className="relative inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+                style={{ color: mode === 'local' ? 'var(--cta-text)' : 'var(--text-muted)' }}
+              >
+                {mode === 'local' && (
+                  <motion.span
+                    layoutId="search-mode-tab-pill"
+                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                    className="absolute inset-0 rounded-lg"
+                    style={{ backgroundColor: 'var(--cta-bg)' }}
+                  />
+                )}
+                <FolderOpen className="relative z-10 h-3.5 w-3.5" />
+                <span className="relative z-10">{t.search.tabLibrary}</span>
+                {query.trim() && (
+                  <span className="font-mono-stats relative z-10 rounded-full bg-black/15 dark:bg-white/15 px-1.5 py-0.5 text-[11px]">
+                    {totalLocal}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            {/* Smart Shared-Mode Daily Counter Pill (Hidden in Personal Mode) */}
+            {mode === 'youtube' && resolvedApi.mode === 'shared' && (
+              <span
+                data-testid="shared-search-quota-pill"
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs sm:text-[13px] font-semibold ${
+                  sharedQuota.exhausted
+                    ? 'border-rose-500/35 bg-rose-500/12 text-rose-500'
+                    : 'border-amber-500/35 bg-amber-500/10 text-amber-500'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {sharedQuota.remaining === sharedQuota.limit || sharedQuota.remaining === 0
+                    ? tf(t.search.quotaRemainingFull, {
+                        remaining: sharedQuota.remaining,
+                        limit: sharedQuota.limit,
+                      })
+                    : tf(t.search.quotaRemainingShort, {
+                        remaining: sharedQuota.remaining,
+                        limit: sharedQuota.limit,
+                      })}
                 </span>
-              )}
-            </button>
+              </span>
+            )}
           </div>
 
           {mode === 'youtube' && resolvedApi.apiKey && (
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span style={{ color: 'var(--text-muted)' }}>Save to category:</span>
+            <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm">
+              <span style={{ color: 'var(--text-muted)' }}>{t.search.saveToSubject}</span>
               <CategorySelectWithCreate
                 value={saveCategoryId}
                 onChange={setSaveCategoryOverride}
                 variant="compact"
-                selectAriaLabel="Target category for saving results"
+                selectAriaLabel="Target subject for saving results"
               />
             </div>
           )}
@@ -515,14 +569,14 @@ export function SearchPage() {
         {mode === 'youtube' && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-1.5">
-              {SEARCH_FILTERS.map(({ key, label, icon: Icon }) => {
+              {searchFilters.map(({ key, label, icon: Icon }) => {
                 const active = searchType === key;
                 return (
                   <button
                     key={key}
                     type="button"
                     onClick={() => handleFilterClick(key)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
                       active
                         ? 'border-zinc-900 bg-zinc-900/8 text-zinc-950 dark:border-zinc-200 dark:bg-white/12 dark:text-zinc-50'
                         : 'btn-secondary'
@@ -539,7 +593,7 @@ export function SearchPage() {
                   type="button"
                   onClick={() => setHideShorts((p) => !p)}
                   aria-pressed={hideShorts}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
                     hideShorts
                       ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-500'
                       : 'btn-secondary'
@@ -548,9 +602,9 @@ export function SearchPage() {
                   <EyeOff className="h-3.5 w-3.5" />
                   {hideShorts
                     ? shortsHiddenCount > 0
-                      ? `Shorts hidden (${shortsHiddenCount})`
-                      : 'Hide Shorts: ON'
-                    : 'Showing Shorts'}
+                      ? tf(t.search.shortsHiddenCount, { count: shortsHiddenCount })
+                      : t.search.shortsHiddenOn
+                    : t.search.showingShorts}
                 </button>
               )}
             </div>
@@ -559,10 +613,10 @@ export function SearchPage() {
               <button
                 type="button"
                 onClick={() => youtubeService.openExternalSearch(query, searchType)}
-                className="inline-flex items-center gap-1.5 text-xs font-medium hover:underline cursor-pointer"
+                className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium hover:underline cursor-pointer"
                 style={{ color: 'var(--text-muted)' }}
               >
-                Open on YouTube
+                {t.common.openOnYouTube}
                 <ExternalLink className="h-3 w-3" />
               </button>
             )}
@@ -574,38 +628,38 @@ export function SearchPage() {
       {mode === 'youtube' && (
         <section className="space-y-4">
           {!resolvedApi.apiKey ? (
-            <div className="surface-card flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-xl p-5">
-              <div className="flex items-start gap-3">
+            <div className="surface-card flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-xl p-5 sm:p-6">
+              <div className="flex items-start gap-3.5">
                 <div
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border"
                   style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
                 >
-                  <KeyRound className="h-4 w-4 text-amber-500" />
+                  <KeyRound className="h-5 w-5 text-amber-500" />
                 </div>
                 <div>
-                  <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    Connect YouTube Data API v3 for In-App Search &amp; Channel Explorer
+                  <h2 className="text-base sm:text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    {t.search.noKeyTitle}
                   </h2>
-                  <p className="mt-1 text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                    Add your key in Settings (or set <code className="font-mono-stats px-1 py-0.5 rounded bg-black/10 dark:bg-white/10">VITE_YOUTUBE_API_KEY</code> in <code className="font-mono-stats">.env.local</code>) to search videos, playlists, and channels directly here without leaving the dashboard.
+                  <p className="mt-1 text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    {t.search.noKeyBody}
                   </p>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <Link
-                  to="/settings"
-                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold"
+                  to="/settings?tab=youtube-api"
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2.5 text-sm font-semibold"
                 >
-                  <KeyRound className="h-3.5 w-3.5" />
-                  Configure in Settings
+                  <KeyRound className="h-4 w-4" />
+                  {t.search.configureInSettings}
                 </Link>
                 {query.trim() && (
                   <button
                     type="button"
                     onClick={() => youtubeService.openExternalSearch(query, searchType)}
-                    className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium cursor-pointer"
+                    className="btn-secondary inline-flex items-center gap-1.5 rounded-lg px-4 py-2.5 text-sm font-medium cursor-pointer"
                   >
-                    Open on YouTube
+                    {t.common.openOnYouTube}
                     <ExternalLink className="h-3.5 w-3.5" />
                   </button>
                 )}
@@ -613,21 +667,66 @@ export function SearchPage() {
             </div>
           ) : (
             <>
+              {/* Shared Mode Daily Quota Exhausted Upgrade Card */}
+              {resolvedApi.mode === 'shared' && (quotaBlocked || (sharedQuota.exhausted && visibleApiResults.length === 0 && !apiLoading)) && (
+                <div
+                  data-testid="quota-exhausted-card"
+                  className="surface-card flex flex-col lg:flex-row lg:items-center justify-between gap-5 rounded-2xl border-amber-500/35 p-5 sm:p-6"
+                  style={{
+                    background:
+                      'radial-gradient(circle at 95% 20%, rgba(245, 158, 11, 0.10), transparent 55%), var(--bg-surface)',
+                  }}
+                >
+                  <div className="flex items-start gap-3.5">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/12 text-amber-500">
+                      <KeyRound className="h-5 w-5" />
+                    </div>
+                    <div className="space-y-1">
+                      <h2 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {t.search.quotaExhaustedTitle}
+                      </h2>
+                      <p className="text-[15px] leading-relaxed max-w-2xl" style={{ color: 'var(--text-secondary)' }}>
+                        {t.search.quotaExhaustedBody}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                    <Link
+                      to="/settings?tab=youtube-api"
+                      className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold"
+                    >
+                      <KeyRound className="h-4 w-4" />
+                      {t.search.addFreeApiKeyBtn}
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        youtubeService.openExternalSearch(query.trim() || 'study lecture', searchType)
+                      }
+                      className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-medium cursor-pointer"
+                    >
+                      {t.search.searchOnYouTubeFallback}
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {(visibleApiResults.length > 0 || apiLoading) && (
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 text-xs">
+                  <div className="flex items-center gap-2.5 text-xs sm:text-sm">
                     <span style={{ color: 'var(--text-secondary)' }}>
                       {visibleApiResults.length} result{visibleApiResults.length === 1 ? '' : 's'}
                     </span>
                     {cacheInfo?.fromCache && (
                       <span
-                        className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px]"
+                        className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs"
                         style={{
                           borderColor: 'var(--border-subtle)',
                           color: 'var(--text-muted)',
                         }}
                       >
-                        Cached {formatRelativeTime(cacheInfo.cachedAt)}
+                        {tf(t.search.cachedLabel, { time: formatRelativeTime(cacheInfo.cachedAt) })}
                         <button
                           type="button"
                           onClick={() => void runApiSearch(query, searchType, true)}
@@ -636,7 +735,7 @@ export function SearchPage() {
                           title="Fetch fresh results from YouTube API"
                         >
                           <RefreshCw className="h-2.5 w-2.5" />
-                          Refresh
+                          {t.search.refreshBtn}
                         </button>
                       </span>
                     )}
@@ -645,37 +744,41 @@ export function SearchPage() {
               )}
 
               {apiError && (
-                <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-500">
-                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-500">
+                  <AlertCircle className="h-4.5 w-4.5 shrink-0 mt-0.5" />
                   <span>{apiError}</span>
                 </div>
               )}
 
               {apiLoading && <VideoGridSkeleton count={6} />}
 
-              {!apiLoading && visibleApiResults.length === 0 && !apiError && (
-                <EmptyState
-                  icon={PlayCircle}
-                  title={apiResults.length > 0 ? 'Only Shorts matched your search' : 'Ready for focused YouTube search'}
-                  description={
-                    apiResults.length > 0
-                      ? 'Toggle "Shorts hidden" above to reveal short-form clips or try a more specific topic.'
-                      : 'Enter a topic in the top navbar search bar and press Enter. Searches run only on submit to protect your daily API quota.'
-                  }
-                  action={
-                    !query.trim() ? (
-                      <button
-                        type="button"
-                        onClick={focusTopSearchBar}
-                        className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
-                      >
-                        <Search className="h-3.5 w-3.5" />
-                        Focus Search Bar
-                      </button>
-                    ) : undefined
-                  }
-                />
-              )}
+              {!apiLoading &&
+                visibleApiResults.length === 0 &&
+                !apiError &&
+                !quotaBlocked &&
+                !(resolvedApi.mode === 'shared' && sharedQuota.exhausted) && (
+                  <EmptyState
+                    icon={PlayCircle}
+                    title={apiResults.length > 0 ? 'Only Shorts matched your search' : t.search.emptyPromptTitle}
+                    description={
+                      apiResults.length > 0
+                        ? 'Toggle "Hide Shorts" above to reveal short clips or try another search.'
+                        : t.search.emptyPromptDesc
+                    }
+                    action={
+                      !query.trim() ? (
+                        <button
+                          type="button"
+                          onClick={focusTopSearchBar}
+                          className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold cursor-pointer"
+                        >
+                          <Search className="h-4 w-4" />
+                          {t.search.focusSearchBar}
+                        </button>
+                      ) : undefined
+                    }
+                  />
+                )}
 
               {!apiLoading && visibleApiResults.length > 0 && (
                 <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 sm:gap-6">
@@ -817,7 +920,7 @@ export function SearchPage() {
                                 className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
                               >
                                 <Tv className="h-3 w-3" />
-                                Explore Channel
+                                {t.search.exploreChannel}
                               </button>
                             ) : (
                               <button
@@ -826,7 +929,7 @@ export function SearchPage() {
                                 className="btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
                               >
                                 <Play className="h-3 w-3 fill-current" />
-                                Play Now
+                                {t.search.playNow}
                               </button>
                             )}
 
@@ -841,7 +944,7 @@ export function SearchPage() {
                                       ? 'In Watch Later'
                                       : 'Save to Watch Later'
                                   }
-                                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
                                     savedVideoItem?.isWatchLater
                                       ? 'border-amber-500/40 bg-amber-500/12 text-amber-500'
                                       : 'btn-secondary'
@@ -855,7 +958,7 @@ export function SearchPage() {
                                 type="button"
                                 disabled={isSaved || isSaving || sortedCategories.length === 0}
                                 onClick={() => void handleSaveResult(result, false)}
-                                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:cursor-default ${
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default ${
                                   isSaved
                                     ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-500'
                                     : 'btn-secondary'
@@ -868,7 +971,11 @@ export function SearchPage() {
                                 ) : (
                                   <BookmarkPlus className="h-3 w-3" />
                                 )}
-                                {isSaving ? 'Saving...' : isSaved ? 'Saved' : '+ Save'}
+                                {isSaving
+                                  ? t.search.savingBtn
+                                  : isSaved
+                                    ? t.search.savedBtn
+                                    : t.search.saveBtn}
                               </button>
                             </div>
                           </div>
@@ -889,32 +996,32 @@ export function SearchPage() {
           {!query.trim() ? (
             <EmptyState
               icon={FolderOpen}
-              title="Search your local library"
-              description="Type keywords in the top navbar search bar and press Enter to filter your saved playlists, videos, channels, and categories."
+              title={t.search.localEmptyTitle}
+              description={t.search.localEmptyDesc}
               action={
                 <button
                   type="button"
                   onClick={focusTopSearchBar}
-                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold cursor-pointer"
                 >
                   <Search className="h-3.5 w-3.5" />
-                  Focus Search Bar
+                  {t.search.focusSearchBar}
                 </button>
               }
             />
           ) : totalLocal === 0 ? (
             <EmptyState
               icon={Search}
-              title={`No saved items match "${query.trim()}"`}
-              description="Switch to 'YouTube Search' above to find new educational playlists, videos, or channels."
+              title={tf(t.search.localNoMatchTitle, { query: query.trim() })}
+              description={t.search.localNoMatchDesc}
               action={
                 <button
                   type="button"
                   onClick={() => handleSwitchMode('youtube')}
-                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold cursor-pointer"
                 >
                   <PlayCircle className="h-3.5 w-3.5" />
-                  Search YouTube for &ldquo;{query.trim()}&rdquo;
+                  {tf(t.search.searchYouTubeFor, { query: query.trim() })}
                 </button>
               }
             />

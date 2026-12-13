@@ -1,20 +1,22 @@
 import { History, ListVideo, Play } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { EmptyState } from '../components/common/EmptyState';
+import { useLanguage } from '../context/LanguageContext';
 import { useLearning } from '../context/LearningContext';
 import { formatRelativeTime } from '../utils/format';
 
 export function RecentPage() {
   const { recentItems, getCategoryById } = useLearning();
+  const { t } = useLanguage();
 
   return (
     <div className="space-y-6 pb-8">
       <div>
         <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-          Recently Watched
+          {t.nav.recentlyWatched}
         </h1>
-        <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
-          Resumes the last opened video or playlist lesson in your workspace.
+        <p className="mt-1 text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+          Jump right back into the last video or lesson you opened.
         </p>
       </div>
 

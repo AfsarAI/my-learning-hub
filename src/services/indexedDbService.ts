@@ -1,6 +1,7 @@
 import { del, get, set } from 'idb-keyval';
 import type { RememberedAccount } from '../services/googleAuthService';
 import type {
+  AppLanguage,
   ChannelDetails,
   ChannelFeedPlaylist,
   ChannelFeedVideo,
@@ -16,11 +17,13 @@ const OAUTH_GRANT_KEY = 'my_learning_hub_oauth_grant';
 const GUEST_SESSION_KEY = 'my_learning_hub_guest_workspace';
 const GUEST_ACTIVE_KEY = 'my_learning_hub_guest_active';
 const GUEST_TOUR_KEY = 'my_learning_hub_guest_tour_done';
+const GUEST_SEARCH_CACHE_KEY = 'my_learning_hub_guest_search_cache';
 const LEGACY_LOCAL_STORAGE_KEY = 'my_learning_hub_data';
 
 export interface UiPrefs {
   theme: ThemeMode;
   sidebarCollapsed: boolean;
+  language: AppLanguage;
 }
 
 export interface DriveSyncMeta {
@@ -152,6 +155,7 @@ export function clearGuestWorkspace(): void {
     window.sessionStorage.removeItem(GUEST_SESSION_KEY);
     window.sessionStorage.removeItem(GUEST_ACTIVE_KEY);
     window.sessionStorage.removeItem(GUEST_TOUR_KEY);
+    window.sessionStorage.removeItem(GUEST_SEARCH_CACHE_KEY);
     guestChannelMemoryCache.clear();
   } catch {
     // Ignore sessionStorage errors
@@ -162,24 +166,30 @@ export function clearGuestWorkspace(): void {
 export function loadUiPrefs(): UiPrefs {
   try {
     const raw = window.localStorage.getItem(UI_PREFS_KEY);
-    if (!raw) return { theme: 'dark', sidebarCollapsed: false };
+    if (!raw) return { theme: 'dark', sidebarCollapsed: false, language: 'en' };
     const parsed = JSON.parse(raw) as Partial<UiPrefs>;
     const theme: ThemeMode =
       parsed.theme === 'dark' || parsed.theme === 'light' || parsed.theme === 'system'
         ? parsed.theme
         : 'dark';
+    const language: AppLanguage =
+      parsed.language === 'en' || parsed.language === 'hi' || parsed.language === 'hinglish'
+        ? parsed.language
+        : 'en';
     return {
       theme,
       sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
+      language,
     };
   } catch {
-    return { theme: 'dark', sidebarCollapsed: false };
+    return { theme: 'dark', sidebarCollapsed: false, language: 'en' };
   }
 }
 
-export function saveUiPrefs(prefs: UiPrefs): void {
+export function saveUiPrefs(prefs: Partial<UiPrefs>): void {
   try {
-    window.localStorage.setItem(UI_PREFS_KEY, JSON.stringify(prefs));
+    const current = loadUiPrefs();
+    window.localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ ...current, ...prefs }));
   } catch {
     // Ignore localStorage quota issues for small UI prefs
   }

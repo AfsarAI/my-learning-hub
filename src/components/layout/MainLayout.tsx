@@ -8,12 +8,14 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useLanguage } from '../../context/LanguageContext';
 import { useLearning, useSyncStatus } from '../../context/LearningContext';
 import { CategoryModal } from '../categories/CategoryModal';
 import { ChannelModal } from '../channels/ChannelModal';
 import { CommandPalette } from '../common/CommandPalette';
 import { ConflictResolutionModal } from '../common/ConflictResolutionModal';
 import { ShortcutsModal } from '../common/ShortcutsModal';
+import { StudyReminderScheduler } from '../common/StudyReminderScheduler';
 import { AppTour } from '../onboarding/AppTour';
 import { AddPlaylistModal } from '../playlists/AddPlaylistModal';
 import { AddVideoModal } from '../videos/AddVideoModal';
@@ -42,6 +44,7 @@ export function MainLayout({ children }: MainLayoutProps) {
     shortcutsOpen,
     setShortcutsOpen,
   } = useLearning();
+  const { t } = useLanguage();
   const {
     isInitialBootLoading,
     hasHydratedOnce,
@@ -119,7 +122,7 @@ export function MainLayout({ children }: MainLayoutProps) {
               <div className="flex items-center gap-2 text-amber-600 dark:text-amber-300">
                 <Compass className="h-3.5 w-3.5 shrink-0" />
                 <span>
-                  <strong>Guest Mode</strong> — Your changes won&apos;t be saved permanently.
+                  {t.header.guestBannerText}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -130,7 +133,7 @@ export function MainLayout({ children }: MainLayoutProps) {
                   className="inline-flex items-center gap-1.5 rounded-md bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-600 dark:text-amber-300 hover:bg-amber-500/30 transition-colors cursor-pointer disabled:opacity-60"
                 >
                   <LogIn className="h-3 w-3" />
-                  Sign in with Google to Save
+                  {t.header.signInToSave}
                 </button>
                 <button
                   type="button"
@@ -138,7 +141,7 @@ export function MainLayout({ children }: MainLayoutProps) {
                   className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 px-2.5 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-200 hover:bg-amber-500/15 transition-colors cursor-pointer"
                 >
                   <LogOut className="h-3 w-3" />
-                  Exit Guest
+                  {t.header.exitGuestShort}
                 </button>
               </div>
             </div>
@@ -187,6 +190,7 @@ export function MainLayout({ children }: MainLayoutProps) {
       <ShortcutsModal />
       <AppTour />
       <ConflictResolutionModal />
+      <StudyReminderScheduler />
     </div>
   );
 }

@@ -1,15 +1,18 @@
 import { DEFAULT_SETTINGS, SCHEMA_VERSION } from '../data/defaultCategories';
 import type {
+  AppLanguage,
   Category,
   CategoryAccent,
   CategoryIconName,
   Channel,
   DailyActivity,
+  LastPlayedItem,
   LearningHubData,
   OnboardingPreferences,
   Playlist,
   PlaylistItem,
   Settings,
+  StudyReminderSettings,
   SyncIntervalMinutes,
   SyncMode,
   ThemeMode,
@@ -193,7 +196,54 @@ export function validateOnboarding(raw: unknown): OnboardingPreferences {
   return {
     completedTour: isBoolean(raw.completedTour) ? raw.completedTour : false,
     dismissedAt: isString(raw.dismissedAt) ? raw.dismissedAt : undefined,
+    ...(isBoolean(raw.apiWelcomeDismissed)
+      ? { apiWelcomeDismissed: raw.apiWelcomeDismissed }
+      : {}),
   };
+}
+
+function isValidLanguage(val: unknown): val is AppLanguage {
+  return val === 'en' || val === 'hi' || val === 'hinglish';
+}
+
+function validateStudyReminder(raw: unknown): StudyReminderSettings {
+  if (!isObject(raw)) return { enabled: false, time: '20:00' };
+  const validTime =
+    isString(raw.time) && /^([01]\d|2[0-3]):([0-5]\d)$/.test(raw.time)
+      ? raw.time
+      : '20:00';
+  return {
+    enabled: isBoolean(raw.enabled) ? raw.enabled : false,
+    time: validTime,
+  };
+}
+
+export function validateLastPlayed(raw: unknown): LastPlayedItem | undefined {
+  if (!isObject(raw)) return undefined;
+  if ((raw.type !== 'playlist' && raw.type !== 'video') || !isString(raw.id) || !raw.id.trim()) {
+    return undefined;
+  }
+  const now = new Date().toISOString();
+  return {
+    type: raw.type,
+    id: raw.id.trim(),
+    videoId: isString(raw.videoId) ? raw.videoId.trim() : '',
+    title: isString(raw.title) && raw.title.trim() ? raw.title.trim() : 'Lesson',
+    thumbnailUrl: isString(raw.thumbnailUrl) && raw.thumbnailUrl.trim() ? raw.thumbnailUrl.trim() : undefined,
+    positionSeconds: isNumber(raw.positionSeconds) && raw.positionSeconds >= 0 ? Math.floor(raw.positionSeconds) : 0,
+    durationSeconds: isNumber(raw.durationSeconds) && raw.durationSeconds >= 0 ? Math.floor(raw.durationSeconds) : undefined,
+    updatedAt: isString(raw.updatedAt) ? raw.updatedAt : now,
+  };
+}
+
+export function validatePlaybackPositions(raw: unknown): Record<string, number> {
+  if (!isObject(raw)) return {};
+  const result: Record<string, number> = {};
+  for (const [videoId, val] of Object.entries(raw)) {
+    if (!videoId.trim() || !isNumber(val) || val < 0) continue;
+    result[videoId.trim()] = Math.floor(val);
+  }
+  return result;
 }
 
 function isValidSyncMode(val: unknown): val is SyncMode {
@@ -210,11 +260,13 @@ export function validateSettings(raw: unknown): Settings {
       ...DEFAULT_SETTINGS,
       playerPreferences: { ...DEFAULT_SETTINGS.playerPreferences },
       onboarding: { ...DEFAULT_SETTINGS.onboarding },
+      studyReminder: { enabled: false, time: '20:00' },
     };
   }
   const playerPrefs = isObject(raw.playerPreferences) ? raw.playerPreferences : {};
   return {
     theme: isValidTheme(raw.theme) ? raw.theme : DEFAULT_SETTINGS.theme,
+    language: isValidLanguage(raw.language) ? raw.language : DEFAULT_SETTINGS.language,
     sidebarCollapsed: isBoolean(raw.sidebarCollapsed) ? raw.sidebarCollapsed : DEFAULT_SETTINGS.sidebarCollapsed,
     defaultLandingPage: isString(raw.defaultLandingPage) ? raw.defaultLandingPage : DEFAULT_SETTINGS.defaultLandingPage,
     displayName: isString(raw.displayName) && raw.displayName.trim() ? raw.displayName.trim() : undefined,
@@ -232,6 +284,7 @@ export function validateSettings(raw: unknown): Settings {
       ambientMode: isBoolean(playerPrefs.ambientMode) ? playerPrefs.ambientMode : true,
     },
     onboarding: validateOnboarding(raw.onboarding),
+    studyReminder: validateStudyReminder(raw.studyReminder),
   };
 }
 
@@ -269,6 +322,8 @@ export function validateImportedData(raw: unknown): ValidationResult {
 
   const activityLog = validateActivityLog(raw.activityLog);
   const videoNotes = validateVideoNotes(raw.videoNotes);
+  const lastPlayed = validateLastPlayed(raw.lastPlayed);
+  const playbackPositions = validatePlaybackPositions(raw.playbackPositions);
   const settings = validateSettings(raw.settings);
   const updatedAt = isString(raw.updatedAt) ? raw.updatedAt : new Date().toISOString();
 
@@ -283,6 +338,8 @@ export function validateImportedData(raw: unknown): ValidationResult {
       channels,
       activityLog,
       videoNotes,
+      ...(lastPlayed ? { lastPlayed } : {}),
+      playbackPositions,
       settings,
     },
   };

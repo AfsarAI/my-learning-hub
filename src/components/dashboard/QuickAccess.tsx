@@ -1,4 +1,5 @@
 import { Clock, ExternalLink, History, PlaySquare, Radio, Search } from 'lucide-react';
+import { useLanguage } from '../../context/LanguageContext';
 
 const QUICK_LINKS = [
   {
@@ -29,10 +30,11 @@ const QUICK_LINKS = [
 ];
 
 export function QuickAccess() {
+  const { t } = useLanguage();
   return (
     <section className="space-y-3.5">
-      <h2 className="text-sm font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-        Quick Access
+      <h2 className="text-base sm:text-lg font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+        {t.home.quickAccess}
       </h2>
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         {QUICK_LINKS.map(({ label, href, icon: Icon }) => (
@@ -41,7 +43,7 @@ export function QuickAccess() {
             href={href}
             target="_blank"
             rel="noopener noreferrer"
-            className="surface-card-hover flex items-center justify-between gap-2 rounded-xl px-3.5 py-3 text-xs font-medium"
+            className="surface-card-hover flex items-center justify-between gap-2 rounded-xl px-3.5 py-3 text-xs sm:text-sm font-medium"
             style={{ color: 'var(--text-secondary)' }}
           >
             <span className="flex items-center gap-2 min-w-0">

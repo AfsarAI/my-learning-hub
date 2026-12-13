@@ -6,6 +6,7 @@ import { EmptyState } from '../components/common/EmptyState';
 import { SearchInput } from '../components/common/SearchInput';
 import { AddPlaylistModal } from '../components/playlists/AddPlaylistModal';
 import { PlaylistCard } from '../components/playlists/PlaylistCard';
+import { useLanguage } from '../context/LanguageContext';
 import { useLearning } from '../context/LearningContext';
 import type { Playlist, SortOption } from '../types';
 
@@ -17,6 +18,7 @@ export function PlaylistsPage() {
     deletePlaylist,
     togglePlaylistFavorite,
   } = useLearning();
+  const { t } = useLanguage();
 
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
@@ -53,10 +55,10 @@ export function PlaylistsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-            My Playlists
+            {t.nav.myPlaylists}
           </h1>
-          <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
-            <span className="font-mono-stats">{data.playlists.length}</span> saved playlist{data.playlists.length === 1 ? '' : 's'} organized for structured, distraction-free courses.
+          <p className="mt-1 text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+            <span className="font-mono-stats">{data.playlists.length}</span> saved playlist{data.playlists.length === 1 ? '' : 's'} organized for calm, focused study.
           </p>
         </div>
 
@@ -66,10 +68,10 @@ export function PlaylistsPage() {
             setEditingPlaylist(null);
             setModalOpen(true);
           }}
-          className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold cursor-pointer"
+          className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold cursor-pointer"
         >
           <ListPlus className="h-4 w-4" />
-          Add Playlist
+          {t.header.addPlaylist}
         </button>
       </div>
 

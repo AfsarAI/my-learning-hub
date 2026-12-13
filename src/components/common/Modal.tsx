@@ -66,13 +66,13 @@ export function Modal({
               <div>
                 <h2
                   id="modal-title"
-                  className="text-base font-semibold tracking-tight"
+                  className="text-lg sm:text-xl font-semibold tracking-tight"
                   style={{ color: 'var(--text-primary)' }}
                 >
                   {title}
                 </h2>
                 {subtitle && (
-                  <p className="mt-1 text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                  <p className="mt-1 text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                     {subtitle}
                   </p>
                 )}

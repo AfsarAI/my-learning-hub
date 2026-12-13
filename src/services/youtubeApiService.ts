@@ -1,4 +1,5 @@
 import type {
+  ApiKeyMode,
   ChannelDetails,
   ChannelFeedPlaylist,
   ChannelFeedVideo,
@@ -14,23 +15,25 @@ const VIDEO_BATCH_SIZE = 50;
 export interface ResolvedApiKey {
   apiKey: string;
   source: 'settings' | 'env' | 'none';
+  mode: ApiKeyMode;
 }
 
 /**
  * Resolves the YouTube Data API v3 key:
- * 1. LocalStorage `settings.youtubeApiKey` (highest priority)
- * 2. `import.meta.env.VITE_YOUTUBE_API_KEY` (Vite `.env.local` / Vercel env var)
+ * 1. Personal BYOK `settings.youtubeApiKey` -> mode `'personal'` (unlimited)
+ * 2. Shared fallback `import.meta.env.VITE_YOUTUBE_API_KEY` -> mode `'shared'` (2 searches/day)
+ * 3. None -> mode `'none'`
  */
 export function resolveYouTubeApiKey(settingsApiKey?: string): ResolvedApiKey {
   const fromSettings = (settingsApiKey ?? '').trim();
   if (fromSettings) {
-    return { apiKey: fromSettings, source: 'settings' };
+    return { apiKey: fromSettings, source: 'settings', mode: 'personal' };
   }
   const fromEnv = (import.meta.env.VITE_YOUTUBE_API_KEY ?? '').trim();
   if (fromEnv) {
-    return { apiKey: fromEnv, source: 'env' };
+    return { apiKey: fromEnv, source: 'env', mode: 'shared' };
   }
-  return { apiKey: '', source: 'none' };
+  return { apiKey: '', source: 'none', mode: 'none' };
 }
 
 interface YouTubeErrorPayload {

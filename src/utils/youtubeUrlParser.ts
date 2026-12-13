@@ -227,17 +227,32 @@ export function getYouTubePlaylistUrl(playlistId: string): string {
   return `https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}`;
 }
 
-export function getYouTubeVideoEmbedUrl(videoId: string, autoplay = false): string {
+export function getYouTubeVideoEmbedUrl(
+  videoId: string,
+  autoplay = false,
+  startSeconds = 0,
+  origin?: string
+): string {
   const params = new URLSearchParams({
     rel: '0',
     modestbranding: '1',
     autoplay: autoplay ? '1' : '0',
     enablejsapi: '1',
   });
+  if (startSeconds > 0) {
+    params.set('start', String(Math.floor(startSeconds)));
+  }
+  if (origin) {
+    params.set('origin', origin);
+  }
   return `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
 }
 
-export function getYouTubePlaylistEmbedUrl(playlistId: string, autoplay = false): string {
+export function getYouTubePlaylistEmbedUrl(
+  playlistId: string,
+  autoplay = false,
+  origin?: string
+): string {
   const params = new URLSearchParams({
     listType: 'playlist',
     list: playlistId,
@@ -246,5 +261,8 @@ export function getYouTubePlaylistEmbedUrl(playlistId: string, autoplay = false)
     autoplay: autoplay ? '1' : '0',
     enablejsapi: '1',
   });
+  if (origin) {
+    params.set('origin', origin);
+  }
   return `https://www.youtube.com/embed?${params.toString()}`;
 }

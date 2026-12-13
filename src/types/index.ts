@@ -1,5 +1,25 @@
 export type ThemeMode = 'dark' | 'light' | 'system';
 
+export type AppLanguage = 'en' | 'hi' | 'hinglish';
+
+export type ApiKeyMode = 'personal' | 'shared' | 'none';
+
+export interface StudyReminderSettings {
+  enabled: boolean;
+  time: string; // HH:MM 24h local time
+}
+
+export interface LastPlayedItem {
+  type: 'playlist' | 'video';
+  id: string;
+  videoId: string;
+  title: string;
+  thumbnailUrl?: string;
+  positionSeconds: number;
+  durationSeconds?: number;
+  updatedAt: string;
+}
+
 export type CategoryAccent = 'emerald' | 'amber' | 'violet' | 'cyan' | 'rose' | 'zinc';
 
 export type CategoryIconName =
@@ -138,6 +158,7 @@ export interface PlayerPreferences {
 export interface OnboardingPreferences {
   completedTour: boolean;
   dismissedAt?: string;
+  apiWelcomeDismissed?: boolean;
 }
 
 export type SyncMode = 'auto' | 'manual' | 'interval';
@@ -146,6 +167,7 @@ export type SyncIntervalMinutes = 1 | 5 | 15;
 
 export interface Settings {
   theme: ThemeMode;
+  language?: AppLanguage;
   sidebarCollapsed: boolean;
   defaultLandingPage: string;
   displayName?: string;
@@ -155,6 +177,7 @@ export interface Settings {
   syncIntervalMinutes: SyncIntervalMinutes;
   playerPreferences: PlayerPreferences;
   onboarding: OnboardingPreferences;
+  studyReminder?: StudyReminderSettings;
 }
 
 export interface LearningHubData {
@@ -166,6 +189,8 @@ export interface LearningHubData {
   channels: Channel[];
   activityLog: Record<string, DailyActivity>;
   videoNotes: Record<string, VideoNote>;
+  lastPlayed?: LastPlayedItem;
+  playbackPositions?: Record<string, number>;
   settings: Settings;
 }
 

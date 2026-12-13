@@ -1,4 +1,6 @@
 import { AlertCircle, ExternalLink } from 'lucide-react';
+import { useEffect, useRef } from 'react';
+import { loadYouTubeIframeApi, type YTPlayerInstance } from '../../utils/youtubeIframeApi';
 import {
   getVideoThumbnailUrl,
   getYouTubePlaylistEmbedUrl,
@@ -12,20 +14,168 @@ interface YouTubePlayerProps {
   externalId: string;
   title: string;
   autoplay?: boolean;
+  startSeconds?: number;
   externalOpenUrl?: string;
   ambientMode?: boolean;
   ambientThumbnailUrl?: string;
+  onProgress?: (positionSeconds: number, durationSeconds?: number) => void;
+  onEnded?: () => void;
 }
+
+const PROGRESS_POLL_INTERVAL_MS = 10_000;
 
 export function YouTubePlayer({
   type,
   externalId,
   title,
   autoplay = false,
+  startSeconds = 0,
   externalOpenUrl,
   ambientMode = false,
   ambientThumbnailUrl,
+  onProgress,
+  onEnded,
 }: YouTubePlayerProps) {
+  const mountRef = useRef<HTMLDivElement>(null);
+  const onProgressRef = useRef(onProgress);
+  const onEndedRef = useRef(onEnded);
+  const startSecondsRef = useRef(startSeconds);
+  const titleRef = useRef(title);
+
+  onProgressRef.current = onProgress;
+  onEndedRef.current = onEnded;
+  startSecondsRef.current = startSeconds;
+  titleRef.current = title;
+
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container || !externalId) return;
+
+    let cancelled = false;
+    let player: YTPlayerInstance | null = null;
+    let pollTimer: number | null = null;
+    let hasStartedPlaying = false;
+
+    const initialStart = Math.max(0, Math.floor(startSecondsRef.current || 0));
+    const origin =
+      typeof window !== 'undefined' && window.location.origin ? window.location.origin : undefined;
+
+    const embedSrc =
+      type === 'video'
+        ? getYouTubeVideoEmbedUrl(externalId, autoplay, initialStart, origin)
+        : getYouTubePlaylistEmbedUrl(externalId, autoplay, origin);
+
+    container.innerHTML = '';
+    const iframe = document.createElement('iframe');
+    iframe.src = embedSrc;
+    iframe.title = titleRef.current || 'YouTube Study Player';
+    iframe.className = 'h-full w-full border-0';
+    iframe.allow =
+      'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture';
+    iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+    iframe.allowFullscreen = true;
+    container.appendChild(iframe);
+
+    const stopPolling = () => {
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const emitCurrentTime = (forceIfStarted = false) => {
+      if (!player || typeof player.getCurrentTime !== 'function') return;
+      try {
+        const currentTime = player.getCurrentTime();
+        const duration =
+          typeof player.getDuration === 'function' ? player.getDuration() : undefined;
+        if (!Number.isFinite(currentTime)) return;
+        if (currentTime > 1 || (forceIfStarted && hasStartedPlaying)) {
+          onProgressRef.current?.(
+            currentTime,
+            duration && Number.isFinite(duration) && duration > 0 ? duration : undefined
+          );
+        }
+      } catch {
+        // Ignore cross-origin / destroyed player errors
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        emitCurrentTime(true);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    void loadYouTubeIframeApi().then((YT) => {
+      if (cancelled || !YT || typeof YT.Player !== 'function' || !iframe.isConnected) {
+        return;
+      }
+
+      try {
+        const playingCode = YT.PlayerState?.PLAYING ?? 1;
+        const pausedCode = YT.PlayerState?.PAUSED ?? 2;
+        const endedCode = YT.PlayerState?.ENDED ?? 0;
+
+        player = new YT.Player(iframe, {
+          events: {
+            onReady: (ev) => {
+              if (cancelled) return;
+              if (initialStart > 0 && type === 'video') {
+                try {
+                  const t = ev.target.getCurrentTime?.() ?? 0;
+                  if (t < initialStart - 2) {
+                    ev.target.seekTo?.(initialStart, true);
+                  }
+                } catch {
+                  // Ignore
+                }
+              }
+            },
+            onStateChange: (ev) => {
+              if (cancelled) return;
+              const state = ev.data;
+              if (state === playingCode) {
+                hasStartedPlaying = true;
+                stopPolling();
+                pollTimer = window.setInterval(() => {
+                  emitCurrentTime(true);
+                }, PROGRESS_POLL_INTERVAL_MS);
+              } else if (state === pausedCode) {
+                stopPolling();
+                emitCurrentTime(true);
+              } else if (state === endedCode) {
+                stopPolling();
+                onEndedRef.current?.();
+              } else {
+                stopPolling();
+              }
+            },
+          },
+        });
+      } catch {
+        // Fallback standard iframe continues working seamlessly
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      stopPolling();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      emitCurrentTime(true);
+      try {
+        player?.destroy?.();
+      } catch {
+        // Ignore cleanup error
+      }
+      if (container) {
+        container.innerHTML = '';
+      }
+    };
+  }, [type, externalId, autoplay]);
+
   if (!externalId) {
     return (
       <div className="surface-card flex aspect-video w-full flex-col items-center justify-center rounded-xl p-6 text-center">
@@ -39,11 +189,6 @@ export function YouTubePlayer({
       </div>
     );
   }
-
-  const embedSrc =
-    type === 'video'
-      ? getYouTubeVideoEmbedUrl(externalId, autoplay)
-      : getYouTubePlaylistEmbedUrl(externalId, autoplay);
 
   const watchUrl =
     externalOpenUrl ||
@@ -77,20 +222,12 @@ export function YouTubePlayer({
           className="relative z-10 aspect-video w-full overflow-hidden rounded-2xl border bg-black shadow-2xl"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
-          <iframe
-            key={`${type}-${externalId}-${autoplay}`}
-            src={embedSrc}
-            title={title}
-            className="h-full w-full border-0"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-            referrerPolicy="strict-origin-when-cross-origin"
-            allowFullScreen
-          />
+          <div ref={mountRef} className="h-full w-full" />
         </div>
       </div>
 
       <div
-        className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px]"
+        className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs"
         style={{ color: 'var(--text-muted)' }}
       >
         <span>

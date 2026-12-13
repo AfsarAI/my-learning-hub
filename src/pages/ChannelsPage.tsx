@@ -7,6 +7,7 @@ import { CategoryChipsBar } from '../components/common/CategoryChipsBar';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { EmptyState } from '../components/common/EmptyState';
 import { SearchInput } from '../components/common/SearchInput';
+import { useLanguage } from '../context/LanguageContext';
 import { useLearning } from '../context/LearningContext';
 import type { Channel } from '../types';
 
@@ -19,6 +20,7 @@ export function ChannelsPage() {
     deleteChannel,
     syncAllMissingChannels,
   } = useLearning();
+  const { t } = useLanguage();
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [modalOpen, setModalOpen] = useState(false);
@@ -61,10 +63,10 @@ export function ChannelsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-            My Channels
+            {t.nav.myChannels}
           </h1>
-          <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
-            Explore your curated YouTube educators inside My Learning Hub — zero algorithmic noise.
+          <p className="mt-1 text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+            Browse your favorite teachers inside the app with zero distracting home feeds.
           </p>
         </div>
 
@@ -86,10 +88,10 @@ export function ChannelsPage() {
               setEditingChannel(null);
               setModalOpen(true);
             }}
-            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold cursor-pointer"
+            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold cursor-pointer"
           >
             <Plus className="h-4 w-4" />
-            Add Channel
+            {t.header.addChannel}
           </button>
         </div>
       </div>

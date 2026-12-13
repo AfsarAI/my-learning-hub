@@ -7,6 +7,7 @@ import { EmptyState } from '../components/common/EmptyState';
 import { SearchInput } from '../components/common/SearchInput';
 import { AddVideoModal } from '../components/videos/AddVideoModal';
 import { VideoCard } from '../components/videos/VideoCard';
+import { useLanguage } from '../context/LanguageContext';
 import { useLearning } from '../context/LearningContext';
 import type { SortOption, Video } from '../types';
 
@@ -22,6 +23,7 @@ export function SavedVideosPage() {
     toggleVideoCompleted,
     syncMissingVideosMetadata,
   } = useLearning();
+  const { t } = useLanguage();
 
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
@@ -78,10 +80,10 @@ export function SavedVideosPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-            Saved Videos
+            {t.nav.savedVideos}
           </h1>
-          <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
-            <span className="font-mono-stats">{data.videos.length}</span> individual educational video{data.videos.length === 1 ? '' : 's'} organized in your workspace.
+          <p className="mt-1 text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+            <span className="font-mono-stats">{data.videos.length}</span> saved video{data.videos.length === 1 ? '' : 's'} ready to watch anytime.
           </p>
         </div>
 
@@ -103,10 +105,10 @@ export function SavedVideosPage() {
               setEditingVideo(null);
               setModalOpen(true);
             }}
-            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold cursor-pointer"
+            className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold cursor-pointer"
           >
             <Plus className="h-4 w-4" />
-            Add Video
+            {t.header.addVideo}
           </button>
         </div>
       </div>

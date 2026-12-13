@@ -15,22 +15,22 @@ export function EmptyState({ icon: Icon, title, description, action }: EmptyStat
       style={{ borderStyle: 'dashed' }}
     >
       <div
-        className="mb-4 flex h-11 w-11 items-center justify-center rounded-xl border"
+        className="mb-4 flex h-12 w-12 items-center justify-center rounded-xl border"
         style={{
           backgroundColor: 'var(--bg-canvas)',
           borderColor: 'var(--border-subtle)',
           color: 'var(--text-secondary)',
         }}
       >
-        <Icon className="h-5 w-5" />
+        <Icon className="h-6 w-6" />
       </div>
-      <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+      <h3 className="text-lg font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
         {title}
       </h3>
-      <p className="mt-1.5 max-w-md text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+      <p className="mt-2 max-w-lg text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
         {description}
       </p>
-      {action && <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">{action}</div>}
+      {action && <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">{action}</div>}
     </div>
   );
 }

@@ -1,18 +1,21 @@
 import { BarChart3 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { useLanguage } from '../../context/LanguageContext';
 import { useLearning } from '../../context/LearningContext';
-import { getTimeGreeting } from '../../utils/format';
 
 export function WelcomeSection() {
   const { authMode } = useAuth();
   const { data, firstName, sortedCategories } = useLearning();
-  const greeting = getTimeGreeting();
+  const { t, tf } = useLanguage();
 
-  const headline =
-    authMode === 'guest' && firstName === 'Guest'
-      ? `${greeting}, Guest`
-      : `${greeting}, ${firstName}`;
+  const hour = new Date().getHours();
+  const greeting =
+    hour < 12 ? t.greetings.morning : hour < 17 ? t.greetings.afternoon : t.greetings.evening;
+
+  const displayTarget =
+    authMode === 'guest' && firstName === 'Guest' ? t.common.guest : firstName;
+  const headline = `${greeting}, ${displayTarget}`;
 
   return (
     <section
@@ -26,14 +29,16 @@ export function WelcomeSection() {
         >
           {headline}
         </h1>
-        <span className="text-xs sm:text-sm" style={{ color: 'var(--text-muted)' }}>
-          {data.playlists.length} playlists • {data.videos.length} videos • {sortedCategories.length} categories
+        <span className="text-sm sm:text-[15px]" style={{ color: 'var(--text-muted)' }}>
+          {tf(t.home.playlistsCount, { count: data.playlists.length })} •{' '}
+          {tf(t.home.videosCount, { count: data.videos.length })} •{' '}
+          {tf(t.home.subjectsCount, { count: sortedCategories.length })}
         </span>
       </div>
 
       <Link
         to="/dashboard"
-        className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs sm:text-[13px] font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/6"
+        className="inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs sm:text-sm font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/6"
         style={{
           backgroundColor: 'var(--bg-surface)',
           borderColor: 'var(--border-subtle)',
@@ -41,7 +46,7 @@ export function WelcomeSection() {
         }}
       >
         <BarChart3 className="h-3.5 w-3.5 text-rose-500" />
-        Study Dashboard
+        {t.nav.studyDashboard}
       </Link>
     </section>
   );

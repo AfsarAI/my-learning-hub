@@ -4,11 +4,13 @@ import { CategoryCard } from '../components/categories/CategoryCard';
 import { CategoryModal } from '../components/categories/CategoryModal';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { EmptyState } from '../components/common/EmptyState';
+import { useLanguage } from '../context/LanguageContext';
 import { useLearning } from '../context/LearningContext';
 import type { Category } from '../types';
 
 export function CategoriesPage() {
   const { sortedCategories, getCategoryCounts, deleteCategory, reorderCategory } = useLearning();
+  const { t } = useLanguage();
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCategory, setEditingCategory] = useState<Category | null>(null);
   const [deletingCategory, setDeletingCategory] = useState<Category | null>(null);
@@ -18,10 +20,10 @@ export function CategoriesPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-            All Learning Categories
+            {t.categories.pageTitle}
           </h1>
-          <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
-            Create, edit, reorder, or customize accent tones for your study curriculum.
+          <p className="mt-1 text-[15px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+            {t.categories.pageSubtitle}
           </p>
         </div>
 
@@ -31,18 +33,18 @@ export function CategoriesPage() {
             setEditingCategory(null);
             setModalOpen(true);
           }}
-          className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold cursor-pointer"
+          className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold cursor-pointer"
         >
           <Plus className="h-4 w-4" />
-          New Category
+          {t.home.newSubject}
         </button>
       </div>
 
       {sortedCategories.length === 0 ? (
         <EmptyState
           icon={FolderKanban}
-          title="No categories yet"
-          description="Add your first learning category to start organizing your YouTube resources."
+          title={t.categories.emptyTitle}
+          description={t.categories.emptyDesc}
           action={
             <button
               type="button"
@@ -50,10 +52,9 @@ export function CategoriesPage() {
                 setEditingCategory(null);
                 setModalOpen(true);
               }}
-              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
+              className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2.5 text-sm font-semibold cursor-pointer"
             >
-              <Plus className="h-3.5 w-3.5" />
-              Create Category
+              {t.categories.createBtn}
             </button>
           }
         />
@@ -105,13 +106,13 @@ export function CategoriesPage() {
         onConfirm={() => {
           if (deletingCategory) deleteCategory(deletingCategory.id);
         }}
-        title="Delete Category"
+        title={t.common.delete}
         message={
           deletingCategory
             ? `Delete "${deletingCategory.name}" and all playlists, videos, and channels assigned to it?`
             : ''
         }
-        confirmLabel="Delete"
+        confirmLabel={t.common.delete}
       />
     </div>
   );

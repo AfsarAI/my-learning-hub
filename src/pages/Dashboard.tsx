@@ -1,5 +1,16 @@
 import { motion } from 'framer-motion';
-import { ArrowRight, FolderKanban, ListVideo, PlaySquare, Plus, Radio, Tv } from 'lucide-react';
+import {
+  ArrowRight,
+  FolderKanban,
+  KeyRound,
+  ListVideo,
+  PlaySquare,
+  Plus,
+  Radio,
+  Sparkles,
+  Tv,
+  X,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CategoryCard } from '../components/categories/CategoryCard';
@@ -14,13 +25,30 @@ import { AddPlaylistModal } from '../components/playlists/AddPlaylistModal';
 import { PlaylistCard } from '../components/playlists/PlaylistCard';
 import { AddVideoModal } from '../components/videos/AddVideoModal';
 import { VideoCard } from '../components/videos/VideoCard';
+import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 import { useLearning } from '../context/LearningContext';
 import type { Category, Playlist, Video } from '../types';
 
+const SESSION_STRIP_DISMISSED_KEY = 'mlh_session_api_strip_dismissed';
+
+function readSessionFlag(key: string): boolean {
+  try {
+    return window.sessionStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export function Dashboard() {
+  const { authMode } = useAuth();
+  const { t, tf } = useLanguage();
   const {
     data,
     sortedCategories,
+    resolvedApi,
+    tourOpen,
+    tourJustCompleted,
     getCategoryById,
     getCategoryCounts,
     deleteCategory,
@@ -30,8 +58,12 @@ export function Dashboard() {
     toggleVideoFavorite,
     toggleVideoWatchLater,
     toggleVideoCompleted,
+    updateSettings,
   } = useLearning();
   const [selectedCategoryChip, setSelectedCategoryChip] = useState('all');
+  const [sessionStripDismissed, setSessionStripDismissed] = useState(() =>
+    readSessionFlag(SESSION_STRIP_DISMISSED_KEY)
+  );
   const [categoryModalOpen, setCategoryModalOpen] = useState(false);
   const [playlistModalOpen, setPlaylistModalOpen] = useState(false);
   const [videoModalOpen, setVideoModalOpen] = useState(false);
@@ -74,6 +106,50 @@ export function Dashboard() {
     [data.playlists]
   );
 
+  // Smart API Key Nudges (strictly hidden once personal key is saved or while AppTour is open)
+  const completedTour = data.settings.onboarding.completedTour;
+  const apiWelcomeDismissed = Boolean(data.settings.onboarding.apiWelcomeDismissed);
+  const needsPersonalKey = resolvedApi.mode !== 'personal';
+
+  const showPostTourWelcomeBanner =
+    needsPersonalKey &&
+    !tourOpen &&
+    completedTour &&
+    tourJustCompleted &&
+    !apiWelcomeDismissed;
+
+  const showFreshSessionReminderStrip =
+    needsPersonalKey &&
+    !tourOpen &&
+    completedTour &&
+    authMode === 'authenticated' &&
+    !tourJustCompleted &&
+    !sessionStripDismissed;
+
+  const handleDismissWelcomeBanner = () => {
+    try {
+      window.sessionStorage.setItem(SESSION_STRIP_DISMISSED_KEY, '1');
+    } catch {
+      // Ignore
+    }
+    setSessionStripDismissed(true);
+    updateSettings({
+      onboarding: {
+        ...data.settings.onboarding,
+        apiWelcomeDismissed: true,
+      },
+    });
+  };
+
+  const handleDismissSessionStrip = () => {
+    try {
+      window.sessionStorage.setItem(SESSION_STRIP_DISMISSED_KEY, '1');
+    } catch {
+      // Ignore
+    }
+    setSessionStripDismissed(true);
+  };
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 6 }}
@@ -81,8 +157,89 @@ export function Dashboard() {
       transition={{ duration: 0.2 }}
       className="space-y-8 pb-10"
     >
+      {/* Slim Dismissible Reminder Strip on Fresh Browser Open (Returning User Without Personal Key) */}
+      {showFreshSessionReminderStrip && (
+        <div
+          data-testid="api-nudge-strip"
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border px-4 py-2.5 text-sm"
+          style={{
+            borderColor: 'rgba(245, 158, 11, 0.35)',
+            backgroundColor: 'rgba(245, 158, 11, 0.08)',
+            color: 'var(--text-primary)',
+          }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <KeyRound className="h-4 w-4 shrink-0 text-amber-500" />
+            <span className="text-[15px] leading-snug">{t.home.apiStripText}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 ml-auto">
+            <Link
+              to="/settings?tab=youtube-api"
+              className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1 text-xs sm:text-sm font-semibold text-zinc-950 transition-opacity hover:opacity-90"
+            >
+              {t.home.apiStripCta}
+            </Link>
+            <button
+              type="button"
+              onClick={handleDismissSessionStrip}
+              aria-label={t.common.dismiss}
+              className="rounded-md p-1 hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Minimal Greeting Strip (No duplicate Search box) */}
       <WelcomeSection />
+
+      {/* Post-Tour Inline Welcome Banner Card (Distinct from Spotlight Tour) */}
+      {showPostTourWelcomeBanner && (
+        <div
+          data-testid="api-nudge-welcome-card"
+          className="surface-card relative flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl border p-5 sm:p-6 shadow-sm"
+          style={{
+            borderColor: 'rgba(244, 63, 94, 0.35)',
+            background:
+              'radial-gradient(circle at 92% 20%, rgba(244, 63, 94, 0.10), transparent 52%), var(--bg-surface)',
+          }}
+        >
+          <div className="flex items-start gap-3.5 pr-6">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-rose-600/12 text-rose-500 border border-rose-500/25">
+              <Sparkles className="h-5 w-5" />
+            </div>
+            <div className="space-y-1">
+              <h2 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>
+                {t.home.apiWelcomeTitle}
+              </h2>
+              <p className="text-[15px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                {t.home.apiWelcomeBody}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <Link
+              to="/settings?tab=youtube-api"
+              className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold"
+            >
+              <KeyRound className="h-4 w-4" />
+              {t.home.apiWelcomeCta}
+            </Link>
+            <button
+              type="button"
+              onClick={handleDismissWelcomeBanner}
+              aria-label={t.common.dismiss}
+              className="absolute right-3 top-3 rounded-lg p-1.5 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* YouTube-Style Horizontal Curated Category Filter Chips */}
       {sortedCategories.length > 0 && (
@@ -90,7 +247,7 @@ export function Dashboard() {
           categories={sortedCategories}
           selectedCategoryId={selectedCategoryChip}
           onSelect={setSelectedCategoryChip}
-          allLabel="All Subjects"
+          allLabel={t.home.allSubjects}
           getCount={(catId) => getCategoryCounts(catId).total}
           layoutId="dashboard-cat-chip"
         />
@@ -216,16 +373,16 @@ export function Dashboard() {
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <ListVideo className="h-4.5 w-4.5 text-rose-500" />
-                  <h2 className="text-base sm:text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                    Saved Playlists
+                  <h2 className="text-lg sm:text-xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                    {t.home.savedPlaylists}
                   </h2>
                 </div>
                 <Link
                   to="/playlists"
-                  className="inline-flex items-center gap-1 text-xs sm:text-sm font-medium hover:underline"
+                  className="inline-flex items-center gap-1 text-sm font-medium hover:underline"
                   style={{ color: 'var(--text-secondary)' }}
                 >
-                  View all ({data.playlists.length})
+                  {tf(t.home.viewAllCount, { count: data.playlists.length })}
                   <ArrowRight className="h-3.5 w-3.5" />
                 </Link>
               </div>
@@ -252,19 +409,19 @@ export function Dashboard() {
           <section data-tour="categories" className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-base sm:text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                  My Learning Categories
+                <h2 className="text-lg sm:text-xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                  {t.home.mySubjectsTitle}
                 </h2>
-                <p className="text-xs sm:text-sm mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                  Focus on one subject at a time. Customize, accent, or reorder anytime.
+                <p className="text-[15px] mt-0.5 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                  {t.home.mySubjectsDesc}
                 </p>
               </div>
               <div className="flex items-center gap-2">
                 <Link
                   to="/categories"
-                  className="btn-secondary rounded-lg px-3 py-1.5 text-xs sm:text-sm font-medium"
+                  className="btn-secondary rounded-lg px-3.5 py-2 text-sm font-medium"
                 >
-                  Manage all
+                  {t.home.manageAll}
                 </Link>
                 <button
                   type="button"
@@ -272,10 +429,10 @@ export function Dashboard() {
                     setEditingCategory(null);
                     setCategoryModalOpen(true);
                   }}
-                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs sm:text-sm font-semibold cursor-pointer"
+                  className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold cursor-pointer"
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                  New Category
+                  <Plus className="h-4 w-4" />
+                  {t.home.newSubject}
                 </button>
               </div>
             </div>
@@ -283,8 +440,8 @@ export function Dashboard() {
             {sortedCategories.length === 0 ? (
               <EmptyState
                 icon={FolderKanban}
-                title="No learning categories yet"
-                description="Create categories like Java & DSA, Python & Backend, or System Design to organize your saved playlists and videos."
+                title={t.home.emptySubjectsTitle}
+                description={t.home.emptySubjectsDesc}
                 action={
                   <button
                     type="button"
@@ -292,10 +449,9 @@ export function Dashboard() {
                       setEditingCategory(null);
                       setCategoryModalOpen(true);
                     }}
-                    className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
+                    className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-5 py-2.5 text-sm font-semibold cursor-pointer"
                   >
-                    <Plus className="h-3.5 w-3.5" />
-                    Create First Category
+                    {t.home.createCategoryBtn}
                   </button>
                 }
               />
@@ -334,16 +490,16 @@ export function Dashboard() {
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Tv className="h-4.5 w-4.5 text-rose-500" />
-              <h2 className="text-base sm:text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                Your Channels
+              <h2 className="text-lg sm:text-xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                {t.home.yourChannels}
               </h2>
             </div>
             <Link
               to="/channels"
-              className="inline-flex items-center gap-1 text-xs sm:text-sm font-medium hover:underline"
+              className="inline-flex items-center gap-1 text-sm font-medium hover:underline"
               style={{ color: 'var(--text-secondary)' }}
             >
-              View all
+              {t.home.viewAll}
               <ArrowRight className="h-3.5 w-3.5" />
             </Link>
           </div>

@@ -16,8 +16,10 @@ import {
   X,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { LanguageSwitcher } from '../components/common/LanguageSwitcher';
 import { TiltSurface } from '../components/common/TiltSurface';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 import { useLearning } from '../context/LearningContext';
 
 function GoogleLogo() {
@@ -43,11 +45,6 @@ function GoogleLogo() {
   );
 }
 
-const HIGHLIGHTS = [
-  { icon: Sparkles, label: 'Zero Recommendations' },
-  { icon: Cloud, label: 'Synced Across Devices via Your Google Drive' },
-  { icon: Lock, label: '100% Private — We Never See Your Data' },
-];
 
 export function AuthPage() {
   const {
@@ -63,6 +60,13 @@ export function AuthPage() {
     enterGuestMode,
   } = useAuth();
   const { data, updateSettings } = useLearning();
+  const { t } = useLanguage();
+
+  const highlights = [
+    { icon: Sparkles, label: t.auth.highlightZero },
+    { icon: Cloud, label: t.auth.highlightSync },
+    { icon: Lock, label: t.auth.highlightPrivate },
+  ];
 
   const isDark =
     data.settings.theme === 'dark' ||
@@ -88,14 +92,17 @@ export function AuthPage() {
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => updateSettings({ theme: isDark ? 'light' : 'dark' })}
-          aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-          className="btn-secondary rounded-lg p-2 cursor-pointer"
-        >
-          {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-        </button>
+        <div className="flex items-center gap-2">
+          <LanguageSwitcher variant="pill" />
+          <button
+            type="button"
+            onClick={() => updateSettings({ theme: isDark ? 'light' : 'dark' })}
+            aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+            className="btn-secondary rounded-lg p-2 cursor-pointer"
+          >
+            {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </button>
+        </div>
       </header>
 
       {/* Main Centered Auth Card */}
@@ -117,27 +124,27 @@ export function AuthPage() {
               }}
             >
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-              Local-First • Private Google Drive Sync
+              {t.auth.badge}
             </div>
 
             <h1
               className="text-2xl sm:text-3xl font-bold tracking-tight leading-tight"
               style={{ color: 'var(--text-primary)' }}
             >
-              Your distraction-free YouTube learning workspace
+              {t.auth.title}
             </h1>
 
-            <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-              Organize courses, playlists, and channels into a focused study curriculum—stored exclusively in your browser and your own Google Drive.
+            <p className="text-[15px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              {t.auth.subtitle}
             </p>
           </div>
 
           {/* 3 Compact Highlight Badges */}
           <div className="flex flex-wrap items-center justify-center gap-2">
-            {HIGHLIGHTS.map(({ icon: Icon, label }) => (
+            {highlights.map(({ icon: Icon, label }) => (
               <span
                 key={label}
-                className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium"
+                className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium"
                 style={{
                   backgroundColor: 'var(--bg-canvas)',
                   borderColor: 'var(--border-subtle)',
@@ -156,7 +163,7 @@ export function AuthPage() {
               className="rounded-xl border border-amber-500/30 bg-amber-500/8 p-3.5 text-xs leading-relaxed"
               style={{ color: 'var(--text-secondary)' }}
             >
-              <p className="font-semibold text-amber-500">Google OAuth setup required for Cloud Sign-In</p>
+              <p className="font-semibold text-amber-500">{t.auth.oauthMissingTitle}</p>
               <p className="mt-1">
                 Set <code className="font-mono-stats px-1 py-0.5 rounded bg-black/15 dark:bg-white/10">VITE_GOOGLE_CLIENT_ID</code> in <code className="font-mono-stats">.env.local</code> or Vercel Environment Variables. You can still explore everything immediately in Guest Mode below.
               </p>
@@ -217,8 +224,8 @@ export function AuthPage() {
                       <div className="min-w-0">
                         <p className="truncate text-sm font-semibold leading-tight">
                           {isAuthenticating
-                            ? 'Connecting to Google...'
-                            : `Continue as ${displayFirstName}`}
+                            ? t.auth.connecting
+                            : `${t.auth.continueAs} ${displayFirstName}`}
                         </p>
                         <p className="truncate text-[11px] opacity-75">{lastAccount.email}</p>
                       </div>
@@ -251,7 +258,7 @@ export function AuthPage() {
                   className="btn-secondary flex w-full items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-xs font-medium cursor-pointer disabled:opacity-60"
                 >
                   <Users className="h-3.5 w-3.5" />
-                  <span>Use another Google account</span>
+                  <span>{t.auth.useAnotherAccount}</span>
                 </button>
               </>
             ) : (
@@ -266,7 +273,7 @@ export function AuthPage() {
                 ) : (
                   <GoogleLogo />
                 )}
-                <span>{isAuthenticating ? 'Connecting to Google...' : 'Continue with Google'}</span>
+                <span>{isAuthenticating ? t.auth.connecting : t.auth.continueWithGoogle}</span>
               </button>
             )}
 
@@ -275,13 +282,13 @@ export function AuthPage() {
                 type="button"
                 onClick={enterGuestMode}
                 disabled={isAuthenticating}
-                className="btn-secondary inline-flex w-full items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-xs font-medium cursor-pointer disabled:opacity-60"
+                className="btn-secondary inline-flex w-full items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-medium cursor-pointer disabled:opacity-60"
               >
-                <Compass className="h-3.5 w-3.5" />
-                Continue as Guest (Explore Mode)
+                <Compass className="h-4 w-4" />
+                {t.auth.continueAsGuest}
               </button>
-              <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                Try the dashboard without signing in. Guest data is temporary and will not sync across devices.
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                {t.auth.guestNote}
               </p>
             </div>
           </div>
@@ -294,13 +301,13 @@ export function AuthPage() {
         className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-3 pt-4 text-xs"
         style={{ color: 'var(--text-muted)' }}
       >
-        <span>100% client-side • Zero tracking • No external database</span>
+        <span>{t.auth.footerNote}</span>
         <div className="flex items-center gap-4">
           <Link to="/privacy" className="hover:underline" style={{ color: 'var(--text-secondary)' }}>
-            Privacy Policy
+            {t.auth.privacyPolicy}
           </Link>
           <Link to="/terms" className="hover:underline" style={{ color: 'var(--text-secondary)' }}>
-            Terms of Service
+            {t.auth.terms}
           </Link>
         </div>
       </footer>
