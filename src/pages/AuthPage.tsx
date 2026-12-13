@@ -19,6 +19,7 @@ import {
 import { lazy, Suspense, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { LayerByLayerShowcase } from '../components/auth/LayerByLayerShowcase';
+import { MiniCursorBot } from '../components/auth/MiniCursorBot';
 import type { StudyBotMood } from '../components/auth/three/StudyBot3D';
 import { LanguageSwitcher } from '../components/common/LanguageSwitcher';
 import { TiltSurface } from '../components/common/TiltSurface';
@@ -124,6 +125,9 @@ export function AuthPage() {
       <Suspense fallback={null}>
         <FocusWaveCanvas3D isDark={isDark} />
       </Suspense>
+
+      {/* Desktop Fine-Pointer Mini Companion Follower */}
+      <MiniCursorBot isDark={isDark} />
 
       {/* Full-Width Sticky Top Navbar */}
       <header

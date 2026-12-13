@@ -27,6 +27,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { StudyBotMascot, type MascotMood } from '../components/common/StudyBotMascot';
 import { TiltSurface } from '../components/common/TiltSurface';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -187,6 +188,73 @@ export function UserDashboardPage() {
   const overallCompletionPct =
     totalTrackedItems > 0 ? Math.round((fallbackCompletedCount / totalTrackedItems) * 100) : 0;
 
+  const hasStudiedToday =
+    (todayEntry?.opened ?? 0) > 0 ||
+    (todayEntry?.completed ?? 0) > 0 ||
+    (todayEntry?.studyMinutes ?? 0) > 0;
+
+  const hasPriorStudyHistory =
+    stats.activeDays > 0 ||
+    stats.totalOpened > 0 ||
+    stats.totalCompleted > 0 ||
+    stats.totalStudyMinutes > 0;
+
+  const streakCompanion = useMemo<{
+    mood: MascotMood;
+    badge: string;
+    title: string;
+    subtitle: string;
+    accentClass: string;
+    borderColor: string;
+    bgColor: string;
+  }>(() => {
+    if (stats.currentStreak >= 3 || (hasStudiedToday && stats.currentStreak >= 1)) {
+      return {
+        mood: stats.currentStreak >= 3 ? 'celebrating' : 'happy',
+        badge: t.dashboard.companionBadgeActive,
+        title: t.dashboard.companionActiveTitle,
+        subtitle: tf(t.dashboard.companionActiveSub, { count: stats.currentStreak }),
+        accentClass: 'text-emerald-500 bg-emerald-500/12 border-emerald-500/25',
+        borderColor: 'rgba(16, 185, 129, 0.28)',
+        bgColor: 'rgba(16, 185, 129, 0.06)',
+      };
+    }
+
+    if (stats.currentStreak >= 1 && !hasStudiedToday) {
+      return {
+        mood: 'encouraging',
+        badge: t.dashboard.companionBadgeAtRisk,
+        title: t.dashboard.companionAtRiskTitle,
+        subtitle: tf(t.dashboard.companionAtRiskSub, { count: stats.currentStreak }),
+        accentClass: 'text-amber-500 bg-amber-500/12 border-amber-500/25',
+        borderColor: 'rgba(245, 158, 11, 0.3)',
+        bgColor: 'rgba(245, 158, 11, 0.06)',
+      };
+    }
+
+    if (hasPriorStudyHistory) {
+      return {
+        mood: 'crying',
+        badge: t.dashboard.companionBadgeBroken,
+        title: t.dashboard.companionBrokenTitle,
+        subtitle: t.dashboard.companionBrokenSub,
+        accentClass: 'text-sky-500 bg-sky-500/12 border-sky-500/25',
+        borderColor: 'rgba(56, 189, 248, 0.3)',
+        bgColor: 'rgba(56, 189, 248, 0.06)',
+      };
+    }
+
+    return {
+      mood: 'waving',
+      badge: t.dashboard.companionBadgeNew,
+      title: t.dashboard.companionNewTitle,
+      subtitle: t.dashboard.companionNewSub,
+      accentClass: 'text-rose-500 bg-rose-500/12 border-rose-500/25',
+      borderColor: 'rgba(244, 63, 94, 0.24)',
+      bgColor: 'rgba(244, 63, 94, 0.05)',
+    };
+  }, [stats.currentStreak, hasStudiedToday, hasPriorStudyHistory, t, tf]);
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 6 }}
@@ -276,6 +344,37 @@ export function UserDashboardPage() {
                 {resumeTarget.title}
               </span>
             )}
+          </div>
+        </div>
+
+        {/* Mood-Reactive Study Bot Streak Companion */}
+        <div
+          data-testid="dashboard-streak-companion"
+          className="mt-5 flex items-center gap-3.5 rounded-xl border px-4 py-3"
+          style={{
+            borderColor: streakCompanion.borderColor,
+            backgroundColor: streakCompanion.bgColor,
+          }}
+        >
+          <StudyBotMascot
+            mood={streakCompanion.mood}
+            size="md"
+            label={streakCompanion.title}
+          />
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`inline-flex items-center rounded-full border px-2 py-0.5 font-mono-stats text-[11px] font-semibold uppercase tracking-wide ${streakCompanion.accentClass}`}
+              >
+                {streakCompanion.badge}
+              </span>
+              <p className="text-[15px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                {streakCompanion.title}
+              </p>
+            </div>
+            <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              {streakCompanion.subtitle}
+            </p>
           </div>
         </div>
       </section>
