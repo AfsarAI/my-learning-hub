@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   Clock,
+  ExternalLink,
   EyeOff,
   Film,
   GraduationCap,
@@ -18,7 +19,7 @@ import {
   YAxis,
 } from 'recharts';
 import type { MobileActivityData, MobileLiveState } from '../../services/monitorService';
-import { formatRelativeTime, formatStudyMinutes } from '../../utils/format';
+import { formatRelativeTime, formatStudyMinutes, formatTimestamp } from '../../utils/format';
 import { PlatformLogo } from './PlatformLogo';
 
 interface MobileActivityTabProps {
@@ -140,10 +141,12 @@ export function MobileActivityTab({
                 : mobileState?.status === 'idle'
                   ? mobileState.usageAccessGranted === false
                     ? 'Connected • Needs Usage Access'
-                    : 'Connected • Idle'
+                    : mobileState.appName === 'Home Screen'
+                      ? 'Connected • Home Screen (Idle)'
+                      : 'Connected • Idle'
                   : mobileState?.status === 'call' || mobileState?.status === 'video_call' || mobileState?.status === 'incoming_call'
                     ? `Live • ${mobileState.callLabel || 'On Call'}`
-                    : `Live • ${mobileState?.appName || 'Active'}`}
+                    : `Live • ${mobileState?.title && mobileState.videoId ? mobileState.title.slice(0, 28) : mobileState?.appName || 'Active'}`}
             </span>
           ) : data?.connected && data.lastConnectedAt ? (
             <span
@@ -176,7 +179,7 @@ export function MobileActivityTab({
                 Connected to Android App — waiting for Usage Access permission or first app switch
               </p>
               <p style={{ color: 'var(--text-secondary)' }}>
-                On Android 14/15: open <strong>App Info → ⋮ → Allow restricted settings</strong>, then enable <strong>Usage Access</strong> in MLH Monitor v1.1 to track WhatsApp, YouTube, apps &amp; screen time.
+                On Android 14/15: open <strong>App Info → ⋮ → Allow restricted settings</strong>, then enable <strong>Usage Access</strong> in MLH Monitor v1.2 to track WhatsApp, YouTube, apps &amp; screen time.
               </p>
             </div>
           </div>
@@ -419,18 +422,50 @@ export function MobileActivityTab({
                 style={{ borderColor: 'var(--border-subtle)' }}
               >
                 <div className="flex min-w-0 items-center gap-3">
-                  <PlatformLogo
-                    sourceBucket={log.isCall ? 'call' : log.sourceBucket}
-                    domain={log.packageName || log.appName}
-                    source="mobile"
-                    size="sm"
-                  />
+                  {log.thumbnailUrl ? (
+                    <img
+                      src={log.thumbnailUrl}
+                      alt={log.appName}
+                      loading="lazy"
+                      className="h-11 w-[76px] shrink-0 rounded-lg border object-cover bg-black"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    />
+                  ) : (
+                    <PlatformLogo
+                      sourceBucket={log.isCall ? 'call' : log.videoId || log.browserDomain === 'youtube.com' ? 'yt_entertainment' : log.sourceBucket}
+                      domain={log.browserDomain || log.packageName || log.appName}
+                      source={log.videoId || log.browserDomain === 'youtube.com' ? 'youtube_com' : 'mobile'}
+                      label={log.appName}
+                      size="sm"
+                    />
+                  )}
                   <div className="min-w-0 space-y-0.5">
-                    <p className="line-clamp-1 text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      {log.appName}
-                    </p>
+                    {log.url ? (
+                      <a
+                        href={log.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="group inline-flex max-w-full items-center gap-1 hover:text-rose-500 transition-colors"
+                      >
+                        <p className="line-clamp-1 text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                          {log.appName}
+                        </p>
+                        <ExternalLink className="h-3 w-3 shrink-0 opacity-60 group-hover:opacity-100" style={{ color: 'var(--text-muted)' }} />
+                      </a>
+                    ) : (
+                      <p className="line-clamp-1 text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {log.appName}
+                      </p>
+                    )}
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      <span>{log.category}</span>
+                      {log.channelName && <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>{log.channelName}</span>}
+                      {log.browserName && log.browserDomain && !log.appName.includes(log.browserDomain) && (
+                        <span>{log.browserName} • <span className="font-mono">{log.browserDomain}</span></span>
+                      )}
+                      <span>{log.channelName ? `• ${log.category}` : log.category}</span>
+                      {typeof log.durationSeconds === 'number' && log.durationSeconds > 0 && (
+                        <span className="font-mono-stats">• {formatTimestamp(log.durationSeconds)}</span>
+                      )}
                       <span>• {log.studyDate} {formatClock(log.lastWatchedAt)}</span>
                       {log.incognitoOpen && (
                         <span className="inline-flex items-center gap-0.5 font-semibold text-rose-500">
@@ -463,11 +498,15 @@ export function MobileActivityTab({
                   >
                     {log.isCall
                       ? 'Call'
-                      : log.classification === 'study'
-                        ? 'Study'
-                        : log.classification === 'distraction'
-                          ? 'Distraction'
-                          : 'App'}
+                      : log.isShort
+                        ? 'Short'
+                        : log.classification === 'study'
+                          ? 'Study'
+                          : log.classification === 'distraction'
+                            ? (log.videoId || log.browserDomain === 'youtube.com' ? 'Entertainment' : 'Distraction')
+                            : log.browserDomain
+                              ? 'Web'
+                              : 'App'}
                   </span>
                 </div>
               </div>

@@ -22,6 +22,18 @@ import { classifyDesktopApp } from './_lib/monitor/desktopClassifier.js';
 import { fetchGitHubStats, fetchLeetCodeStats } from './_lib/monitor/externalPlatforms.js';
 import { classifyCallState, classifyMobileApp, isSensitiveMobilePackage } from './_lib/monitor/mobileClassifier.js';
 import {
+  cleanChannelName,
+  cleanMediaTitle,
+  computeMobileVideoLookupKey,
+  getBrowserDisplayName,
+  isBrowserPackage,
+  isHomeLauncherPackage,
+  isYouTubePackage,
+  resolveMobileYouTubeVideo,
+  sanitizeMobileBackgroundMedia,
+  sanitizeMobileBrowserUrl,
+} from './_lib/monitor/mobileVideoResolver.js';
+import {
   computeEffectiveLiveStatus,
   computeEffectiveMobileState,
   getLastDeviceSeenIso,
@@ -408,6 +420,33 @@ function sanitizeIncomingBackgroundMedia(
   return out;
 }
 
+function maskMobileStateForViewer(
+  mobileState: MobileLiveState | null | undefined,
+  showTitles: boolean
+): MobileLiveState | null {
+  if (!mobileState) return null;
+  if (showTitles) return mobileState;
+  return {
+    ...mobileState,
+    title: mobileState.title ? (mobileState.classification === 'study' ? 'Study Video' : 'Watching Media') : null,
+    channelName: null,
+    activeMediaTitle: mobileState.activeMediaTitle ? 'Playing media' : null,
+    browserUrl: null,
+    videoId: null,
+    thumbnailUrl: null,
+    currentDomain: null,
+    mobileBackgroundMedia: Array.isArray(mobileState.mobileBackgroundMedia)
+      ? mobileState.mobileBackgroundMedia.map((m) => ({
+          ...m,
+          title: 'Playing media',
+          channelName: null,
+          videoId: null,
+          thumbnailUrl: null,
+        }))
+      : undefined,
+  };
+}
+
 function buildBroadcastSnapshot(
   profile: MonitoredProfileRow,
   nextSessions: MonitoredProfileRow['active_sessions'],
@@ -432,7 +471,7 @@ function buildBroadcastSnapshot(
     currentlyWatching: visibleSessions[0] ?? null,
     visibleSessions,
     backgroundMedia,
-    mobileState: nextMobileState ?? null,
+    mobileState: maskMobileStateForViewer(nextMobileState, showTitles),
     extLastConnectedAt: profile.ext_last_connected_at ?? null,
     desktopLastConnectedAt: profile.desktop_last_connected_at ?? null,
     mobileLastConnectedAt: profile.mobile_last_connected_at ?? null,
@@ -2839,12 +2878,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const isSensitivePkg = isSensitiveMobilePackage(rawPackageName);
       const packageName = isSensitivePkg ? null : rawPackageName;
       const rawAppName = isSensitivePkg ? 'Private App' : sanitizeText(body.appName, 80);
+      const isLauncher = !isSensitivePkg && isHomeLauncherPackage(packageName, rawAppName);
       const appCls = isSensitivePkg
         ? { sourceBucket: 'mobile_other' as const, classification: 'other' as const, appCategory: 'Private', safeLabel: 'Private App' }
-        : classifyMobileApp({
-            packageName,
-            appName: rawAppName,
-          });
+        : isLauncher
+          ? { sourceBucket: 'mobile_other' as const, classification: 'other' as const, appCategory: 'Idle', safeLabel: 'Home Screen' }
+          : classifyMobileApp({
+              packageName,
+              appName: rawAppName,
+            });
 
       const callObj =
         body.callState && typeof body.callState === 'object'
@@ -2864,9 +2906,29 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         body.media && typeof body.media === 'object'
           ? (body.media as Record<string, unknown>)
           : null;
-      const activeMediaTitle = mediaObj ? sanitizeText(mediaObj.title, 140) : null;
+      const activeMediaTitle = mediaObj ? cleanMediaTitle(typeof mediaObj.title === 'string' ? mediaObj.title : null) : '';
       const activeMediaApp = mediaObj ? sanitizeText(mediaObj.app, 60) : null;
-      const browserDomain = sanitizeText(body.browserDomain, 100);
+      const activeMediaChannel = mediaObj ? cleanChannelName(typeof mediaObj.channelName === 'string' ? mediaObj.channelName : null) : null;
+      const activeMediaVideoId =
+        mediaObj && typeof mediaObj.videoId === 'string' && /^[a-zA-Z0-9_-]{6,20}$/.test(mediaObj.videoId.trim())
+          ? mediaObj.videoId.trim()
+          : null;
+      const activeMediaIsShort = Boolean(mediaObj && mediaObj.isShort === true);
+      const activeMediaIsPlaying = mediaObj && typeof mediaObj.isPlaying === 'boolean' ? mediaObj.isPlaying : true;
+      const rawPos = mediaObj ? Number(mediaObj.positionSeconds) : NaN;
+      const activeMediaPos = Number.isFinite(rawPos) && rawPos >= 0 ? Math.min(86_400, Math.round(rawPos)) : null;
+      const rawDur = mediaObj ? Number(mediaObj.durationSeconds) : NaN;
+      const activeMediaDur = Number.isFinite(rawDur) && rawDur > 0 ? Math.min(86_400, Math.round(rawDur)) : null;
+
+      const rawBrowserDomain = sanitizeText(body.browserDomain, 120);
+      const rawBrowserUrl = sanitizeText(body.browserUrl, 400);
+      const sanitizedBrowser =
+        !isSensitivePkg && !isLauncher
+          ? sanitizeMobileBrowserUrl(rawBrowserUrl, rawBrowserDomain)
+          : { excluded: false, domain: null, url: null, videoId: null, isShort: false, leetcodeSlug: null };
+
+      const mobileBgMedia = sanitizeMobileBackgroundMedia(body.mobileBackgroundMedia, true);
+
       const batteryRaw = Number(body.batteryPercent);
       const batteryPercent =
         Number.isFinite(batteryRaw) && batteryRaw >= 0 && batteryRaw <= 100
@@ -2887,21 +2949,77 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
                 : 'call'
             : !screenOn
               ? 'screen_off'
-              : packageName || rawAppName
-                ? 'active'
-                : 'idle';
+              : isLauncher
+                ? 'idle'
+                : packageName || rawAppName
+                  ? 'active'
+                  : 'idle';
+
+      // Resolve foreground YouTube video (native YouTube app OR mobile Brave/Chrome youtube.com)
+      const isFgYouTube =
+        !isSensitivePkg &&
+        !isLauncher &&
+        !parsedCall &&
+        screenOn &&
+        (isYouTubePackage(packageName) ||
+          Boolean(sanitizedBrowser.videoId) ||
+          Boolean(sanitizedBrowser.domain === 'youtube.com' && (activeMediaTitle || sanitizedBrowser.isShort)));
+
+      const resolvedFgYt = isFgYouTube
+        ? await resolveMobileYouTubeVideo({
+            videoId: sanitizedBrowser.videoId || activeMediaVideoId,
+            title: activeMediaTitle || sanitizedBrowser.safeTitle || '',
+            channelName: activeMediaChannel,
+            durationSeconds: activeMediaDur,
+            isShort: sanitizedBrowser.isShort || activeMediaIsShort,
+            url: sanitizedBrowser.url,
+          })
+        : null;
+
+      const isFgBrowserSite =
+        !isSensitivePkg &&
+        !isLauncher &&
+        !parsedCall &&
+        !isFgYouTube &&
+        screenOn &&
+        isBrowserPackage(packageName) &&
+        Boolean(sanitizedBrowser.domain) &&
+        !sanitizedBrowser.excluded;
+
+      const effectiveSourceBucket: 'mobile_study' | 'mobile_other' = resolvedFgYt
+        ? resolvedFgYt.classification === 'study'
+          ? 'mobile_study'
+          : 'mobile_other'
+        : isFgBrowserSite
+          ? sanitizedBrowser.classification === 'study'
+            ? 'mobile_study'
+            : 'mobile_other'
+          : (appCls.sourceBucket as 'mobile_study' | 'mobile_other');
+
+      const effectiveClassification: MobileLiveState['classification'] = resolvedFgYt
+        ? resolvedFgYt.classification
+        : isFgBrowserSite
+          ? sanitizedBrowser.classification ?? 'other'
+          : !screenOn && !parsedCall
+            ? 'other'
+            : appCls.classification;
 
       const prevMob = profile.mobile_state;
       const sameSession =
         prevMob &&
         prevMob.status === mobileStatus &&
         prevMob.packageName === packageName &&
-        prevMob.callType === (parsedCall?.type ?? null);
+        prevMob.callType === (parsedCall?.type ?? null) &&
+        prevMob.videoId === (resolvedFgYt?.videoId ?? null) &&
+        prevMob.title === (resolvedFgYt?.resolvedTitle ?? (activeMediaTitle || null)) &&
+        prevMob.currentDomain === (sanitizedBrowser.domain ?? null);
 
       const usageAccessGranted =
         typeof body.usageAccessGranted === 'boolean' ? body.usageAccessGranted : null;
       const notificationAccessGranted =
         typeof body.notificationAccessGranted === 'boolean' ? body.notificationAccessGranted : null;
+
+      const browserDisplayName = isBrowserPackage(packageName) ? getBrowserDisplayName(packageName) : null;
 
       const mobileState: MobileLiveState = {
         status: mobileStatus,
@@ -2909,20 +3027,46 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           ? parsedCall.label
           : !screenOn
             ? 'Screen locked'
-            : mobileStatus === 'idle'
-              ? null
-              : appCls.safeLabel,
+            : isLauncher
+              ? 'Home Screen'
+              : mobileStatus === 'idle'
+                ? null
+                : browserDisplayName || appCls.safeLabel,
         packageName: packageName ?? null,
-        category: parsedCall ? 'Calls' : !screenOn ? 'Idle' : mobileStatus === 'idle' ? 'Idle' : appCls.appCategory,
-        sourceBucket: appCls.sourceBucket as 'mobile_study' | 'mobile_other',
-        classification: !screenOn && !parsedCall ? 'other' : appCls.classification,
+        category: parsedCall
+          ? 'Calls'
+          : !screenOn || mobileStatus === 'idle'
+            ? 'Idle'
+            : resolvedFgYt
+              ? resolvedFgYt.classification === 'shorts'
+                ? 'Shorts'
+                : resolvedFgYt.classification === 'study'
+                  ? 'Study Video'
+                  : 'Entertainment'
+              : isFgBrowserSite
+                ? sanitizedBrowser.section || 'Browser'
+                : appCls.appCategory,
+        sourceBucket: effectiveSourceBucket,
+        classification: effectiveClassification,
         callType: parsedCall?.type ?? null,
         callApp: parsedCall?.app ?? null,
         callLabel: parsedCall?.label ?? null,
         incognitoOpen,
-        activeMediaTitle: profile.share_lecture_titles ? activeMediaTitle : activeMediaTitle ? 'Playing media' : null,
+        activeMediaTitle: activeMediaTitle || null,
         activeMediaApp,
-        currentDomain: isSensitivePkg ? null : browserDomain ? browserDomain.toLowerCase().replace(/^www\./, '') : null,
+        currentDomain: isSensitivePkg || sanitizedBrowser.excluded ? null : sanitizedBrowser.domain,
+        browserUrl: isSensitivePkg || sanitizedBrowser.excluded ? null : sanitizedBrowser.url,
+        videoId: resolvedFgYt?.videoId ?? null,
+        thumbnailUrl: resolvedFgYt?.thumbnailUrl ?? null,
+        title: resolvedFgYt?.resolvedTitle ?? (activeMediaTitle || (isFgBrowserSite ? sanitizedBrowser.safeTitle : null) || null),
+        channelName: resolvedFgYt?.channelTitle ?? activeMediaChannel ?? null,
+        isShort: Boolean(resolvedFgYt?.classification === 'shorts' || activeMediaIsShort || sanitizedBrowser.isShort),
+        youtubeCategoryName: resolvedFgYt?.youtubeCategoryName ?? null,
+        classificationReason: resolvedFgYt?.classificationReason ?? null,
+        isPlaying: resolvedFgYt || activeMediaTitle ? activeMediaIsPlaying : null,
+        positionSeconds: resolvedFgYt || activeMediaTitle ? activeMediaPos : null,
+        durationSeconds: resolvedFgYt?.durationSeconds ?? activeMediaDur ?? null,
+        mobileBackgroundMedia: mobileBgMedia,
         screenOn,
         usageAccessGranted,
         notificationAccessGranted,
@@ -2936,40 +3080,149 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         ? body.studyDate
         : getClientTodayKey(Number(body.tzOffset) || -330);
 
-      // Process batched screen-time deltas cleanly into browser_activity_logs (page_key = 'mobile:<pkg>')
+      // Process batched screen-time deltas cleanly into browser_activity_logs:
+      // - Home Screen launcher excluded from TOTAL SCREEN TIME
+      // - Mobile YouTube videos stored per video (`mobile:yt:<id|hash>`)
+      // - Mobile browser domains stored per site (`mobile:web:<domain>`)
+      // - Other Android apps stored per package (`mobile:<pkg>`)
       const rawDeltas = Array.isArray(body.appUsageDeltas) ? body.appUsageDeltas.slice(0, 25) : [];
       const upsertDeltas = async () => {
         for (const d of rawDeltas) {
           if (!d || typeof d !== 'object') continue;
           const item = d as Record<string, unknown>;
           const dPkg = sanitizeText(item.packageName, 120);
-          if (!dPkg || isSensitiveMobilePackage(dPkg)) continue;
+          const dRawName = sanitizeText(item.appName, 80);
+          if (!dPkg || isSensitiveMobilePackage(dPkg) || isHomeLauncherPackage(dPkg, dRawName)) continue;
           const secsRaw = Number(item.secondsDelta ?? 0);
           const secsDelta = Number.isFinite(secsRaw) && secsRaw > 0 ? Math.min(3600, Math.round(secsRaw)) : 0;
           if (secsDelta <= 0) continue;
 
-          const dCls = classifyMobileApp({
-            packageName: dPkg,
-            appName: sanitizeText(item.appName, 80),
-            category: sanitizeText(item.category, 32),
-          });
-          const pKey = `mobile:${dPkg.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 96)}`;
+          const dSanBrowser = sanitizeMobileBrowserUrl(
+            sanitizeText(item.browserUrl, 400),
+            sanitizeText(item.browserDomain, 120)
+          );
+          if (dSanBrowser.excluded) continue;
+
+          const dVideoId =
+            (typeof item.videoId === 'string' && /^[a-zA-Z0-9_-]{6,20}$/.test(item.videoId.trim())
+              ? item.videoId.trim()
+              : null) || dSanBrowser.videoId;
+          const dTitle = cleanMediaTitle(typeof item.title === 'string' ? item.title : null);
+          const dChannel = cleanChannelName(typeof item.channelName === 'string' ? item.channelName : null);
+          const dIsShort = Boolean(item.isShort === true || dSanBrowser.isShort);
+          const dDurRaw = Number(item.durationSeconds);
+          const dDur = Number.isFinite(dDurRaw) && dDurRaw > 0 ? Math.min(86_400, Math.round(dDurRaw)) : null;
+
+          const isDeltaYt =
+            isYouTubePackage(dPkg) ||
+            Boolean(dVideoId) ||
+            Boolean(dSanBrowser.domain === 'youtube.com' && (dTitle || dIsShort));
+          const isDeltaBrowserSite =
+            !isDeltaYt && isBrowserPackage(dPkg) && Boolean(dSanBrowser.domain);
+
+          let pKey: string;
+          let domainVal: string;
+          let sourceBucketVal: 'mobile_study' | 'mobile_other';
+          let classificationVal: 'study' | 'distraction' | 'other';
+          let titleVal: string;
+          let urlVal: string | null = null;
+          let ctxMeta: BrowserActivityContextMeta;
+
+          if (isDeltaYt && (dVideoId || dTitle || dIsShort)) {
+            const reuseFg =
+              resolvedFgYt &&
+              ((dVideoId && resolvedFgYt.videoId === dVideoId) ||
+                (!dVideoId && dTitle && activeMediaTitle && dTitle.toLowerCase() === activeMediaTitle.toLowerCase()));
+            const dYt = reuseFg
+              ? resolvedFgYt!
+              : await resolveMobileYouTubeVideo({
+                  videoId: dVideoId,
+                  title: dTitle || 'YouTube Video',
+                  channelName: dChannel,
+                  durationSeconds: dDur,
+                  isShort: dIsShort,
+                  url: dSanBrowser.url,
+                });
+            const ytKeySuffix = dYt.videoId
+              ? dYt.videoId
+              : `t-${computeMobileVideoLookupKey(dYt.resolvedTitle || dTitle || 'yt', dYt.channelTitle || dChannel).slice(0, 16)}`;
+            pKey = `mobile:yt:${ytKeySuffix}`.slice(0, 120);
+            domainVal = 'youtube.com';
+            const isStudyYt = dYt.classification === 'study';
+            sourceBucketVal = isStudyYt ? 'mobile_study' : 'mobile_other';
+            classificationVal = isStudyYt ? 'study' : 'distraction';
+            titleVal = dYt.resolvedTitle || dTitle || (dIsShort ? 'YouTube Short' : 'YouTube');
+            urlVal = dYt.videoId
+              ? dYt.classification === 'shorts'
+                ? `https://www.youtube.com/shorts/${dYt.videoId}`
+                : `https://www.youtube.com/watch?v=${dYt.videoId}`
+              : dSanBrowser.url || 'https://www.youtube.com';
+            ctxMeta = {
+              activityType: 'app',
+              device: 'mobile',
+              packageName: dPkg,
+              appName: isBrowserPackage(dPkg) ? `${getBrowserDisplayName(dPkg) || 'Browser'} • YouTube` : 'YouTube',
+              appCategory: dYt.classification === 'shorts' ? 'Shorts' : isStudyYt ? 'Study Video' : 'Entertainment',
+              section: dYt.classification === 'shorts' ? 'Shorts' : isStudyYt ? 'Study Video' : 'Entertainment',
+              browserName: getBrowserDisplayName(dPkg),
+              browserDomain: 'youtube.com',
+              isShort: dYt.classification === 'shorts',
+              videoId: dYt.videoId,
+              thumbnailUrl: dYt.thumbnailUrl,
+              channelName: dYt.channelTitle,
+              youtubeCategoryName: dYt.youtubeCategoryName,
+              classificationReason: dYt.classificationReason,
+              durationSeconds: dYt.durationSeconds ?? dDur,
+            };
+          } else if (isDeltaBrowserSite && dSanBrowser.domain) {
+            const bName = getBrowserDisplayName(dPkg) || dRawName || 'Browser';
+            pKey = `mobile:web:${dSanBrowser.domain.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 80)}`;
+            domainVal = dSanBrowser.domain;
+            const bCls = dSanBrowser.classification ?? 'other';
+            sourceBucketVal = bCls === 'study' ? 'mobile_study' : 'mobile_other';
+            classificationVal = bCls;
+            titleVal = dSanBrowser.safeTitle || dSanBrowser.domain;
+            urlVal = dSanBrowser.url;
+            ctxMeta = {
+              activityType: 'page',
+              device: 'mobile',
+              packageName: dPkg,
+              appName: bName,
+              browserName: bName,
+              browserDomain: dSanBrowser.domain,
+              appCategory: dSanBrowser.section || 'Browser',
+              section: dSanBrowser.section || 'Browser',
+              ...(incognitoOpen ? { incognitoOpen: true } : {}),
+            };
+          } else {
+            const dCls = classifyMobileApp({
+              packageName: dPkg,
+              appName: dRawName,
+              category: sanitizeText(item.category, 32),
+            });
+            pKey = `mobile:${dPkg.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 96)}`;
+            domainVal = dCls.safeLabel.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 64) || 'mobile-app';
+            sourceBucketVal = dCls.sourceBucket as 'mobile_study' | 'mobile_other';
+            classificationVal = dCls.classification;
+            titleVal = dCls.safeLabel;
+            ctxMeta = {
+              activityType: dCls.appCategory === 'Calls' ? 'call' : 'app',
+              device: 'mobile',
+              packageName: dPkg,
+              appName: dCls.safeLabel,
+              appCategory: dCls.appCategory,
+              section: dCls.appCategory,
+              isShort: Boolean(item.isShort === true),
+              ...(incognitoOpen && (dPkg === 'com.android.chrome' || dPkg === 'com.brave.browser')
+                ? { incognitoOpen: true }
+                : {}),
+            };
+          }
+
           const existingRows = await supabaseRest<BrowserActivityLogRow[]>(
             `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&page_key=eq.${encodeURIComponent(pKey)}&select=id,seconds_watched,minutes_watched,context_meta&limit=1`
           );
           const existing = existingRows[0];
-          const ctxMeta: BrowserActivityContextMeta = {
-            activityType: dCls.appCategory === 'Calls' ? 'call' : 'app',
-            device: 'mobile',
-            packageName: dPkg,
-            appName: dCls.safeLabel,
-            appCategory: dCls.appCategory,
-            section: dCls.appCategory,
-            isShort: Boolean(item.isShort === true),
-            ...(incognitoOpen && (dPkg === 'com.android.chrome' || dPkg === 'com.brave.browser')
-              ? { incognitoOpen: true }
-              : {}),
-          };
 
           if (existing) {
             const prevSecs = Math.max(existing.seconds_watched ?? 0, (existing.minutes_watched ?? 0) * 60);
@@ -2979,10 +3232,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
               method: 'PATCH',
               prefer: 'return=minimal',
               body: {
-                domain: dCls.safeLabel.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 64) || 'mobile-app',
-                source_bucket: dCls.sourceBucket,
-                classification: dCls.classification,
-                title: dCls.safeLabel,
+                domain: domainVal,
+                source_bucket: sourceBucketVal,
+                classification: classificationVal,
+                title: titleVal,
+                url: urlVal,
                 context_meta: { ...(existing.context_meta ?? {}), ...ctxMeta },
                 seconds_watched: nextSecs,
                 minutes_watched: nextMins,
@@ -2998,11 +3252,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
                 profile_id: profile.id,
                 study_date: studyDate,
                 page_key: pKey,
-                domain: dCls.safeLabel.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 64) || 'mobile-app',
-                source_bucket: dCls.sourceBucket,
-                classification: dCls.classification,
-                title: dCls.safeLabel,
-                url: null,
+                domain: domainVal,
+                source_bucket: sourceBucketVal,
+                classification: classificationVal,
+                title: titleVal,
+                url: urlVal,
                 context_meta: ctxMeta,
                 seconds_watched: secsDelta,
                 minutes_watched: nextMins,
@@ -3209,9 +3463,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           `youtube_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${todayKey}&select=classification,seconds_watched,minutes_watched,is_short,last_watched_at`
         ),
         supabaseRest<
-          Array<Pick<BrowserActivityLogRow, 'source_bucket' | 'classification' | 'seconds_watched' | 'minutes_watched' | 'last_watched_at'>>
+          Array<Pick<BrowserActivityLogRow, 'source_bucket' | 'classification' | 'seconds_watched' | 'minutes_watched' | 'last_watched_at' | 'title' | 'context_meta'>>
         >(
-          `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${todayKey}&select=source_bucket,classification,seconds_watched,minutes_watched,last_watched_at`
+          `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${todayKey}&select=source_bucket,classification,seconds_watched,minutes_watched,last_watched_at,title,context_meta`
         ),
       ]);
 
@@ -3267,6 +3521,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         other: 0,
       };
       for (const bRow of todayBrowserLogs) {
+        const ctx = bRow.context_meta ?? {};
+        if (isHomeLauncherPackage(ctx.packageName, ctx.appName || bRow.title)) continue;
         const secs = Math.max(bRow.seconds_watched ?? 0, (bRow.minutes_watched ?? 0) * 60);
         if (bRow.source_bucket in bToday) {
           bToday[bRow.source_bucket] += secs;
@@ -3322,7 +3578,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         currentlyWatching: resolvedLive.currentlyWatching,
         visibleSessions: resolvedLive.visibleSessions,
         backgroundMedia: resolvedLive.backgroundMedia,
-        mobileState: computeEffectiveMobileState(profile),
+        mobileState: maskMobileStateForViewer(computeEffectiveMobileState(profile), showTitles),
         mobileLastConnectedAt: profile.mobile_last_connected_at ?? null,
         lastActiveAt: profile.last_active_at,
         deviceOnlineAt: profile.device_online_at ?? null,
@@ -3721,15 +3977,30 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         isShort: boolean;
         isCall: boolean;
         lastWatchedAt: string;
+        videoId?: string | null;
+        thumbnailUrl?: string | null;
+        url?: string | null;
+        title?: string | null;
+        channelName?: string | null;
+        browserDomain?: string | null;
+        browserName?: string | null;
+        youtubeCategoryName?: string | null;
+        classificationReason?: string | null;
+        durationSeconds?: number | null;
+        isPlaying?: boolean | null;
       }> = [];
       const mobileTopAppsMap = new Map<string, { appName: string; packageName: string | null; category: string; classification: string; seconds: number }>();
       const mobileDailyMap = new Map<string, { studySeconds: number; distractionSeconds: number; otherSeconds: number }>();
 
       for (const bRow of allBrowserLogs) {
+        const ctx = bRow.context_meta ?? {};
+        // Exclude Home Screen launcher noise from KPI totals, charts, and app breakdown!
+        if (isHomeLauncherPackage(ctx.packageName, ctx.appName || bRow.title)) {
+          continue;
+        }
         const secs = Math.max(bRow.seconds_watched ?? 0, (bRow.minutes_watched ?? 0) * 60);
         const mins = secondsToDisplayMinutes(secs, bRow.minutes_watched ?? 0);
         addDayBucket(bRow.study_date, bRow.source_bucket, secs);
-        const ctx = bRow.context_meta ?? {};
         const isMobileRow =
           bRow.source_bucket === 'mobile_study' ||
           bRow.source_bucket === 'mobile_other' ||
@@ -3763,10 +4034,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             if (ctx.incognitoOpen) mobileIncognitoCount += 1;
             if (ctx.isShort) mobileShortsCount += 1;
 
-            const appLabel = showTitles ? (ctx.appName || bRow.title) : bRow.classification === 'study' ? 'Study App' : 'Mobile App';
+            const isMobileYt = bRow.page_key.startsWith('mobile:yt:') || Boolean(ctx.videoId);
+            const isMobileWeb = bRow.page_key.startsWith('mobile:web:') && Boolean(ctx.browserDomain);
+            const appLabel = showTitles
+              ? isMobileYt
+                ? bRow.title || ctx.appName || 'YouTube Video'
+                : isMobileWeb
+                  ? `${ctx.browserName || 'Browser'} • ${ctx.browserDomain}`
+                  : ctx.appName || bRow.title
+              : bRow.classification === 'study'
+                ? 'Study App'
+                : isMobileYt
+                  ? 'YouTube Video'
+                  : 'Mobile App';
             const prevApp = mobileTopAppsMap.get(bRow.page_key) ?? {
               appName: appLabel,
-              packageName: ctx.packageName ?? null,
+              packageName: ctx.browserDomain ?? ctx.packageName ?? null,
               category: ctx.appCategory || ctx.section || 'App',
               classification: bRow.classification,
               seconds: 0,
@@ -3788,6 +4071,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
               isShort: Boolean(ctx.isShort),
               isCall,
               lastWatchedAt: bRow.last_watched_at,
+              videoId: showTitles ? (ctx.videoId ?? null) : null,
+              thumbnailUrl: showTitles ? (ctx.thumbnailUrl ?? null) : null,
+              url: showTitles ? (bRow.url ?? null) : null,
+              title: showTitles ? (bRow.title ?? null) : null,
+              channelName: showTitles ? (ctx.channelName ?? null) : null,
+              browserDomain: showTitles ? (ctx.browserDomain ?? null) : null,
+              browserName: ctx.browserName ?? null,
+              youtubeCategoryName: ctx.youtubeCategoryName ?? null,
+              classificationReason: ctx.classificationReason ?? null,
+              durationSeconds: ctx.durationSeconds ?? null,
+              isPlaying: ctx.isPlaying ?? null,
             });
           }
           continue;
@@ -4116,7 +4410,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           extLastConnectedAt: profile.ext_last_connected_at ?? null,
           desktopLastConnectedAt: profile.desktop_last_connected_at ?? null,
           mobileLastConnectedAt: profile.mobile_last_connected_at ?? null,
-          mobileState: computeEffectiveMobileState(profile),
+          mobileState: maskMobileStateForViewer(computeEffectiveMobileState(profile), showTitles),
           activeDeviceSource: profile.active_device_source ?? null,
           lastSeenAt: getLastDeviceSeenIso(profile),
           leetcodeUsername: profile.leetcode_username,

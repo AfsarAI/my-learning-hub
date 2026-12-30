@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Globe, FileText, Terminal, Monitor, Phone, Smartphone } from 'lucide-react';
+import { Globe, FileText, Terminal, Monitor, Phone, Smartphone, Home } from 'lucide-react';
 
-interface PlatformLogoProps {
+export interface PlatformLogoProps {
   sourceBucket?: string | null;
   domain?: string | null;
   source?: string | null;
@@ -12,17 +12,93 @@ interface PlatformLogoProps {
 }
 
 const SAFE_DOMAIN_RE = /^[a-z0-9.-]+\.[a-z]{2,}$/i;
+const ANDROID_PKG_RE = /^(com|org|net|in|io|app|me|co|edu|gov)\.[a-z0-9_]+\.[a-z0-9_.]+$/i;
+
+export function isAndroidPackageName(value?: string | null): boolean {
+  if (!value) return false;
+  return ANDROID_PKG_RE.test(value.trim());
+}
 
 function extractSafeBareDomain(domain?: string | null): string | null {
   if (!domain) return null;
-  const cleaned = domain
-    .toLowerCase()
-    .trim()
+  const trimmed = domain.toLowerCase().trim();
+  if (isAndroidPackageName(trimmed)) return null;
+  const cleaned = trimmed
     .replace(/^https?:\/\//, '')
     .replace(/\/.*$/, '')
-    .replace(/^www\./, '');
+    .replace(/^www\./, '')
+    .replace(/^m\./, '');
   if (!SAFE_DOMAIN_RE.test(cleaned)) return null;
   return cleaned;
+}
+
+/**
+ * Pure deterministic brand matcher shared by UI and unit tests.
+ * Always checks explicit brand tokens across domain, appKey, label, sourceBucket,
+ * and source BEFORE falling back to a web favicon — never returns a web favicon
+ * for Android reverse-DNS package names like `com.google.android.youtube`.
+ */
+export function resolvePlatformBrandKey(input: {
+  sourceBucket?: string | null;
+  domain?: string | null;
+  source?: string | null;
+  appKey?: string | null;
+  label?: string | null;
+}): string {
+  const key = (input.sourceBucket || '').toLowerCase().trim();
+  const dom = (input.domain || input.appKey || '').toLowerCase().trim();
+  const lbl = (input.label || '').toLowerCase().trim();
+  const src = (input.source || '').toLowerCase().trim();
+  const hay = `${dom} ${lbl} ${key}`;
+
+  if (key === 'leetcode' || hay.includes('leetcode')) return 'leetcode';
+  if (key === 'gemini' || dom.includes('gemini.google') || lbl === 'gemini') return 'gemini';
+  if (key === 'chatgpt' || hay.includes('chatgpt') || hay.includes('openai')) return 'chatgpt';
+  if (key === 'github' || dom.includes('github.com') || dom.includes('github.android') || lbl === 'github') return 'github';
+  if (key === 'iitm' || hay.includes('iitm.ac.in') || lbl.includes('iitm')) return 'iitm';
+  if (dom.includes('claude.ai') || lbl === 'claude') return 'claude';
+  if (hay.includes('perplexity')) return 'perplexity';
+  if (dom.includes('youtube.music') || lbl === 'yt music' || lbl === 'youtube music') return 'youtube_music';
+  if (
+    key.startsWith('yt_') ||
+    src === 'youtube_com' ||
+    dom.includes('youtube') ||
+    dom.includes('youtu.be') ||
+    lbl === 'youtube' ||
+    lbl === 'youtube short'
+  ) {
+    return 'youtube';
+  }
+  if (key === 'hub' || src === 'learning_hub' || lbl.includes('learning hub')) return 'hub';
+  if (hay.includes('codeforces')) return 'codeforces';
+  if (hay.includes('hackerrank')) return 'hackerrank';
+  if (hay.includes('codolio')) return 'codolio';
+  if (hay.includes('antigravity') || dom.includes('agy')) return 'antigravity';
+  if (dom.includes('vscode') || dom === 'code') return 'vscode';
+  if (dom.includes('intellij') || dom.includes('pycharm') || dom.includes('webstorm')) return 'jetbrains';
+  if (key === 'desktop_dev' || dom.includes('terminal') || dom.includes('alacritty') || dom.includes('kitty')) return 'terminal';
+  if (hay.includes('obsidian')) return 'obsidian';
+  if (key === 'desktop_docs' || dom.includes('pdf') || dom.includes('evince') || dom.includes('papers')) return 'pdf';
+  if (hay.includes('whatsapp')) return 'whatsapp';
+  if (hay.includes('telegram')) return 'telegram';
+  if (hay.includes('discord')) return 'discord';
+  if (hay.includes('instagram')) return 'instagram';
+  if (dom === 'x.com' || hay.includes('twitter')) return 'x';
+  if (hay.includes('reddit')) return 'reddit';
+  if (hay.includes('netflix')) return 'netflix';
+  if (hay.includes('spotify')) return 'spotify';
+  if (dom.includes('brave') || lbl === 'brave' || lbl === 'brave mobile') return 'brave';
+  if (dom.includes('chrome') || lbl === 'chrome' || lbl === 'chrome mobile') return 'chrome';
+  if (dom.includes('firefox') || lbl === 'firefox') return 'firefox';
+  if (dom.includes('emmx') || dom === 'edge' || lbl === 'edge') return 'edge';
+  if (dom.includes('dialer') || dom.includes('telecom') || dom.includes('incallui') || key === 'call' || dom === 'phone') return 'phone';
+  if (dom.includes('meetings') || dom.includes('meet.google') || lbl === 'google meet') return 'meet';
+  if (lbl === 'home screen' || dom.includes('launcher')) return 'home_screen';
+  if (key === 'desktop_other' || src === 'desktop') return 'desktop_other';
+  if ((key === 'mobile_other' || key === 'mobile_study' || src === 'mobile') && !extractSafeBareDomain(input.domain)) {
+    return key === 'mobile_study' ? 'mobile_study' : 'mobile_other';
+  }
+  return extractSafeBareDomain(input.domain) ? 'favicon' : 'generic';
 }
 
 function getHeroBorder(difficulty?: 'Easy' | 'Medium' | 'Hard' | null, defaultColor?: string): string {
@@ -43,7 +119,7 @@ export function PlatformLogo({
 }: PlatformLogoProps) {
   const [faviconFailed, setFaviconFailed] = useState(false);
 
-  const key = (sourceBucket || '').toLowerCase();
+  const brand = resolvePlatformBrandKey({ sourceBucket, domain, source, appKey, label });
   const dom = (domain || appKey || '').toLowerCase();
   const isHero = size === 'hero';
   const iconCls = isHero ? 'h-10 w-10' : size === 'md' ? 'h-6 w-6' : 'h-5 w-5';
@@ -56,7 +132,7 @@ export function PlatformLogo({
   let tileLabel = label || '';
   let mark: React.ReactNode = null;
 
-  if (key === 'leetcode' || dom.includes('leetcode')) {
+  if (brand === 'leetcode') {
     bgClass = `bg-[#18181b] ${getHeroBorder(difficulty, 'border-amber-500/35')}`;
     tileLabel = tileLabel || 'LeetCode';
     mark = (
@@ -71,7 +147,7 @@ export function PlatformLogo({
         />
       </svg>
     );
-  } else if (key === 'gemini' || dom.includes('gemini.google')) {
+  } else if (brand === 'gemini') {
     bgClass = 'bg-gradient-to-br from-[#0f172a] via-[#172554] to-[#1e1b4b] border-sky-500/35';
     tileLabel = tileLabel || 'Gemini';
     mark = (
@@ -89,7 +165,7 @@ export function PlatformLogo({
         />
       </svg>
     );
-  } else if (key === 'chatgpt' || dom.includes('chatgpt') || dom.includes('openai')) {
+  } else if (brand === 'chatgpt') {
     bgClass = 'bg-gradient-to-br from-[#062623] to-[#0f172a] border-teal-500/35';
     tileLabel = tileLabel || 'ChatGPT';
     mark = (
@@ -103,7 +179,7 @@ export function PlatformLogo({
         <path d="M8.97 8.25A3.5 3.5 0 0 1 12 6.5h4.3" />
       </svg>
     );
-  } else if (key === 'github' || dom.includes('github.com')) {
+  } else if (brand === 'github') {
     bgClass = 'bg-[#0d1117] border-zinc-700/80';
     tileLabel = tileLabel || 'GitHub';
     mark = (
@@ -111,7 +187,7 @@ export function PlatformLogo({
         <path d="M12 .5a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.03c-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.09-.74.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.5 1 .11-.78.42-1.3.76-1.6-2.66-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.63-5.48 5.92.43.37.81 1.1.81 2.22v3.29c0 .32.22.7.82.58A12 12 0 0 0 12 .5Z" />
       </svg>
     );
-  } else if (key === 'iitm' || dom.includes('iitm.ac.in')) {
+  } else if (brand === 'iitm') {
     bgClass = 'bg-gradient-to-br from-[#3b0a12] to-[#1e1b4b] border-amber-400/35';
     tileLabel = tileLabel || 'IITM BS';
     mark = (
@@ -122,7 +198,7 @@ export function PlatformLogo({
         {isHero && <span className="mt-1 text-[9px] font-bold tracking-widest text-indigo-200 uppercase">BS Degree</span>}
       </div>
     );
-  } else if (dom.includes('claude.ai')) {
+  } else if (brand === 'claude') {
     bgClass = 'bg-[#251812] border-orange-400/35';
     tileLabel = tileLabel || 'Claude';
     mark = (
@@ -130,7 +206,7 @@ export function PlatformLogo({
         <path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4" />
       </svg>
     );
-  } else if (dom.includes('perplexity')) {
+  } else if (brand === 'perplexity') {
     bgClass = 'bg-[#0b1f24] border-cyan-500/35';
     tileLabel = tileLabel || 'Perplexity';
     mark = (
@@ -138,8 +214,18 @@ export function PlatformLogo({
         <path d="M12 3v18M4 8l8 4 8-4M4 16l8-4 8 4M6 4l6 4 6-4" />
       </svg>
     );
-  } else if (key.startsWith('yt_') || source === 'youtube_com' || dom.includes('youtube.com')) {
-    bgClass = 'bg-[#1a0b0e] border-red-500/40';
+  } else if (brand === 'youtube_music') {
+    bgClass = 'bg-[#21070b] border-red-500/45';
+    tileLabel = tileLabel || 'YT Music';
+    mark = (
+      <svg viewBox="0 0 24 24" className={iconCls} aria-hidden="true">
+        <circle cx="12" cy="12" r="9.5" fill="#FF0033" />
+        <circle cx="12" cy="12" r="5.6" fill="none" stroke="#FFFFFF" strokeWidth="1.4" />
+        <path d="M10.5 9.2l4.5 2.8-4.5 2.8V9.2Z" fill="#FFFFFF" />
+      </svg>
+    );
+  } else if (brand === 'youtube') {
+    bgClass = 'bg-[#1a0b0e] border-red-500/45';
     tileLabel = tileLabel || 'YouTube';
     mark = (
       <svg viewBox="0 0 24 24" className={iconCls} aria-hidden="true">
@@ -147,7 +233,48 @@ export function PlatformLogo({
         <path d="M10 9l5.5 3L10 15V9Z" fill="#FFFFFF" />
       </svg>
     );
-  } else if (key === 'hub' || source === 'learning_hub') {
+  } else if (brand === 'brave') {
+    bgClass = 'bg-[#261207] border-orange-500/45';
+    tileLabel = tileLabel || 'Brave';
+    mark = (
+      <svg viewBox="0 0 24 24" className={iconCls} aria-hidden="true">
+        <path fill="#FB542B" d="M12 2.5 5 5l-1 5.5 3.5 7.5L12 21.5l4.5-3.5L20 10.5 19 5l-7-2.5Z" />
+        <path fill="#FFFFFF" d="M12 7.2 8.7 9.5l.8 4.2L12 16.5l2.5-2.8.8-4.2L12 7.2Z" opacity="0.92" />
+      </svg>
+    );
+  } else if (brand === 'chrome') {
+    bgClass = 'bg-[#101826] border-sky-400/40';
+    tileLabel = tileLabel || 'Chrome';
+    mark = (
+      <svg viewBox="0 0 24 24" className={iconCls} aria-hidden="true">
+        <circle cx="12" cy="12" r="9.5" fill="#4285F4" />
+        <path d="M12 2.5a9.5 9.5 0 0 1 8.23 4.75H12a4.75 4.75 0 0 0-4.11 2.38L4.2 5.2A9.47 9.47 0 0 1 12 2.5Z" fill="#EA4335" />
+        <path d="M12 21.5a9.5 9.5 0 0 1-8.23-14.25l4.12 7.13A4.75 4.75 0 0 0 12 16.75h.01l-2.05 4.54c.66.14 1.34.21 2.04.21Z" fill="#34A853" />
+        <path d="M20.23 7.25A9.5 9.5 0 0 1 12 21.5l-2.04-4.75H12a4.75 4.75 0 0 0 4.11-7.12l4.12-2.38Z" fill="#FBBC05" />
+        <circle cx="12" cy="12" r="4.1" fill="#FFFFFF" />
+        <circle cx="12" cy="12" r="3.1" fill="#4285F4" />
+      </svg>
+    );
+  } else if (brand === 'firefox') {
+    bgClass = 'bg-[#261108] border-orange-500/45';
+    tileLabel = tileLabel || 'Firefox';
+    mark = (
+      <svg viewBox="0 0 24 24" className={iconCls} aria-hidden="true">
+        <circle cx="12" cy="12" r="9.5" fill="#FF7139" />
+        <circle cx="12.5" cy="12.5" r="5" fill="#4A21A8" />
+        <path d="M17.5 8.5c-1.5 2-3.5 1-4.5 2.5a3.5 3.5 0 0 0 3.5 5.5 6 6 0 0 0 1-8Z" fill="#FFCC00" opacity="0.85" />
+      </svg>
+    );
+  } else if (brand === 'edge') {
+    bgClass = 'bg-[#081d2b] border-cyan-500/40';
+    tileLabel = tileLabel || 'Edge';
+    mark = (
+      <svg viewBox="0 0 24 24" className={iconCls} aria-hidden="true">
+        <circle cx="12" cy="12" r="9.5" fill="#0078D4" />
+        <path d="M16 14.5a5 5 0 1 1-4-8c3.2 0 6.5 2 6.5 5.5H13" fill="none" stroke="#6FE3C8" strokeWidth="2.4" strokeLinecap="round" />
+      </svg>
+    );
+  } else if (brand === 'hub') {
     bgClass = 'bg-[#20090f] border-rose-500/40';
     tileLabel = tileLabel || 'Learning Hub';
     mark = (
@@ -156,7 +283,7 @@ export function PlatformLogo({
         <path d="M10 8.5l6 3.5-6 3.5V8.5Z" fill="#FFFFFF" />
       </svg>
     );
-  } else if (dom.includes('codeforces')) {
+  } else if (brand === 'codeforces') {
     bgClass = 'bg-[#141722] border-sky-500/35';
     tileLabel = tileLabel || 'Codeforces';
     mark = (
@@ -166,7 +293,7 @@ export function PlatformLogo({
         <rect x="16" y="12" width="4" height="8" rx="1" fill="#EF4444" />
       </svg>
     );
-  } else if (dom.includes('hackerrank')) {
+  } else if (brand === 'hackerrank') {
     bgClass = 'bg-[#081f14] border-emerald-500/35';
     tileLabel = tileLabel || 'HackerRank';
     mark = (
@@ -175,7 +302,7 @@ export function PlatformLogo({
         <path d="M9 8v8M15 8v8M9 12h6" stroke="#00EA64" strokeWidth="2.2" strokeLinecap="round" />
       </svg>
     );
-  } else if (dom.includes('codolio')) {
+  } else if (brand === 'codolio') {
     bgClass = 'bg-[#1f1607] border-amber-500/35';
     tileLabel = tileLabel || 'Codolio';
     mark = (
@@ -183,7 +310,7 @@ export function PlatformLogo({
         &lt;/&gt;
       </span>
     );
-  } else if (dom.includes('antigravity') || dom.includes('agy')) {
+  } else if (brand === 'antigravity') {
     bgClass = 'bg-gradient-to-br from-[#0c1a2e] to-[#1e1b4b] border-blue-500/40';
     tileLabel = tileLabel || 'AntiGravity';
     mark = (
@@ -192,7 +319,7 @@ export function PlatformLogo({
         <circle cx="12" cy="17" r="1.5" fill="#A78BFA" stroke="none" />
       </svg>
     );
-  } else if (dom.includes('vscode') || dom === 'code') {
+  } else if (brand === 'vscode') {
     bgClass = 'bg-[#0a1929] border-sky-500/40';
     tileLabel = tileLabel || 'VS Code';
     mark = (
@@ -201,7 +328,7 @@ export function PlatformLogo({
         <path d="M4 9l5 3-5 3V9Z" />
       </svg>
     );
-  } else if (dom.includes('intellij') || dom.includes('pycharm') || dom.includes('webstorm')) {
+  } else if (brand === 'jetbrains') {
     bgClass = 'bg-[#1a1426] border-violet-500/40';
     tileLabel = tileLabel || 'JetBrains';
     mark = (
@@ -209,11 +336,11 @@ export function PlatformLogo({
         {dom.includes('pycharm') ? 'PC' : 'IJ'}
       </span>
     );
-  } else if (key === 'desktop_dev' || dom.includes('terminal') || dom.includes('alacritty') || dom.includes('kitty')) {
+  } else if (brand === 'terminal') {
     bgClass = 'bg-[#0c1220] border-sky-500/35';
     tileLabel = tileLabel || 'Terminal';
     mark = <Terminal className={`${iconCls} text-sky-400`} />;
-  } else if (dom.includes('obsidian')) {
+  } else if (brand === 'obsidian') {
     bgClass = 'bg-[#1a1129] border-purple-500/40';
     tileLabel = tileLabel || 'Obsidian';
     mark = (
@@ -222,11 +349,11 @@ export function PlatformLogo({
         <polygon points="12,2 19,8 12,13" fill="#C4B5FD" opacity="0.65" />
       </svg>
     );
-  } else if (key === 'desktop_docs' || dom.includes('pdf') || dom.includes('evince') || dom.includes('papers')) {
+  } else if (brand === 'pdf') {
     bgClass = 'bg-[#1c1026] border-violet-500/35';
     tileLabel = tileLabel || 'PDF Viewer';
     mark = <FileText className={`${iconCls} text-violet-400`} />;
-  } else if (dom.includes('whatsapp')) {
+  } else if (brand === 'whatsapp') {
     bgClass = 'bg-[#072917] border-emerald-500/45';
     tileLabel = tileLabel || 'WhatsApp';
     mark = (
@@ -237,7 +364,7 @@ export function PlatformLogo({
         />
       </svg>
     );
-  } else if (dom.includes('telegram')) {
+  } else if (brand === 'telegram') {
     bgClass = 'bg-[#0a1f2e] border-sky-400/40';
     tileLabel = tileLabel || 'Telegram';
     mark = (
@@ -248,7 +375,7 @@ export function PlatformLogo({
         />
       </svg>
     );
-  } else if (dom.includes('discord')) {
+  } else if (brand === 'discord') {
     bgClass = 'bg-[#17192e] border-indigo-400/40';
     tileLabel = tileLabel || 'Discord';
     mark = (
@@ -259,7 +386,7 @@ export function PlatformLogo({
         />
       </svg>
     );
-  } else if (dom.includes('instagram')) {
+  } else if (brand === 'instagram') {
     bgClass = 'bg-gradient-to-br from-[#2d0b2d] via-[#3a1222] to-[#3b200c] border-pink-500/40';
     tileLabel = tileLabel || 'Instagram';
     mark = (
@@ -269,7 +396,7 @@ export function PlatformLogo({
         <circle cx="17.5" cy="6.5" r="1" fill="#F472B6" stroke="none" />
       </svg>
     );
-  } else if (dom === 'x.com' || dom.includes('twitter')) {
+  } else if (brand === 'x') {
     bgClass = 'bg-black border-zinc-700/80';
     tileLabel = tileLabel || 'X';
     mark = (
@@ -277,7 +404,7 @@ export function PlatformLogo({
         <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231Zm-1.161 17.52h1.833L7.084 4.126H5.117Z" />
       </svg>
     );
-  } else if (dom.includes('reddit')) {
+  } else if (brand === 'reddit') {
     bgClass = 'bg-[#2a120a] border-orange-500/40';
     tileLabel = tileLabel || 'Reddit';
     mark = (
@@ -289,7 +416,7 @@ export function PlatformLogo({
         <circle cx="17.2" cy="7.2" r="1.3" fill="#FFFFFF" />
       </svg>
     );
-  } else if (dom.includes('netflix')) {
+  } else if (brand === 'netflix') {
     bgClass = 'bg-[#1a0507] border-red-600/45';
     tileLabel = tileLabel || 'Netflix';
     mark = (
@@ -297,7 +424,7 @@ export function PlatformLogo({
         N
       </span>
     );
-  } else if (dom.includes('spotify')) {
+  } else if (brand === 'spotify') {
     bgClass = 'bg-[#081f12] border-emerald-500/40';
     tileLabel = tileLabel || 'Spotify';
     mark = (
@@ -306,11 +433,11 @@ export function PlatformLogo({
         <path d="M7.5 9.5c3.5-1 7-.7 9.8.8M8 12.6c2.8-.8 5.7-.5 8 .7M8.8 15.5c2.2-.6 4.4-.4 6.2.5" stroke="#081f12" strokeWidth="1.7" strokeLinecap="round" fill="none" />
       </svg>
     );
-  } else if (dom.includes('dialer') || dom.includes('telecom') || dom.includes('incallui') || key === 'call' || dom === 'phone') {
+  } else if (brand === 'phone') {
     bgClass = 'bg-[#07261a] border-emerald-500/45';
     tileLabel = tileLabel || 'Phone Call';
     mark = <Phone className={`${iconCls} text-emerald-400`} />;
-  } else if (dom.includes('meetings') || dom.includes('meet.google')) {
+  } else if (brand === 'meet') {
     bgClass = 'bg-[#091f24] border-teal-500/40';
     tileLabel = tileLabel || 'Google Meet';
     mark = (
@@ -319,14 +446,18 @@ export function PlatformLogo({
         <path d="M16 10l5-3v10l-5-3Z" fill="#00832D" />
       </svg>
     );
-  } else if (key === 'desktop_other' || source === 'desktop') {
+  } else if (brand === 'home_screen') {
+    bgClass = 'bg-zinc-900 border-zinc-700/70';
+    tileLabel = tileLabel || 'Home Screen';
+    mark = <Home className={`${iconCls} text-zinc-400`} />;
+  } else if (brand === 'desktop_other') {
     bgClass = 'bg-zinc-900 border-zinc-700/70';
     tileLabel = tileLabel || 'Desktop App';
     mark = <Monitor className={`${iconCls} text-zinc-300`} />;
-  } else if ((key === 'mobile_other' || key === 'mobile_study' || source === 'mobile') && !extractSafeBareDomain(domain)) {
-    bgClass = key === 'mobile_study' ? 'bg-[#0a1f1b] border-emerald-500/35' : 'bg-zinc-900 border-zinc-700/70';
+  } else if (brand === 'mobile_study' || brand === 'mobile_other') {
+    bgClass = brand === 'mobile_study' ? 'bg-[#0a1f1b] border-emerald-500/35' : 'bg-zinc-900 border-zinc-700/70';
     tileLabel = tileLabel || 'Mobile App';
-    mark = <Smartphone className={`${iconCls} ${key === 'mobile_study' ? 'text-emerald-400' : 'text-zinc-300'}`} />;
+    mark = <Smartphone className={`${iconCls} ${brand === 'mobile_study' ? 'text-emerald-400' : 'text-zinc-300'}`} />;
   } else {
     const bareDomain = extractSafeBareDomain(domain);
     if (bareDomain && !faviconFailed) {
@@ -344,8 +475,10 @@ export function PlatformLogo({
       );
     } else {
       bgClass = 'bg-zinc-900 border-zinc-700/70';
-      tileLabel = tileLabel || domain || 'Browser';
-      mark = <Globe className={`${iconCls} text-zinc-400`} />;
+      tileLabel = tileLabel || (isAndroidPackageName(domain) ? 'Mobile App' : domain || 'Browser');
+      mark = isAndroidPackageName(domain)
+        ? <Smartphone className={`${iconCls} text-zinc-400`} />
+        : <Globe className={`${iconCls} text-zinc-400`} />;
     }
   }
 

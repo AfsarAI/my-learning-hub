@@ -393,8 +393,10 @@ class MainActivity : Activity() {
         tvCurrentDetail.text = when {
             enabled && !usageOk ->
                 "⚠ Grant Usage Access below to detect active apps (WhatsApp, YouTube, etc.)"
-            enabled ->
-                LiveSignalBus.lastPreview.get()
+            enabled -> {
+                val base = LiveSignalBus.lastPreview.get()
+                if (a11yOk) "$base\nDomain & YouTube reader active" else base
+            }
             !usageOk ->
                 "Grant Usage Access below before starting so apps & screen time sync accurately."
             else ->

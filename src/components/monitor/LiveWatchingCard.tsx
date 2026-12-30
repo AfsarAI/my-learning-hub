@@ -64,6 +64,16 @@ const DIFF_BADGE: Record<'Easy' | 'Medium' | 'Hard', string> = {
 
 export function isMobileActivelyLive(mobileState: MobileLiveState | null | undefined): boolean {
   if (!mobileState) return false;
+  const pkg = (mobileState.packageName || '').toLowerCase();
+  const isLauncher =
+    mobileState.appName === 'Home Screen' ||
+    pkg.includes('launcher3') ||
+    pkg.includes('motorola.launcher') ||
+    pkg.includes('nexuslauncher') ||
+    pkg.includes('miui.home');
+  if (isLauncher && mobileState.status !== 'call' && mobileState.status !== 'video_call' && mobileState.status !== 'incoming_call') {
+    return false;
+  }
   return (
     mobileState.status === 'active' ||
     mobileState.status === 'call' ||
@@ -74,9 +84,11 @@ export function isMobileActivelyLive(mobileState: MobileLiveState | null | undef
 
 function MobileLiveCard({
   mobileState,
+  serverNow,
   compact = false,
 }: {
   mobileState: MobileLiveState;
+  serverNow?: string;
   compact?: boolean;
 }) {
   const isCall =
@@ -85,10 +97,42 @@ function MobileLiveCard({
     mobileState.status === 'incoming_call';
   const isVideoCall = mobileState.status === 'video_call';
   const isIncoming = mobileState.status === 'incoming_call';
+
+  const pkgLow = (mobileState.packageName || '').toLowerCase();
+  const isMobileYt =
+    !isCall &&
+    (Boolean(mobileState.videoId) ||
+      pkgLow.includes('youtube') ||
+      Boolean(mobileState.currentDomain?.toLowerCase().includes('youtube.com')));
+  const isShort = isMobileYt && Boolean(mobileState.isShort || mobileState.classification === 'shorts');
   const isStudy = mobileState.classification === 'study';
-  const isDistraction = mobileState.classification === 'distraction' && !isCall;
+  const isYtEntertainment = isMobileYt && !isStudy && !isShort;
+  const isDistraction =
+    !isCall &&
+    (isYtEntertainment || isShort || mobileState.classification === 'distraction' || mobileState.classification === 'entertainment');
+
+  const isVideoPlaying = isMobileYt ? mobileState.isPlaying !== false : true;
+  const duration =
+    typeof mobileState.durationSeconds === 'number' && mobileState.durationSeconds > 0
+      ? mobileState.durationSeconds
+      : null;
+  const basePos = Math.max(0, Number(mobileState.positionSeconds) || 0);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [anchorMs, setAnchorMs] = useState(() => Date.now());
+  const [elapsedOffsetSec, setElapsedOffsetSec] = useState(0);
+
+  useEffect(() => {
+    const serverMs = serverNow ? Date.parse(serverNow) : Date.now();
+    const syncedMs = mobileState.syncedAt ? Date.parse(mobileState.syncedAt) : serverMs;
+    setAnchorMs(Date.now());
+    setElapsedOffsetSec(
+      isVideoPlaying && !Number.isNaN(serverMs) && !Number.isNaN(syncedMs)
+        ? Math.max(0, Math.min(120, (serverMs - syncedMs) / 1000))
+        : 0
+    );
+  }, [mobileState.syncedAt, mobileState.videoId, mobileState.title, basePos, isVideoPlaying, serverNow]);
+
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -98,6 +142,12 @@ function MobileLiveCard({
     return () => window.clearInterval(timer);
   }, []);
 
+  const deltaSec = isMobileYt && isVideoPlaying
+    ? Math.max(0, (nowMs - anchorMs) / 1000) + elapsedOffsetSec
+    : 0;
+  const livePos = duration ? Math.min(duration, basePos + deltaSec) : basePos + deltaSec;
+  const progressPct = duration ? Math.min(100, Math.max(0, (livePos / duration) * 100)) : 0;
+
   const startMs = mobileState.sessionStartedAt ? Date.parse(mobileState.sessionStartedAt) : NaN;
   const elapsedSec = Number.isNaN(startMs) ? 0 : Math.max(0, Math.floor((nowMs - startMs) / 1000));
   const elapsedMin = Math.max(1, Math.floor(elapsedSec / 60));
@@ -106,7 +156,7 @@ function MobileLiveCard({
     ? isIncoming
       ? 'border-amber-500/55 bg-amber-500/[0.08]'
       : 'border-emerald-500/50 bg-emerald-500/[0.07]'
-    : mobileState.incognitoOpen
+    : mobileState.incognitoOpen || isShort
       ? 'border-rose-500/50 bg-rose-500/[0.07]'
       : isDistraction
         ? 'border-amber-500/45 bg-amber-500/[0.06]'
@@ -122,15 +172,55 @@ function MobileLiveCard({
         : mobileState.callApp === 'telegram'
           ? 'telegram'
           : 'phone'
-    : mobileState.currentDomain || mobileState.packageName || mobileState.appName;
+    : isMobileYt
+      ? pkgLow.includes('music')
+        ? 'youtube.music'
+        : 'youtube.com'
+      : mobileState.currentDomain || mobileState.packageName || mobileState.appName;
+
+  const isBrowserSite =
+    !isCall && !isMobileYt && Boolean(mobileState.currentDomain) &&
+    (pkgLow.includes('brave') || pkgLow.includes('chrome') || pkgLow.includes('firefox') || pkgLow.includes('emmx') || pkgLow.includes('opera') || pkgLow.includes('sbrowser'));
+
+  const browserBadge =
+    isBrowserSite || (isMobileYt && (pkgLow.includes('brave') || pkgLow.includes('chrome') || pkgLow.includes('firefox')))
+      ? pkgLow.includes('brave')
+        ? 'Brave'
+        : pkgLow.includes('firefox')
+          ? 'Firefox'
+          : 'Chrome'
+      : null;
 
   const title = isCall
     ? mobileState.callLabel || mobileState.appName || 'Active Call'
-    : mobileState.appName || 'Android App';
+    : isMobileYt
+      ? mobileState.title || mobileState.activeMediaTitle || (isShort ? 'YouTube Short' : 'YouTube')
+      : isBrowserSite
+        ? mobileState.title && mobileState.title !== mobileState.appName
+          ? mobileState.title
+          : mobileState.currentDomain || mobileState.appName || 'Browser'
+        : mobileState.appName || 'Android App';
+
+  const thumbUrl =
+    isMobileYt
+      ? mobileState.thumbnailUrl ||
+        (mobileState.videoId
+          ? `https://i.ytimg.com/vi/${encodeURIComponent(mobileState.videoId)}/hqdefault.jpg`
+          : null)
+      : null;
+
+  const targetUrl =
+    isCall
+      ? null
+      : isMobileYt && mobileState.videoId
+        ? isShort
+          ? `https://www.youtube.com/shorts/${encodeURIComponent(mobileState.videoId)}`
+          : `https://www.youtube.com/watch?v=${encodeURIComponent(mobileState.videoId)}&t=${Math.floor(livePos)}s`
+        : mobileState.browserUrl || (mobileState.currentDomain ? `https://${mobileState.currentDomain}` : null);
 
   return (
     <motion.div
-      key={`mobile:${mobileState.status}:${mobileState.packageName ?? ''}:${mobileState.callType ?? ''}`}
+      key={`mobile:${mobileState.status}:${mobileState.packageName ?? ''}:${mobileState.videoId ?? mobileState.title ?? ''}:${mobileState.callType ?? ''}`}
       initial={{ opacity: 0, y: 4 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -3 }}
@@ -138,29 +228,96 @@ function MobileLiveCard({
       className={`rounded-2xl border p-3.5 sm:p-4 transition-colors ${cardSurfaceClass}`}
     >
       <div className={`flex flex-col gap-3.5 ${compact ? 'sm:flex-row sm:items-center' : 'md:flex-row md:items-center md:gap-4'}`}>
-        <div className="relative shrink-0">
-          <PlatformLogo
-            sourceBucket={isCall ? 'call' : mobileState.sourceBucket || 'mobile_other'}
-            domain={logoDomain}
-            source="mobile"
-            size="hero"
-            label={isCall ? mobileState.callLabel || 'Call' : mobileState.appName || 'Mobile'}
-          />
-          <div className="absolute left-2 top-2">
-            <span
-              className={`inline-flex items-center gap-1 rounded-md border bg-black/80 px-1.5 py-0.5 text-[9px] font-bold tracking-wider uppercase ${
-                isCall
-                  ? isIncoming
-                    ? 'border-amber-500/50 text-amber-400'
-                    : 'border-emerald-500/50 text-emerald-400'
-                  : 'border-sky-500/50 text-sky-400'
-              }`}
-            >
-              <span className={`live-dot-blink h-1.5 w-1.5 rounded-full ${isCall ? (isIncoming ? 'bg-amber-400' : 'bg-emerald-400') : 'bg-sky-400'}`} />
-              {isCall ? (isIncoming ? 'RINGING' : 'CALL') : 'MOBILE'}
-            </span>
+        {thumbUrl ? (
+          <div
+            className={`relative aspect-video shrink-0 overflow-hidden rounded-xl border bg-black ${
+              compact ? 'w-full sm:w-44' : 'w-full md:w-64 lg:w-72'
+            }`}
+            style={{ borderColor: 'var(--border-strong)' }}
+          >
+            <img src={thumbUrl} alt={title} className="h-full w-full object-cover" />
+            <div className="absolute left-2 top-2 flex items-center gap-1.5">
+              {isVideoPlaying ? (
+                <span className="inline-flex items-center gap-1 rounded-md border border-red-500/50 bg-black/80 px-2 py-0.5 text-[9px] font-bold tracking-wider text-red-400 uppercase">
+                  <span className="live-dot-blink h-1.5 w-1.5 rounded-full bg-red-500" />
+                  LIVE
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/45 bg-black/80 px-2 py-0.5 text-[9px] font-bold tracking-wider text-amber-400 uppercase">
+                  <Pause className="h-2.5 w-2.5 fill-current" />
+                  PAUSED
+                </span>
+              )}
+              {isShort && (
+                <span className="rounded-md bg-rose-600/90 px-1.5 py-0.5 text-[9px] font-bold text-white uppercase">
+                  Short
+                </span>
+              )}
+            </div>
+            {(duration || livePos > 0) && (
+              <span className="font-mono-stats absolute right-2 bottom-2.5 rounded bg-black/85 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                {formatTimestamp(livePos)}
+                {duration ? ` / ${formatTimestamp(duration)}` : ''}
+              </span>
+            )}
+            {duration && (
+              <div className="absolute inset-x-0 bottom-0 h-1 bg-white/25">
+                <div
+                  className={`h-full transition-[width] duration-700 ease-linear ${
+                    !isVideoPlaying
+                      ? 'bg-amber-400'
+                      : isShort
+                        ? 'bg-rose-500'
+                        : isYtEntertainment
+                          ? 'bg-amber-500'
+                          : 'bg-emerald-500'
+                  }`}
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+            )}
           </div>
-        </div>
+        ) : (
+          <div className="relative shrink-0">
+            <PlatformLogo
+              sourceBucket={isCall ? 'call' : isMobileYt ? 'yt_entertainment' : mobileState.sourceBucket || 'mobile_other'}
+              domain={logoDomain}
+              source={isMobileYt ? 'youtube_com' : 'mobile'}
+              size="hero"
+              label={
+                isCall
+                  ? mobileState.callLabel || 'Call'
+                  : isMobileYt
+                    ? pkgLow.includes('music')
+                      ? 'YT Music'
+                      : 'YouTube'
+                    : isBrowserSite
+                      ? mobileState.currentDomain || 'Browser'
+                      : mobileState.appName || 'Mobile'
+              }
+            />
+            <div className="absolute left-2 top-2">
+              <span
+                className={`inline-flex items-center gap-1 rounded-md border bg-black/80 px-1.5 py-0.5 text-[9px] font-bold tracking-wider uppercase ${
+                  isCall
+                    ? isIncoming
+                      ? 'border-amber-500/50 text-amber-400'
+                      : 'border-emerald-500/50 text-emerald-400'
+                    : isMobileYt && !isVideoPlaying
+                      ? 'border-amber-500/50 text-amber-400'
+                      : 'border-sky-500/50 text-sky-400'
+                }`}
+              >
+                {isMobileYt && !isVideoPlaying ? (
+                  <Pause className="h-2.5 w-2.5 fill-current" />
+                ) : (
+                  <span className={`live-dot-blink h-1.5 w-1.5 rounded-full ${isCall ? (isIncoming ? 'bg-amber-400' : 'bg-emerald-400') : 'bg-sky-400'}`} />
+                )}
+                {isCall ? (isIncoming ? 'RINGING' : 'CALL') : isMobileYt && !isVideoPlaying ? 'PAUSED' : 'MOBILE'}
+              </span>
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-1 flex-col justify-between gap-2 min-w-0">
           <div className="space-y-1.5 min-w-0">
@@ -177,6 +334,32 @@ function MobileLiveCard({
                 Mobile
               </span>
 
+              {browserBadge && (
+                <span
+                  className="rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+                  style={{
+                    borderColor: 'var(--border-strong)',
+                    backgroundColor: 'var(--bg-surface)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  {browserBadge}
+                </span>
+              )}
+
+              {isMobileYt && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                    isVideoPlaying
+                      ? 'border-red-500/35 bg-red-500/12 text-red-500 dark:text-red-400'
+                      : 'border-amber-500/35 bg-amber-500/12 text-amber-500'
+                  }`}
+                >
+                  {isVideoPlaying ? <Radio className="h-2.5 w-2.5" /> : <Pause className="h-2.5 w-2.5" />}
+                  {isVideoPlaying ? 'Watching' : 'Paused'}
+                </span>
+              )}
+
               {isCall ? (
                 <span
                   className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
@@ -188,15 +371,20 @@ function MobileLiveCard({
                   {isVideoCall ? <Video className="h-2.5 w-2.5" /> : <PhoneCall className="h-2.5 w-2.5" />}
                   {isIncoming ? 'Incoming Call' : isVideoCall ? 'Video Call' : 'Voice Call'}
                 </span>
+              ) : isShort ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/45 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-500">
+                  <Film className="h-2.5 w-2.5" />
+                  YouTube Short
+                </span>
               ) : isStudy ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-bold text-emerald-500">
                   <GraduationCap className="h-2.5 w-2.5" />
-                  Mobile Study
+                  {isMobileYt ? `Study${mobileState.youtubeCategoryName ? ` • ${mobileState.youtubeCategoryName}` : ''}` : 'Mobile Study'}
                 </span>
               ) : isDistraction ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-500">
                   <AlertTriangle className="h-2.5 w-2.5" />
-                  {mobileState.category || 'Distraction'}
+                  {isYtEntertainment ? 'Entertainment' : mobileState.category || 'Distraction'}
                 </span>
               ) : mobileState.category ? (
                 <span
@@ -243,20 +431,45 @@ function MobileLiveCard({
               </span>
             </div>
 
-            <h2
-              className={`line-clamp-2 font-bold tracking-tight leading-snug ${
-                compact ? 'text-sm sm:text-base' : 'text-base sm:text-lg'
-              }`}
-              style={{ color: 'var(--text-primary)' }}
-            >
-              {title}
-            </h2>
+            {targetUrl ? (
+              <a
+                href={targetUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="group inline-flex max-w-full items-start gap-1.5 text-left"
+              >
+                <h2
+                  className={`line-clamp-2 font-bold tracking-tight leading-snug group-hover:text-rose-500 transition-colors ${
+                    compact ? 'text-sm sm:text-base' : 'text-base sm:text-lg'
+                  }`}
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  {title}
+                </h2>
+                <ExternalLink
+                  className="mt-1 h-3.5 w-3.5 shrink-0 opacity-60 group-hover:text-rose-500 group-hover:opacity-100"
+                  style={{ color: 'var(--text-muted)' }}
+                />
+              </a>
+            ) : (
+              <h2
+                className={`line-clamp-2 font-bold tracking-tight leading-snug ${
+                  compact ? 'text-sm sm:text-base' : 'text-base sm:text-lg'
+                }`}
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {title}
+              </h2>
+            )}
 
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
-              {mobileState.currentDomain && (
-                <span className="font-mono">{mobileState.currentDomain}</span>
+              {isMobileYt && mobileState.channelName && (
+                <span className="font-medium">{mobileState.channelName}</span>
               )}
-              {mobileState.activeMediaTitle && (
+              {mobileState.currentDomain && !isMobileYt && (
+                <span className="font-mono text-[11px]">{mobileState.currentDomain}</span>
+              )}
+              {!isMobileYt && mobileState.activeMediaTitle && (
                 <span className="inline-flex items-center gap-1 truncate max-w-[320px]">
                   <Volume2 className="h-3 w-3 shrink-0 text-emerald-500" />
                   {mobileState.activeMediaTitle}
@@ -265,6 +478,47 @@ function MobileLiveCard({
               )}
             </div>
           </div>
+
+          {isMobileYt && duration && (
+            <div className="space-y-1 pt-0.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="font-mono-stats flex items-center gap-1.5">
+                  <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
+                    {formatTimestamp(livePos)}
+                  </span>
+                  <span style={{ color: 'var(--text-muted)' }}>/ {formatTimestamp(duration)}</span>
+                  <span className={`font-semibold ${isShort ? 'text-rose-500' : isYtEntertainment ? 'text-amber-500' : 'text-emerald-500'}`}>
+                    ({Math.round(progressPct)}%)
+                  </span>
+                </div>
+                {targetUrl && (
+                  <a
+                    href={targetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 hover:underline"
+                  >
+                    {isShort ? 'Open Short' : `Open at ${formatTimestamp(livePos)}`}
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--bg-surface)' }}>
+                <div
+                  className={`h-full rounded-full transition-[width] duration-700 ease-linear ${
+                    !isVideoPlaying
+                      ? 'bg-amber-400'
+                      : isShort
+                        ? 'bg-rose-500'
+                        : isYtEntertainment
+                          ? 'bg-amber-500'
+                          : 'bg-emerald-500'
+                  }`}
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </motion.div>
@@ -796,12 +1050,53 @@ export function LiveWatchingCard({
         ? [watching]
         : [];
   const showMobileHero = isMobileActivelyLive(mobileState);
+  const isHomeScreenIdle = Boolean(
+    mobileState &&
+      (mobileState.status === 'idle' || mobileState.appName === 'Home Screen') &&
+      mobileState.status !== 'offline' &&
+      mobileState.status !== 'screen_off'
+  );
   const showMobileCompactPill =
     Boolean(mobileState) &&
     (mobileState?.status === 'screen_off' ||
-      (mobileState?.status === 'idle' && sessions.length > 0));
+      (isHomeScreenIdle && (sessions.length > 0 || (mobileState?.mobileBackgroundMedia?.length ?? 0) > 0)));
 
-  if (sessions.length === 0 && !showMobileHero && !showMobileCompactPill && (!backgroundMedia || backgroundMedia.length === 0)) {
+  // Merge Laptop backgroundMedia[] + Mobile mobileBackgroundMedia[] cleanly (deduplicated!)
+  const combinedBackgroundMedia: CurrentlyWatchingInfo[] = [];
+  const seenBg = new Set<string>();
+  for (const bg of backgroundMedia ?? []) {
+    const key = bg.videoId ? `vid:${bg.videoId}` : `pk:${bg.pageKey || bg.url || bg.title}`;
+    if (seenBg.has(key)) continue;
+    seenBg.add(key);
+    combinedBackgroundMedia.push(bg);
+  }
+  for (const mbg of mobileState?.mobileBackgroundMedia ?? []) {
+    if (!mbg || !mbg.title) continue;
+    const key = mbg.videoId ? `vid:${mbg.videoId}` : `mob:${mbg.packageName || mbg.appName}:${mbg.title.toLowerCase()}`;
+    if (seenBg.has(key)) continue;
+    seenBg.add(key);
+    const isYt = Boolean(mbg.videoId || (mbg.packageName || '').toLowerCase().includes('youtube') || mbg.appName.toLowerCase().includes('youtube'));
+    combinedBackgroundMedia.push({
+      source: 'mobile',
+      sourceBucket: isYt ? 'yt_entertainment' : 'mobile_other',
+      domain: mbg.packageName || mbg.appName,
+      videoId: mbg.videoId || '',
+      title: mbg.title,
+      channelName: mbg.channelName || null,
+      thumbnailUrl: mbg.thumbnailUrl || (mbg.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(mbg.videoId)}/hqdefault.jpg` : null),
+      positionSeconds: mbg.positionSeconds ?? 0,
+      durationSeconds: mbg.durationSeconds ?? null,
+      isPlaying: mbg.isPlaying !== false,
+      playbackRate: 1,
+      sessionStartedAt: mobileState?.syncedAt || new Date().toISOString(),
+      startedAt: mobileState?.syncedAt || new Date().toISOString(),
+      browserName: `Mobile • ${mbg.appName}`,
+      clientId: 'mobile-bg',
+      isBackgroundMedia: true,
+    });
+  }
+
+  if (sessions.length === 0 && !showMobileHero && !showMobileCompactPill && combinedBackgroundMedia.length === 0) {
     return null;
   }
 
@@ -837,7 +1132,7 @@ export function LiveWatchingCard({
               />
             ))}
             {showMobileHero && mobileState && (
-              <MobileLiveCard mobileState={mobileState} compact={isMultiCard} />
+              <MobileLiveCard mobileState={mobileState} serverNow={serverNow} compact={isMultiCard} />
             )}
           </div>
         </AnimatePresence>
@@ -865,7 +1160,9 @@ export function LiveWatchingCard({
               ? 'Mobile • Screen locked (Idle)'
               : mobileState.usageAccessGranted === false
                 ? 'Mobile • Connected (Grant Usage Access)'
-                : 'Mobile • Connected (Idle)'}
+                : mobileState.appName === 'Home Screen'
+                  ? 'Mobile • Home Screen (Idle)'
+                  : 'Mobile • Connected (Idle)'}
           </span>
           {mobileState.incognitoOpen && (
             <span className="inline-flex items-center gap-1 font-semibold text-rose-500">
@@ -880,20 +1177,20 @@ export function LiveWatchingCard({
         </div>
       )}
 
-      {/* Compact "Playing in Background" Strip (same-browser audio tabs + occluded browsers) */}
-      {backgroundMedia && backgroundMedia.length > 0 && (
+      {/* Compact "Playing in Background" Strip (same-browser audio tabs + occluded browsers + mobile background media) */}
+      {combinedBackgroundMedia.length > 0 && (
         <div className="space-y-2">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
             <Volume2 className="h-3.5 w-3.5 text-emerald-500" />
             <span>Playing in Background</span>
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {backgroundMedia.map((bg, i) => {
+            {combinedBackgroundMedia.map((bg, i) => {
               const bgHref =
                 bg.url ||
                 (bg.videoId
                   ? `https://www.youtube.com/watch?v=${encodeURIComponent(bg.videoId)}`
-                  : bg.domain
+                  : bg.source !== 'mobile' && bg.domain
                     ? `https://${bg.domain}`
                     : null);
               const inner = (
@@ -912,6 +1209,7 @@ export function LiveWatchingCard({
                       domain={bg.domain}
                       source={bg.source}
                       size="sm"
+                      label={bg.browserName}
                     />
                   )}
                   <div className="min-w-0 flex-1">
@@ -923,7 +1221,7 @@ export function LiveWatchingCard({
                     </p>
                     <p className="truncate text-[10px]" style={{ color: 'var(--text-muted)' }}>
                       {bg.browserName || 'Browser'}
-                      {bg.domain ? ` • ${bg.domain}` : ''}
+                      {bg.source !== 'mobile' && bg.domain ? ` • ${bg.domain}` : ''}
                       {bg.channelName && bg.channelName !== bg.domain ? ` • ${bg.channelName}` : ''}
                     </p>
                   </div>

@@ -1,6 +1,12 @@
 package com.mylearninghub.monitor
 
 import android.app.Notification
+import android.content.ComponentName
+import android.content.Context
+import android.media.MediaMetadata
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 
@@ -9,10 +15,20 @@ import android.service.notification.StatusBarNotification
  * - Inspects ONLY ongoing call notifications (Notification.CATEGORY_CALL / call apps)
  *   to extract strictly call-state keywords (voice/video/incoming) — NEVER stores caller name/number!
  * - Detects persistent Chrome/Brave Incognito notification flag (`incognitoOpen`).
- * - Reads active media notification title/app (e.g. YouTube/Spotify playing).
+ * - Queries MediaSessionManager.getActiveSessions(...) for exact foreground & background media
+ *   metadata (title, artist/channel, duration, position, play/pause state).
  * - NEVER reads or stores SMS, OTP, WhatsApp/Telegram chat message bodies, or banking notifications!
  */
 class MlhNotificationListener : NotificationListenerService() {
+
+    companion object {
+        @Volatile
+        private var instance: MlhNotificationListener? = null
+
+        fun rescanMediaSessions(foregroundPkg: String?) {
+            instance?.scanMediaSessions(foregroundPkg)
+        }
+    }
 
     private val callPackages = setOf(
         "com.whatsapp",
@@ -28,26 +44,71 @@ class MlhNotificationListener : NotificationListenerService() {
         "com.android.chrome",
         "com.brave.browser",
         "com.chrome.beta",
-        "com.chrome.dev"
+        "com.chrome.dev",
+        "com.microsoft.emmx",
+        "org.mozilla.firefox",
+        "com.sec.android.app.sbrowser",
+        "com.opera.browser"
     )
 
     private val mediaPackages = setOf(
         "com.google.android.youtube",
+        "app.revanced.android.youtube",
         "com.google.android.apps.youtube.music",
         "com.spotify.music"
     )
 
+    private val sensitivePackages = listOf(
+        "bitwarden", "1password", "lastpass", "keepass", "dashlane",
+        "phonepe", "paytm", "paisa.user", "bhim", "cred.club",
+        "onlinesbi", "hdfcbank", "icicibank", "axisbank", "kotak", "razorpay", "paypal"
+    )
+
     override fun onListenerConnected() {
         super.onListenerConnected()
+        instance = this
         rescanActiveNotifications()
+        scanMediaSessions(LiveSignalBus.currentForegroundPkg.get())
+    }
+
+    override fun onListenerDisconnected() {
+        if (instance === this) instance = null
+        super.onListenerDisconnected()
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        super.onDestroy()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         rescanActiveNotifications()
+        scanMediaSessions(LiveSignalBus.currentForegroundPkg.get())
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         rescanActiveNotifications()
+        scanMediaSessions(LiveSignalBus.currentForegroundPkg.get())
+    }
+
+    private fun appLabelFor(pkg: String): String {
+        return when {
+            pkg == "com.google.android.apps.youtube.music" -> "YT Music"
+            pkg.contains("youtube") -> "YouTube"
+            pkg.contains("spotify") -> "Spotify"
+            pkg.contains("brave") -> "Brave"
+            pkg.contains("chrome") -> "Chrome"
+            pkg.contains("firefox") -> "Firefox"
+            pkg.contains("emmx") -> "Edge"
+            pkg.contains("sbrowser") -> "Samsung Internet"
+            pkg.contains("opera") -> "Opera"
+            else -> pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }.take(30)
+        }
+    }
+
+    private fun isSensitive(pkg: String): Boolean {
+        val low = pkg.lowercase()
+        return sensitivePackages.any { low.contains(it) }
     }
 
     private fun rescanActiveNotifications() {
@@ -59,7 +120,7 @@ class MlhNotificationListener : NotificationListenerService() {
 
         var foundCall: CallSignal? = null
         var foundIncognito = false
-        var foundMedia: MediaSignal? = null
+        var fallbackNotifMedia: RichMediaSignal? = null
 
         for (sbn in list) {
             val pkg = sbn.packageName?.lowercase().orEmpty()
@@ -67,7 +128,7 @@ class MlhNotificationListener : NotificationListenerService() {
             val extras = notif.extras ?: continue
             val isOngoing = (notif.flags and Notification.FLAG_ONGOING_EVENT) != 0
 
-            // 1. Chrome / Brave persistent Incognito notification check (strictly boolean flag!)
+            // 1. Browser persistent Incognito notification check (strictly boolean flag!)
             if (pkg in browserPackages && isOngoing) {
                 val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.lowercase().orEmpty()
                 val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.lowercase().orEmpty()
@@ -122,26 +183,132 @@ class MlhNotificationListener : NotificationListenerService() {
                 continue
             }
 
-            // 3. Active media playback notification title (e.g. YouTube / Spotify)
+            // 3. Notification fallback metadata only for known media players
             if (pkg in mediaPackages && (notif.category == Notification.CATEGORY_TRANSPORT || isOngoing)) {
                 val mediaTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-                if (mediaTitle.isNotBlank() && foundMedia == null) {
-                    val appLabel = when (pkg) {
-                        "com.google.android.youtube" -> "YouTube"
-                        "com.google.android.apps.youtube.music" -> "YT Music"
-                        "com.spotify.music" -> "Spotify"
-                        else -> "Media"
-                    }
-                    foundMedia = MediaSignal(title = mediaTitle.take(120), app = appLabel)
+                val mediaArtist = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+                if (mediaTitle.isNotBlank() && fallbackNotifMedia == null) {
+                    fallbackNotifMedia = RichMediaSignal(
+                        packageName = pkg,
+                        appName = appLabelFor(pkg),
+                        title = mediaTitle.take(160),
+                        channelName = mediaArtist.takeIf { it.isNotBlank() }?.take(80),
+                        isPlaying = true,
+                        source = "notification"
+                    )
                 }
             }
         }
 
         val prevCall = LiveSignalBus.notifCall.getAndSet(foundCall)
         val prevInc = LiveSignalBus.incognitoOpen.getAndSet(foundIncognito)
-        val prevMedia = LiveSignalBus.activeMedia.getAndSet(foundMedia)
+        // Store notification fallback only if MediaSession has nothing active
+        if (LiveSignalBus.mediaSession.get() == null && fallbackNotifMedia != null) {
+            LiveSignalBus.mediaSession.set(fallbackNotifMedia)
+        }
 
-        if (prevCall != foundCall || prevInc != foundIncognito || prevMedia != foundMedia) {
+        if (prevCall != foundCall || prevInc != foundIncognito) {
+            LiveSignalBus.notifyChanged()
+        }
+    }
+
+    private fun scanMediaSessions(foregroundPkg: String?) {
+        val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
+        val controllers = try {
+            msm.getActiveSessions(ComponentName(this, MlhNotificationListener::class.java))
+        } catch (_: SecurityException) {
+            return
+        } catch (_: Exception) {
+            return
+        }
+
+        val fgLow = foregroundPkg?.lowercase().orEmpty()
+        var fgSignal: RichMediaSignal? = null
+        val bgSignals = ArrayList<BgMediaSignal>()
+        val nowMs = System.currentTimeMillis()
+        val elapsedNow = SystemClock.elapsedRealtime()
+
+        for (ctrl in controllers) {
+            val pkg = ctrl.packageName?.lowercase().orEmpty()
+            if (pkg.isBlank() || isSensitive(pkg)) continue
+
+            val meta = ctrl.metadata
+            val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
+            if (title.isBlank()) continue
+
+            val artist = (meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM))
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?.take(80)
+
+            val durMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+            val durSec = if (durMs > 0L) (durMs / 1000L).toInt().coerceAtMost(86_400) else null
+
+            val pb = ctrl.playbackState
+            val pbState = pb?.state ?: PlaybackState.STATE_NONE
+            val isPlaying = pbState == PlaybackState.STATE_PLAYING
+            val isPausedOrActive =
+                isPlaying ||
+                pbState == PlaybackState.STATE_PAUSED ||
+                pbState == PlaybackState.STATE_BUFFERING
+
+            var posSec: Int? = null
+            if (pb != null && pb.position >= 0L) {
+                var posMs = pb.position
+                if (isPlaying && pb.lastPositionUpdateTime > 0L) {
+                    val delta = (elapsedNow - pb.lastPositionUpdateTime).coerceAtLeast(0L)
+                    val speed = if (pb.playbackSpeed > 0f) pb.playbackSpeed else 1f
+                    posMs += (delta * speed).toLong()
+                }
+                val rawSec = (posMs / 1000L).toInt().coerceAtLeast(0)
+                posSec = durSec?.let { rawSec.coerceAtMost(it) } ?: rawSec
+            }
+
+            val label = appLabelFor(pkg)
+            if (fgLow.isNotBlank() && pkg == fgLow && isPausedOrActive) {
+                if (fgSignal == null || isPlaying) {
+                    fgSignal = RichMediaSignal(
+                        packageName = pkg,
+                        appName = label,
+                        title = title.take(160),
+                        channelName = artist,
+                        isPlaying = isPlaying,
+                        positionSeconds = posSec,
+                        durationSeconds = durSec,
+                        source = "media_session",
+                        updatedAtMs = nowMs
+                    )
+                }
+            } else if (isPlaying && bgSignals.size < 2) {
+                bgSignals.add(
+                    BgMediaSignal(
+                        packageName = pkg,
+                        appName = label,
+                        title = title.take(160),
+                        channelName = artist,
+                        isPlaying = true,
+                        positionSeconds = posSec,
+                        durationSeconds = durSec
+                    )
+                )
+            }
+        }
+
+        val prevFg = LiveSignalBus.mediaSession.getAndSet(fgSignal)
+        val prevBg = LiveSignalBus.backgroundMediaList.getAndSet(bgSignals)
+
+        val fgChanged =
+            prevFg?.packageName != fgSignal?.packageName ||
+                prevFg?.title != fgSignal?.title ||
+                prevFg?.channelName != fgSignal?.channelName ||
+                prevFg?.isPlaying != fgSignal?.isPlaying ||
+                prevFg?.durationSeconds != fgSignal?.durationSeconds
+        val bgChanged =
+            prevBg.map { "${it.packageName}:${it.title}" } != bgSignals.map { "${it.packageName}:${it.title}" }
+
+        if (fgChanged || bgChanged) {
             LiveSignalBus.notifyChanged()
         }
     }

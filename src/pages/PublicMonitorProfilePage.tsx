@@ -862,13 +862,11 @@ export function PublicMonitorProfilePage() {
                       const laptopOnline = ls === 'online';
                       const laptopAway = ls === 'away' || ls === 'idle';
                       const mobileStatus = ms?.status ?? 'offline';
-                      const mobileActive =
-                        mobileStatus === 'active' ||
-                        mobileStatus === 'call' ||
-                        mobileStatus === 'video_call' ||
-                        mobileStatus === 'incoming_call';
+                      const mobileActive = isMobileActivelyLive(ms);
                       const mobileIdleOrLocked =
-                        mobileStatus === 'idle' || mobileStatus === 'screen_off';
+                        mobileStatus === 'idle' ||
+                        mobileStatus === 'screen_off' ||
+                        (!mobileActive && ms?.appName === 'Home Screen' && mobileStatus !== 'offline');
                       const mobileConnected = mobileActive || mobileIdleOrLocked;
 
                       const anyOnline = laptopOnline || mobileActive;
@@ -986,6 +984,7 @@ export function PublicMonitorProfilePage() {
                   report.profile.currentlyWatching)) ||
               isMobileActivelyLive(report.profile.mobileState) ||
               report.profile.mobileState?.status === 'screen_off' ||
+              Boolean(report.profile.mobileState?.mobileBackgroundMedia?.length) ||
               (report.profile.backgroundMedia && report.profile.backgroundMedia.length > 0) ? (
                 <LiveWatchingCard
                   status={report.profile.liveStatus}

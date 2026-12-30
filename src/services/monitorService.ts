@@ -54,6 +54,23 @@ export interface BrowserContextMeta {
   isPlaying?: boolean | null;
   playbackRate?: number | null;
   thumbnailUrl?: string | null;
+  channelName?: string | null;
+  browserDomain?: string | null;
+  browserName?: string | null;
+  youtubeCategoryName?: string | null;
+  classificationReason?: string | null;
+}
+
+export interface MobileBackgroundMediaItem {
+  packageName?: string | null;
+  appName: string;
+  title: string;
+  channelName?: string | null;
+  isPlaying: boolean;
+  positionSeconds?: number | null;
+  durationSeconds?: number | null;
+  videoId?: string | null;
+  thumbnailUrl?: string | null;
 }
 
 export interface MobileLiveState {
@@ -62,7 +79,7 @@ export interface MobileLiveState {
   packageName?: string | null;
   category?: string | null;
   sourceBucket?: 'mobile_study' | 'mobile_other';
-  classification?: 'study' | 'distraction' | 'other';
+  classification?: 'study' | 'entertainment' | 'shorts' | 'distraction' | 'other';
   callType?: 'voice' | 'video' | 'incoming' | null;
   callApp?: string | null;
   callLabel?: string | null;
@@ -70,6 +87,18 @@ export interface MobileLiveState {
   activeMediaTitle?: string | null;
   activeMediaApp?: string | null;
   currentDomain?: string | null;
+  browserUrl?: string | null;
+  videoId?: string | null;
+  thumbnailUrl?: string | null;
+  title?: string | null;
+  channelName?: string | null;
+  isShort?: boolean;
+  youtubeCategoryName?: string | null;
+  classificationReason?: string | null;
+  isPlaying?: boolean | null;
+  positionSeconds?: number | null;
+  durationSeconds?: number | null;
+  mobileBackgroundMedia?: MobileBackgroundMediaItem[];
   screenOn: boolean;
   usageAccessGranted?: boolean | null;
   notificationAccessGranted?: boolean | null;
@@ -93,6 +122,17 @@ export interface MobileActivityLogView {
   isShort: boolean;
   isCall: boolean;
   lastWatchedAt: string;
+  videoId?: string | null;
+  thumbnailUrl?: string | null;
+  url?: string | null;
+  title?: string | null;
+  channelName?: string | null;
+  browserDomain?: string | null;
+  browserName?: string | null;
+  youtubeCategoryName?: string | null;
+  classificationReason?: string | null;
+  durationSeconds?: number | null;
+  isPlaying?: boolean | null;
 }
 
 export interface MobileActivityData {
