@@ -10,6 +10,7 @@ const apiUrlInput = document.getElementById('apiUrlInput');
 const setupError = document.getElementById('setupError');
 const connectBtn = document.getElementById('connectBtn');
 const handleText = document.getElementById('handleText');
+const statePill = document.getElementById('statePill');
 const lastSyncText = document.getElementById('lastSyncText');
 const lastVideoRow = document.getElementById('lastVideoRow');
 const lastTitleText = document.getElementById('lastTitleText');
@@ -38,36 +39,42 @@ async function render() {
     'connectedHandle',
     'lastSyncedAt',
     'lastTitle',
+    'lastDomain',
+    'lastBucketLabel',
     'lastClassification',
     'lastCategoryName',
+    'idleState',
     'lastError',
   ]);
 
   const base = data.apiBaseUrl || DEFAULT_API_BASE;
   apiUrlInput.value = base;
-  openMonitorLink.href = `${base.replace(/\/+$/, '')}/u/${encodeURIComponent(data.connectedHandle || '')}`;
-  if (!data.connectedHandle) {
-    openMonitorLink.href = `${base.replace(/\/+$/, '')}/monitor`;
-  }
+  openMonitorLink.href = data.connectedHandle
+    ? `${base.replace(/\/+$/, '')}/u/${encodeURIComponent(data.connectedHandle)}`
+    : `${base.replace(/\/+$/, '')}/monitor`;
 
   if (data.extToken && data.connectedHandle) {
     setupView.classList.add('hidden');
     connectedView.classList.remove('hidden');
-    statusDot.classList.add('connected');
+    const isIdle = data.idleState && data.idleState !== 'active';
+    statusDot.classList.toggle('connected', !isIdle);
+    statePill.textContent = isIdle ? 'Idle' : 'Active';
     handleText.textContent = `@${data.connectedHandle}`;
     lastSyncText.textContent = formatRelTime(data.lastSyncedAt);
 
-    if (data.lastTitle) {
+    if (data.lastTitle || data.lastBucketLabel) {
       lastVideoRow.classList.remove('hidden');
-      lastTitleText.textContent = data.lastTitle;
+      lastTitleText.textContent = data.lastTitle || data.lastDomain || data.lastBucketLabel;
       const cls =
-        data.lastClassification === 'study' ||
-        data.lastClassification === 'shorts' ||
-        data.lastClassification === 'entertainment'
-          ? data.lastClassification
-          : 'entertainment';
+        data.lastClassification === 'study'
+          ? 'study'
+          : data.lastClassification === 'shorts'
+            ? 'shorts'
+            : data.lastClassification === 'entertainment' || data.lastClassification === 'distraction'
+              ? 'entertainment'
+              : 'entertainment';
       classBadge.className = `badge ${cls}`;
-      classBadge.textContent = cls === 'shorts' ? 'Short' : cls === 'study' ? 'Study' : 'Entertainment';
+      classBadge.textContent = data.lastBucketLabel || cls;
       catBadge.textContent = data.lastCategoryName || '';
     } else {
       lastVideoRow.classList.add('hidden');

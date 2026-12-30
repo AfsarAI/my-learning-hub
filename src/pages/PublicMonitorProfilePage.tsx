@@ -12,6 +12,7 @@ import {
   EyeOff,
   Flame,
   GitBranch,
+  Globe,
   GraduationCap,
   Loader2,
   Lock,
@@ -22,7 +23,6 @@ import {
   Sun,
   Target,
   TrendingUp,
-  Tv,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
@@ -35,10 +35,10 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { BrowserActivityTab } from '../components/monitor/BrowserActivityTab';
 import { CodingStatsTab } from '../components/monitor/CodingStatsTab';
 import { LiveWatchingCard } from '../components/monitor/LiveWatchingCard';
 import { StudyHeatmap, type ActivityHeatmapDatum } from '../components/monitor/StudyHeatmap';
-import { YouTubeActivityTab } from '../components/monitor/YouTubeActivityTab';
 import { useAuth } from '../context/AuthContext';
 import { requestGoogleIdentityToken } from '../services/googleAuthService';
 import {
@@ -290,8 +290,8 @@ export function PublicMonitorProfilePage() {
           };
         });
 
-        // Silently refresh full report (KPIs, Subject Breakdown, Lecture Log, YouTube tab) when state changes meaningfully
-        const sig = `${live.currentlyWatching?.source ?? ''}|${live.currentlyWatching?.videoId ?? ''}|${live.lecturesCountToday}|${live.completedCountToday}|${Math.floor(live.totalSecondsToday / 15)}|${Math.floor((live.ytDistractionSecondsToday ?? 0) / 15)}`;
+        // Silently refresh full report when state changes meaningfully
+        const sig = `${live.currentlyWatching?.source ?? ''}|${live.currentlyWatching?.pageKey ?? live.currentlyWatching?.videoId ?? ''}|${live.lecturesCountToday}|${live.completedCountToday}|${Math.floor(live.totalSecondsToday / 15)}|${Math.floor((live.ytDistractionSecondsToday ?? 0) / 15)}|${Math.floor((live.browserDistractionSecondsToday ?? 0) / 15)}`;
         if (lastLiveSigRef.current && sig !== lastLiveSigRef.current) {
           void loadReport({ silent: true });
         }
@@ -869,13 +869,14 @@ export function PublicMonitorProfilePage() {
                   }`}
                   style={activeTab === 'youtube' ? undefined : { color: 'var(--text-secondary)' }}
                 >
-                  <Tv className="h-3.5 w-3.5" />
-                  YouTube.com
+                  <Globe className="h-3.5 w-3.5" />
+                  Browser &amp; YouTube
                   {(report.profile.liveStatus === 'watching' || report.profile.liveStatus === 'paused') &&
-                    report.profile.currentlyWatching?.source === 'youtube_com' && (
+                    (report.profile.currentlyWatching?.source === 'youtube_com' ||
+                      report.profile.currentlyWatching?.source === 'browser') && (
                       <span
                         className="live-dot-blink h-1.5 w-1.5 rounded-full bg-red-500"
-                        aria-label="Live on YouTube.com"
+                        aria-label="Live in browser"
                       />
                     )}
                 </button>
@@ -1139,6 +1140,77 @@ export function PublicMonitorProfilePage() {
                   </div>
                 </section>
 
+                {/* Time by Source (Explicit Per-Platform Study Breakdown) */}
+                {report.kpis.sourceBreakdown && (() => {
+                  const sb = report.kpis.sourceBreakdown;
+                  const sources = [
+                    { key: 'hub', label: 'My Learning Hub', secs: sb.hubSeconds, color: 'bg-rose-500', text: 'text-rose-500' },
+                    { key: 'iitm', label: 'IITM BS Portal', secs: sb.iitmSeconds, color: 'bg-indigo-500', text: 'text-indigo-400' },
+                    { key: 'leetcode', label: 'LeetCode & Coding', secs: sb.leetcodeSeconds + sb.codingOtherSeconds, color: 'bg-emerald-500', text: 'text-emerald-500' },
+                    { key: 'github', label: 'GitHub', secs: sb.githubSeconds, color: 'bg-violet-500', text: 'text-violet-400' },
+                    { key: 'chatgpt', label: 'ChatGPT', secs: sb.chatgptSeconds, color: 'bg-teal-500', text: 'text-teal-400' },
+                    { key: 'gemini', label: 'Gemini', secs: sb.geminiSeconds, color: 'bg-sky-500', text: 'text-sky-400' },
+                    { key: 'other_ai', label: 'Other AI & Docs', secs: sb.otherAiSeconds + sb.docsResearchSeconds, color: 'bg-cyan-500', text: 'text-cyan-400' },
+                    { key: 'yt_study', label: 'YouTube Study', secs: sb.ytStudySeconds, color: 'bg-green-500', text: 'text-green-500' },
+                  ];
+                  const activeSources = sources.filter((s) => s.secs > 0);
+                  const totalStudy = Math.max(1, sb.totalStudySeconds);
+                  return (
+                    <section className="surface-card rounded-2xl p-5 space-y-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h2 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                            Time by Source (Study Breakdown)
+                          </h2>
+                          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                            Per-platform productive study time counted toward your daily goal
+                          </p>
+                        </div>
+                        <span className="font-mono-stats text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                          {formatWatchDuration(sb.totalStudySeconds)} total study
+                        </span>
+                      </div>
+
+                      {activeSources.length > 0 && (
+                        <div className="flex h-3 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--bg-canvas)' }}>
+                          {activeSources.map((s) => (
+                            <div
+                              key={s.key}
+                              className={`h-full ${s.color}`}
+                              style={{ width: `${Math.max(2, Math.round((s.secs / totalStudy) * 100))}%` }}
+                              title={`${s.label}: ${formatWatchDuration(s.secs)}`}
+                            />
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        {sources.map((s) => (
+                          <div
+                            key={s.key}
+                            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${s.secs > 0 ? '' : 'opacity-55'}`}
+                            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span className={`h-2 w-2 shrink-0 rounded-full ${s.color}`} />
+                              <span className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
+                                {s.label}
+                              </span>
+                            </span>
+                            <span className={`font-mono-stats shrink-0 font-semibold ${s.secs > 0 ? s.text : ''}`} style={s.secs > 0 ? undefined : { color: 'var(--text-muted)' }}>
+                              {formatWatchDuration(s.secs)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        Songs, Shorts, and social/entertainment sites are tracked in the <strong>Browser &amp; YouTube</strong> tab and excluded from Study Hours.
+                      </p>
+                    </section>
+                  );
+                })()}
+
                 {/* Study Consistency Heatmap */}
                 <section
                   data-testid="study-heatmap-section"
@@ -1157,7 +1229,7 @@ export function PublicMonitorProfilePage() {
                   </div>
                   <StudyHeatmap data={studyHeatmapData} weeks={20} accent="study" unitLabel="m studied" />
                   <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    Includes My Learning Hub lectures and educational YouTube.com videos only. Entertainment, songs, and Shorts are tracked separately in the <strong>YouTube.com</strong> tab and excluded from study hours.
+                    Includes My Learning Hub, IITM BS Portal, coding judges, GitHub, AI tools, docs/research, and YouTube Study. Entertainment, songs, Shorts, and distractions are excluded.
                   </p>
                 </section>
 
@@ -1273,10 +1345,10 @@ export function PublicMonitorProfilePage() {
               </div>
             )}
 
-            {/* YOUTUBE.COM ACCOUNTABILITY TAB */}
+            {/* BROWSER & YOUTUBE.COM ACCOUNTABILITY TAB */}
             {activeTab === 'youtube' && (
-              <YouTubeActivityTab
-                data={report.youtubeActivity}
+              <BrowserActivityTab
+                data={report.browserActivity}
                 shareLectureTitles={report.profile.shareLectureTitles}
                 isOwner={report.access.isOwner}
               />

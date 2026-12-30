@@ -1,14 +1,62 @@
 export type LiveStatus = 'watching' | 'paused' | 'idle' | 'offline';
-export type WatchSource = 'learning_hub' | 'youtube_com';
+export type WatchSource = 'learning_hub' | 'youtube_com' | 'browser';
 export type VideoClassification = 'study' | 'entertainment' | 'shorts';
+export type BrowserSourceBucket =
+  | 'iitm'
+  | 'leetcode'
+  | 'github'
+  | 'chatgpt'
+  | 'gemini'
+  | 'other_ai'
+  | 'coding_other'
+  | 'docs_research'
+  | 'distraction'
+  | 'other';
 export type MonitorRange = 'today' | 'yesterday' | '7d' | '30d' | 'date';
+
+export interface BrowserContextMeta {
+  activityType?: 'lecture' | 'assignment' | 'quiz' | 'problem' | 'repo' | 'page';
+  courseName?: string | null;
+  difficulty?: 'Easy' | 'Medium' | 'Hard' | null;
+  repo?: string | null;
+  section?: string | null;
+  videoId?: string | null;
+  positionSeconds?: number | null;
+  durationSeconds?: number | null;
+  isPlaying?: boolean | null;
+  playbackRate?: number | null;
+  thumbnailUrl?: string | null;
+}
+
+export interface SourceBreakdownData {
+  hubSeconds: number;
+  iitmSeconds: number;
+  leetcodeSeconds: number;
+  githubSeconds: number;
+  chatgptSeconds: number;
+  geminiSeconds: number;
+  otherAiSeconds: number;
+  codingOtherSeconds: number;
+  docsResearchSeconds: number;
+  ytStudySeconds: number;
+  ytEntertainmentSeconds: number;
+  ytShortsSeconds: number;
+  distractionSeconds: number;
+  otherSeconds: number;
+  totalStudySeconds: number;
+  totalTrackedSeconds: number;
+}
 
 export interface CurrentlyWatchingInfo {
   source?: WatchSource;
-  classification?: VideoClassification;
+  sourceBucket?: BrowserSourceBucket | 'hub' | 'yt_study' | 'yt_entertainment' | 'yt_shorts';
+  classification?: VideoClassification | 'distraction' | 'other';
   isShort?: boolean;
   youtubeCategoryName?: string | null;
   classificationReason?: string | null;
+  domain?: string | null;
+  pageKey?: string | null;
+  contextMeta?: BrowserContextMeta | null;
   url?: string | null;
   videoId: string;
   title: string;
@@ -128,6 +176,8 @@ export interface MonitorLiveResponse {
   ytStudySecondsToday?: number;
   ytDistractionSecondsToday?: number;
   ytShortsCountToday?: number;
+  browserDistractionSecondsToday?: number;
+  sourceBreakdownToday?: SourceBreakdownData;
   totalMinutesToday: number;
   lecturesCountToday: number;
   completedCountToday: number;
@@ -290,6 +340,58 @@ export interface YouTubeActivityData {
   logs: YouTubeActivityLogView[];
 }
 
+export interface BrowserActivityLogView {
+  id: string;
+  studyDate: string;
+  sourceKind: 'youtube_com' | 'browser';
+  sourceBucket: BrowserSourceBucket | 'yt_study' | 'yt_entertainment' | 'yt_shorts';
+  classification: 'study' | 'entertainment' | 'shorts' | 'distraction' | 'other';
+  domain: string;
+  title: string;
+  channelOrMeta: string | null;
+  thumbnailUrl: string | null;
+  url: string | null;
+  isShort: boolean;
+  contextBadge: string | null;
+  secondsWatched: number;
+  minutesWatched: number;
+  durationSeconds: number | null;
+  lastWatchedAt: string;
+}
+
+export interface BrowserActivityData {
+  extConnected: boolean;
+  extLastConnectedAt: string | null;
+  retentionDays: number;
+  summary: {
+    totalSeconds: number;
+    studySeconds: number;
+    distractionSeconds: number;
+    shortsSeconds: number;
+    otherSeconds: number;
+    totalItems: number;
+    studyItems: number;
+    distractionItems: number;
+    shortsCount: number;
+    otherItems: number;
+  };
+  topSites: Array<{
+    domain: string;
+    sourceBucket: string;
+    classification: string;
+    seconds: number;
+    items: number;
+  }>;
+  dailyBreakdown: Array<{
+    date: string;
+    studyMinutes: number;
+    distractionMinutes: number;
+    shortsMinutes: number;
+    otherMinutes: number;
+  }>;
+  logs: BrowserActivityLogView[];
+}
+
 export interface QuizLogView {
   id: string;
   studyDate: string;
@@ -346,6 +448,7 @@ export interface MonitorViewResponse {
       youtubeStudySeconds: number;
       totalStudySeconds: number;
     };
+    sourceBreakdown?: SourceBreakdownData;
   };
   subjectBreakdown: Array<{
     subject: string;
@@ -361,6 +464,7 @@ export interface MonitorViewResponse {
   }>;
   heatmap: Record<string, { minutes: number; lectures: number; completed: number }>;
   lectureLogs: LectureLogView[];
+  browserActivity?: BrowserActivityData;
   youtubeActivity?: YouTubeActivityData;
   quizLogs: QuizLogView[];
   coding: {

@@ -840,10 +840,10 @@ export function MonitorHubPage() {
                   <Puzzle className="h-4 w-4 text-rose-500 shrink-0" />
                   <div>
                     <h2 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                      YouTube.com Companion Extension
+                      Browser &amp; YouTube Companion Extension (v2.0)
                     </h2>
                     <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                      Streams live youtube.com videos, songs, and Shorts into your private report transparently.
+                      Always-on monitor for YouTube, IITM BS Portal (with lecture iframes), LeetCode, GitHub, ChatGPT, Gemini &amp; distractions.
                     </p>
                   </div>
                 </div>
@@ -940,6 +940,12 @@ export function MonitorHubPage() {
                     )}
                   </div>
 
+                  <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    <strong>Upgrading from v1?</strong> Just click <strong>Reload (↻)</strong> in <code className="font-mono">brave://extensions</code> or <code className="font-mono">chrome://extensions</code> — your token stays connected!
+                  </p>
+                  <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    Privacy: skips Incognito tabs, banking/UPI, Gmail, password managers, My Learning Hub itself, and chat prompt text.
+                  </p>
                   <ol className="list-decimal space-y-1 pl-4 text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                     <li>
                       Open <code className="font-mono">chrome://extensions</code> or <code className="font-mono">brave://extensions</code> and enable <strong>Developer mode</strong>.

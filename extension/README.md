@@ -1,16 +1,22 @@
-# My Learning Hub — YouTube.com Monitor Companion (MV3)
+# My Learning Hub — Study & Browser Monitor Extension (MV3 v2.0)
 
-Lightweight zero-build Chrome/Brave extension that streams **100% of direct `youtube.com` watch activity** (lectures, research, songs/entertainment, and YouTube Shorts) to your private **My Learning Hub** Study Monitor (`/u/:handle`).
+Lightweight, zero-build Chrome/Brave extension that automatically tracks study and accountability activity across **YouTube.com, IITM BS Portal (including embedded lecture iframes!), LeetCode, GitHub, ChatGPT, Gemini, Docs/Research, and distraction sites** — even when My Learning Hub is closed.
 
-## Quick Setup (4 Steps)
+## Upgrading from v1.0 → v2.0
 
-1. Open **`/monitor`** inside [My Learning Hub](https://my-learning-hub-steel.vercel.app/monitor), scroll to **YouTube.com Companion Extension**, and click **Generate Sync Token** (copy it immediately — shown only once).
-2. In Chrome or Brave, open `chrome://extensions` (or `brave://extensions`) and toggle **Developer mode** ON (top right).
+1. Open `brave://extensions` or `chrome://extensions`.
+2. Click the **Reload (↻)** button on **My Learning Hub — Study & Browser Monitor**.
+3. Your existing `mlh_ext_...` Sync Token stays connected — zero re-pairing required!
+
+## First-Time Setup
+
+1. Open `https://my-learning-hub-steel.vercel.app/monitor`, scroll to **Browser & YouTube Companion Extension (v2.0)**, and click **Generate Sync Token**.
+2. Open `chrome://extensions` or `brave://extensions` and enable **Developer mode**.
 3. Click **Load unpacked** and select this `extension/` folder.
-4. Click the extension icon in your toolbar, paste the `mlh_ext_...` Sync Token, and click **Connect & Verify**.
+4. Click the extension icon, paste your `mlh_ext_...` token, and click **Connect & Verify**.
 
-## Privacy & Accountability Design
+## Privacy & Idle Protection
 
-- **Zero Filtering / Honest Tracking:** Tracks videos, music, vlogs, gaming, and YouTube Shorts with no hiding toggles.
-- **Smart Source Separation:** Server classifies each video using YouTube Data API v3 categories + caching (`video_classification_cache`). Only educational/research videos count toward official Study Hours and the Study Consistency Heatmap; songs, entertainment, and Shorts stay separated in the **YouTube.com** tab.
-- **Instant Revoke:** Revoke or regenerate your token anytime from `/monitor`.
+- **Skips automatically:** Incognito tabs, `chrome://`/`brave://` pages, `my-learning-hub-steel.vercel.app` (tracked natively), `accounts.google.com`, `mail.google.com`, password managers, and banking/UPI domains.
+- **No chat/code scraping:** On ChatGPT/Gemini/LeetCode, only tab/problem metadata (title + difficulty pill) is read — never prompt text, messages, or source code.
+- **Idle protection:** Automatically pauses study-time accumulation after 2 minutes of inactivity unless a lecture/video is actively playing.

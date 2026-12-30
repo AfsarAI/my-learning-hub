@@ -1,4 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { runRollingRetention } from '../_lib/monitor/retention.js';
 import { isMonitorConfigured, pingSupabase } from '../_lib/monitor/supabase.js';
 import { sendJsonError } from '../_lib/security.js';
 
@@ -34,9 +35,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
   try {
     await pingSupabase();
+    let retention: Awaited<ReturnType<typeof runRollingRetention>> | null = null;
+    try {
+      retention = await runRollingRetention();
+    } catch {
+      // Keep-alive remains healthy even if optional retention pass hits a transient error
+    }
     res.status(200).json({
       ok: true,
       configured: true,
+      retention,
       timestamp: new Date().toISOString(),
     });
   } catch (err) {

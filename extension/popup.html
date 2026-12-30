@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Study Monitor Companion</title>
+    <title>Study &amp; Browser Monitor</title>
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
@@ -13,7 +13,7 @@
           <img src="icons/icon48.png" alt="" class="logo" />
           <div>
             <h1>My Learning Hub</h1>
-            <p class="subtitle">YouTube.com Monitor Companion</p>
+            <p class="subtitle">Study &amp; Browser Monitor v2.0</p>
           </div>
         </div>
         <span id="statusDot" class="dot" aria-hidden="true"></span>
@@ -21,7 +21,7 @@
 
       <section id="setupView" class="card hidden">
         <p class="hint">
-          Paste the personal Sync Token generated from <strong>/monitor</strong> in My Learning Hub to connect full YouTube.com accountability tracking.
+          Paste the Sync Token from <strong>/monitor</strong> to enable always-on study &amp; accountability tracking across YouTube, IITM Portal, LeetCode, GitHub, AI tools &amp; distractions.
         </p>
 
         <label class="field">
@@ -45,7 +45,7 @@
             <p class="label">Connected Profile</p>
             <p id="handleText" class="handle">@—</p>
           </div>
-          <span class="pill-live">Tracking Active</span>
+          <span id="statePill" class="pill-live">Active</span>
         </div>
 
         <div class="meta-box">
@@ -54,7 +54,7 @@
             <span id="lastSyncText" class="mono">Waiting...</span>
           </div>
           <div id="lastVideoRow" class="last-video hidden">
-            <p class="muted small">Last Tracked Video</p>
+            <p class="muted small">Currently Tracked</p>
             <p id="lastTitleText" class="video-title"></p>
             <div class="badges">
               <span id="classBadge" class="badge"></span>
@@ -67,13 +67,13 @@
 
         <div class="actions">
           <a id="openMonitorLink" href="https://my-learning-hub-steel.vercel.app/monitor" target="_blank" rel="noopener noreferrer" class="btn-secondary">
-            Open Monitor
+            Open Report
           </a>
           <button id="disconnectBtn" class="btn-danger" type="button">Disconnect</button>
         </div>
 
         <p class="footnote">
-          All youtube.com watch activity (lectures, research, entertainment &amp; Shorts) is synced transparently for accountability.
+          Skips Incognito, banking, mail, password pages, and chat prompt contents.
         </p>
       </section>
     </main>

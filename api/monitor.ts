@@ -24,8 +24,12 @@ import {
   SupabaseRequestError,
   supabaseRest,
 } from './_lib/monitor/supabase.js';
+import { classifyBrowserSite } from './_lib/monitor/siteClassifier.js';
 import type {
   AuthorizedViewerRow,
+  BrowserActivityContextMeta,
+  BrowserActivityLogRow,
+  BrowserSourceBucket,
   CurrentlyWatchingPayload,
   DailyActivityLogRow,
   ExternalPlatformSnapshotRow,
@@ -33,6 +37,7 @@ import type {
   LiveStatus,
   MonitoredProfileRow,
   QuizLogRow,
+  SourceBreakdownSeconds,
   VerifiedGoogleUser,
   YouTubeActivityLogRow,
 } from './_lib/monitor/types.js';
@@ -117,25 +122,57 @@ function buildSafeCurrentlyWatching(
   const sessionStartedAt = cw.sessionStartedAt || cw.startedAt || profile.last_active_at || new Date().toISOString();
   const syncedAt = cw.syncedAt || profile.last_active_at || new Date().toISOString();
 
-  const source = cw.source === 'youtube_com' ? 'youtube_com' : 'learning_hub';
+  const source =
+    cw.source === 'youtube_com'
+      ? 'youtube_com'
+      : cw.source === 'browser'
+        ? 'browser'
+        : 'learning_hub';
   const classification =
-    cw.classification === 'shorts' || cw.classification === 'entertainment' || cw.classification === 'study'
+    cw.classification === 'shorts' ||
+    cw.classification === 'entertainment' ||
+    cw.classification === 'study' ||
+    cw.classification === 'distraction' ||
+    cw.classification === 'other'
       ? cw.classification
       : cw.isShort
         ? 'shorts'
         : 'study';
   const isShort = Boolean(cw.isShort || classification === 'shorts');
+  const sourceBucket = cw.sourceBucket ?? (source === 'learning_hub' ? 'hub' : source === 'youtube_com' ? (isShort ? 'yt_shorts' : classification === 'study' ? 'yt_study' : 'yt_entertainment') : 'other');
 
   if (!showTitles) {
+    const maskedTitle =
+      source === 'youtube_com'
+        ? isShort
+          ? 'YouTube Short'
+          : 'YouTube Video'
+        : source === 'browser'
+          ? cw.domain || 'Browser Activity'
+          : 'Study Session in Progress';
     return {
       source,
+      sourceBucket,
       classification,
       isShort,
       youtubeCategoryName: cw.youtubeCategoryName ?? null,
       classificationReason: cw.classificationReason ?? null,
+      domain: cw.domain ?? null,
+      pageKey: null,
+      contextMeta: cw.contextMeta
+        ? {
+            activityType: cw.contextMeta.activityType,
+            difficulty: cw.contextMeta.difficulty,
+            section: cw.contextMeta.section,
+            positionSeconds: cw.contextMeta.positionSeconds,
+            durationSeconds: cw.contextMeta.durationSeconds,
+            isPlaying: cw.contextMeta.isPlaying,
+            playbackRate: cw.contextMeta.playbackRate,
+          }
+        : null,
       url: null,
       videoId: '',
-      title: source === 'youtube_com' ? (isShort ? 'YouTube Short' : 'YouTube Video') : 'Study Session in Progress',
+      title: maskedTitle,
       channelName: null,
       subjectName: cw.subjectName ?? null,
       playlistTitle: null,
@@ -152,10 +189,14 @@ function buildSafeCurrentlyWatching(
 
   return {
     source,
+    sourceBucket,
     classification,
     isShort,
     youtubeCategoryName: cw.youtubeCategoryName ?? null,
     classificationReason: cw.classificationReason ?? null,
+    domain: cw.domain ?? null,
+    pageKey: cw.pageKey ?? null,
+    contextMeta: cw.contextMeta ?? null,
     url: cw.url ?? null,
     videoId: cw.videoId,
     title: cw.title,
@@ -402,7 +443,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
   const action = readQuery(req, 'action');
   const method = (req.method ?? 'GET').toUpperCase();
-  const isExtAction = action === 'ext-heartbeat' || action === 'ext-verify';
+  const isExtAction =
+    action === 'ext-heartbeat' ||
+    action === 'ext-browser-heartbeat' ||
+    action === 'ext-verify';
 
   if (isExtAction && (method === 'OPTIONS' || isExtensionOrigin(req))) {
     applyExtensionCors(req, res);
@@ -756,7 +800,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
       // Guard against stale unmount/offline requests from a previously opened video or different source!
       const isDifferentSource =
-        profile.currently_watching?.source === 'youtube_com';
+        profile.currently_watching?.source === 'youtube_com' ||
+        profile.currently_watching?.source === 'browser';
       if (
         (liveStatus === 'offline' || liveStatus === 'idle') &&
         ((body.ifVideoIdMatches === true &&
@@ -790,6 +835,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
             currentlyWatching = {
               source: 'learning_hub',
+              sourceBucket: 'hub',
               classification: 'study',
               isShort: false,
               youtubeCategoryName: null,
@@ -1453,6 +1499,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
           currentlyWatching = {
             source: 'youtube_com',
+            sourceBucket:
+              effectiveClassification === 'study'
+                ? 'yt_study'
+                : effectiveClassification === 'shorts' || isShort
+                  ? 'yt_shorts'
+                  : 'yt_entertainment',
             classification: effectiveClassification,
             isShort,
             youtubeCategoryName: effectiveCategoryName,
@@ -1566,6 +1618,213 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         classification: effectiveClassification,
         youtubeCategoryName: effectiveCategoryName,
         classificationReason: effectiveReason,
+      });
+      return;
+    }
+
+    // ── POST ?action=ext-browser-heartbeat (Generalized MV3 Browser Monitor) ──
+    if (action === 'ext-browser-heartbeat') {
+      if (method !== 'POST') {
+        res.setHeader('Allow', 'POST');
+        sendJsonError(res, 405, 'METHOD_NOT_ALLOWED', 'Use POST for action=ext-browser-heartbeat.');
+        return;
+      }
+      const rawToken = extractExtensionToken(req);
+      if (!rawToken) {
+        sendJsonError(res, 401, 'INVALID_EXT_TOKEN', 'Valid extension sync token required.');
+        return;
+      }
+      const profile = await getProfileByExtensionToken(rawToken);
+      if (!profile) {
+        sendJsonError(res, 401, 'INVALID_EXT_TOKEN', 'Sync token is invalid or has been revoked.');
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      if (!profile.monitoring_enabled) {
+        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: { ext_last_connected_at: nowIso },
+        });
+        res.status(200).json({ ok: true, skipped: true, serverNow: nowIso });
+        return;
+      }
+
+      const body = parseJsonBody(req);
+      const rawStatus = typeof body.liveStatus === 'string' ? body.liveStatus : 'active';
+      const liveStatus: LiveStatus =
+        rawStatus === 'offline'
+          ? 'offline'
+          : rawStatus === 'idle'
+            ? 'idle'
+            : rawStatus === 'paused'
+              ? 'paused'
+              : 'watching';
+
+      const rawUrl = typeof body.url === 'string' ? body.url : '';
+      const rawTitle = sanitizeText(body.title, 200) ?? '';
+      const incomingMeta =
+        body.contextMeta && typeof body.contextMeta === 'object'
+          ? (body.contextMeta as Partial<BrowserActivityContextMeta>)
+          : undefined;
+
+      const cls = classifyBrowserSite({
+        url: rawUrl,
+        title: rawTitle,
+        contextMeta: incomingMeta,
+      });
+
+      // Server-side privacy/self-exclusion double check
+      if (cls.excluded) {
+        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: { ext_last_connected_at: nowIso },
+        });
+        res.status(200).json({
+          ok: true,
+          excluded: true,
+          reason: cls.excludeReason,
+          serverNow: nowIso,
+        });
+        return;
+      }
+
+      const currentSrc = profile.currently_watching?.source;
+      const currentPageKey = profile.currently_watching?.pageKey;
+      const skipClear =
+        (liveStatus === 'offline' || liveStatus === 'idle') &&
+        (currentSrc !== 'browser' ||
+          (body.ifPageKeyMatches === true &&
+            Boolean(currentPageKey) &&
+            currentPageKey !== cls.pageKey));
+
+      if (skipClear) {
+        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: { ext_last_connected_at: nowIso },
+        });
+      } else {
+        let currentlyWatching: CurrentlyWatchingPayload | null = null;
+        if (liveStatus === 'watching' || liveStatus === 'paused') {
+          const sessionStarted =
+            typeof body.sessionStartedAt === 'string' && !Number.isNaN(Date.parse(body.sessionStartedAt))
+              ? body.sessionStartedAt
+              : nowIso;
+          const pos = cls.contextMeta.positionSeconds ?? 0;
+          const dur = cls.contextMeta.durationSeconds ?? null;
+          const rate = cls.contextMeta.playbackRate ?? 1;
+          const isPlaying =
+            cls.contextMeta.videoId
+              ? liveStatus === 'watching' && cls.contextMeta.isPlaying !== false
+              : liveStatus === 'watching';
+
+          currentlyWatching = {
+            source: 'browser',
+            sourceBucket: cls.sourceBucket,
+            classification: cls.classification,
+            isShort: false,
+            youtubeCategoryName: null,
+            classificationReason: cls.contextMeta.section || cls.sourceBucket,
+            domain: cls.domain,
+            pageKey: cls.pageKey,
+            contextMeta: cls.contextMeta,
+            url: cls.sanitizedUrl,
+            videoId: cls.contextMeta.videoId ?? '',
+            title: cls.safeTitle,
+            channelName: cls.contextMeta.courseName || cls.contextMeta.repo || cls.domain,
+            subjectName: cls.contextMeta.section || cls.domain,
+            playlistTitle: null,
+            thumbnailUrl: cls.contextMeta.thumbnailUrl ?? null,
+            positionSeconds: pos,
+            durationSeconds: dur,
+            isPlaying,
+            playbackRate: rate,
+            sessionStartedAt: sessionStarted,
+            startedAt: sessionStarted,
+            syncedAt: nowIso,
+          };
+        }
+
+        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: {
+            live_status: liveStatus,
+            currently_watching: currentlyWatching,
+            last_active_at: nowIso,
+            ext_last_connected_at: nowIso,
+          },
+        });
+      }
+
+      // Accumulate active watch time in browser_activity_logs
+      const studyDate = isValidDateKey(body.studyDate)
+        ? body.studyDate
+        : getClientTodayKey(Number(body.tzOffset) || -330);
+      const rawSecDelta = Number(body.secondsDelta ?? 0);
+      const secondsDelta =
+        Number.isFinite(rawSecDelta) && rawSecDelta > 0
+          ? Math.min(1800, Math.round(rawSecDelta))
+          : 0;
+
+      const existingRows = await supabaseRest<BrowserActivityLogRow[]>(
+        `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&page_key=eq.${encodeURIComponent(cls.pageKey)}&select=id,seconds_watched,minutes_watched,context_meta&limit=1`
+      );
+      const existingLog = existingRows[0];
+
+      if (existingLog) {
+        const prevSecs = Math.max(existingLog.seconds_watched ?? 0, (existingLog.minutes_watched ?? 0) * 60);
+        const nextSecs = prevSecs + secondsDelta;
+        const nextMins = secondsToDisplayMinutes(nextSecs, existingLog.minutes_watched ?? 0);
+
+        await supabaseRest(`browser_activity_logs?id=eq.${encodeURIComponent(existingLog.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: {
+            domain: cls.domain,
+            source_bucket: cls.sourceBucket,
+            classification: cls.classification,
+            title: cls.safeTitle,
+            url: cls.sanitizedUrl,
+            context_meta: { ...(existingLog.context_meta ?? {}), ...cls.contextMeta },
+            seconds_watched: nextSecs,
+            minutes_watched: nextMins,
+            last_watched_at: nowIso,
+          },
+        });
+      } else {
+        const nextMins = secondsToDisplayMinutes(secondsDelta, 0);
+        await supabaseRest('browser_activity_logs', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: {
+            profile_id: profile.id,
+            study_date: studyDate,
+            page_key: cls.pageKey,
+            domain: cls.domain,
+            source_bucket: cls.sourceBucket,
+            classification: cls.classification,
+            title: cls.safeTitle,
+            url: cls.sanitizedUrl,
+            context_meta: cls.contextMeta,
+            seconds_watched: secondsDelta,
+            minutes_watched: nextMins,
+            started_at: nowIso,
+            last_watched_at: nowIso,
+          },
+        });
+      }
+
+      res.status(200).json({
+        ok: true,
+        serverNow: nowIso,
+        sourceBucket: cls.sourceBucket,
+        classification: cls.classification,
+        pageKey: cls.pageKey,
+        title: cls.safeTitle,
       });
       return;
     }
@@ -1713,7 +1972,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
       const tzRaw = Number(readQuery(req, 'tzOffset'));
       const todayKey = getClientTodayKey(Number.isFinite(tzRaw) ? tzRaw : -330);
-      const [todayLogs, todayActivity, todayYtLogs] = await Promise.all([
+      const [todayLogs, todayActivity, todayYtLogs, todayBrowserLogs] = await Promise.all([
         supabaseRest<
           Array<{
             id: string;
@@ -1725,13 +1984,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         >(
           `lecture_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${todayKey}&select=id,seconds_watched,minutes_watched,completed,last_watched_at`
         ),
-        supabaseRest<Array<Pick<DailyActivityLogRow, 'minutes_watched' | 'lessons_completed'>>>(
-          `daily_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${todayKey}&select=minutes_watched,lessons_completed&limit=1`
+        supabaseRest<Array<Pick<DailyActivityLogRow, 'minutes_watched' | 'lessons_completed' | 'source_breakdown'>>>(
+          `daily_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${todayKey}&select=minutes_watched,lessons_completed,source_breakdown&limit=1`
         ),
         supabaseRest<
           Array<Pick<YouTubeActivityLogRow, 'classification' | 'seconds_watched' | 'minutes_watched' | 'is_short' | 'last_watched_at'>>
         >(
           `youtube_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${todayKey}&select=classification,seconds_watched,minutes_watched,is_short,last_watched_at`
+        ),
+        supabaseRest<
+          Array<Pick<BrowserActivityLogRow, 'source_bucket' | 'classification' | 'seconds_watched' | 'minutes_watched' | 'last_watched_at'>>
+        >(
+          `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${todayKey}&select=source_bucket,classification,seconds_watched,minutes_watched,last_watched_at`
         ),
       ]);
 
@@ -1750,30 +2014,67 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       }
 
       let ytStudySecondsToday = 0;
-      let ytDistractionSecondsToday = 0;
+      let ytEntertainmentSecondsToday = 0;
+      let ytShortsSecondsToday = 0;
       let ytShortsCountToday = 0;
       for (const ytRow of todayYtLogs) {
         const secs = Math.max(ytRow.seconds_watched ?? 0, (ytRow.minutes_watched ?? 0) * 60);
         if (ytRow.classification === 'study') {
           ytStudySecondsToday += secs;
+        } else if (ytRow.is_short || ytRow.classification === 'shorts') {
+          ytShortsSecondsToday += secs;
+          ytShortsCountToday += 1;
         } else {
-          ytDistractionSecondsToday += secs;
-          if (ytRow.is_short || ytRow.classification === 'shorts') ytShortsCountToday += 1;
+          ytEntertainmentSecondsToday += secs;
         }
         if (!latestLogUpdatedAt || ytRow.last_watched_at > latestLogUpdatedAt) {
           latestLogUpdatedAt = ytRow.last_watched_at;
         }
       }
 
+      const bToday: Record<BrowserSourceBucket, number> = {
+        iitm: 0,
+        leetcode: 0,
+        github: 0,
+        chatgpt: 0,
+        gemini: 0,
+        other_ai: 0,
+        coding_other: 0,
+        docs_research: 0,
+        distraction: 0,
+        other: 0,
+      };
+      for (const bRow of todayBrowserLogs) {
+        const secs = Math.max(bRow.seconds_watched ?? 0, (bRow.minutes_watched ?? 0) * 60);
+        if (bRow.source_bucket in bToday) {
+          bToday[bRow.source_bucket] += secs;
+        }
+        if (!latestLogUpdatedAt || bRow.last_watched_at > latestLogUpdatedAt) {
+          latestLogUpdatedAt = bRow.last_watched_at;
+        }
+      }
+
+      const browserStudyToday =
+        bToday.iitm +
+        bToday.leetcode +
+        bToday.github +
+        bToday.chatgpt +
+        bToday.gemini +
+        bToday.other_ai +
+        bToday.coding_other +
+        bToday.docs_research;
+      const ytDistractionSecondsToday = ytEntertainmentSecondsToday + ytShortsSecondsToday;
       const backToday = todayActivity[0];
       const totalStudySecondsToday = Math.max(
-        hubSecondsToday + ytStudySecondsToday,
+        hubSecondsToday + ytStudySecondsToday + browserStudyToday,
         (backToday?.minutes_watched ?? 0) * 60
       );
+      const totalTrackedSecondsToday =
+        totalStudySecondsToday + ytDistractionSecondsToday + bToday.distraction + bToday.other;
       const totalMinutesToday = secondsToDisplayMinutes(
         totalStudySecondsToday,
         Math.max(
-          lecMinutesToday + Math.round(ytStudySecondsToday / 60),
+          lecMinutesToday + Math.round((ytStudySecondsToday + browserStudyToday) / 60),
           backToday?.minutes_watched ?? 0
         )
       );
@@ -1796,6 +2097,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         ytStudySecondsToday,
         ytDistractionSecondsToday,
         ytShortsCountToday,
+        browserDistractionSecondsToday: bToday.distraction,
+        sourceBreakdownToday: {
+          hubSeconds: Math.max(hubSecondsToday, (backToday?.minutes_watched ?? 0) * 60),
+          iitmSeconds: bToday.iitm,
+          leetcodeSeconds: bToday.leetcode,
+          githubSeconds: bToday.github,
+          chatgptSeconds: bToday.chatgpt,
+          geminiSeconds: bToday.gemini,
+          otherAiSeconds: bToday.other_ai,
+          codingOtherSeconds: bToday.coding_other,
+          docsResearchSeconds: bToday.docs_research,
+          ytStudySeconds: ytStudySecondsToday,
+          ytEntertainmentSeconds: ytEntertainmentSecondsToday,
+          ytShortsSeconds: ytShortsSecondsToday,
+          distractionSeconds: bToday.distraction,
+          otherSeconds: bToday.other,
+          totalStudySeconds: totalStudySecondsToday,
+          totalTrackedSeconds: totalTrackedSecondsToday,
+        },
         totalMinutesToday,
         lecturesCountToday,
         completedCountToday,
@@ -1856,17 +2176,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const heatmapStart = shiftDateKey(windowInfo.todayKey, -139);
       const queryStart = heatmapStart < windowInfo.trendStart ? heatmapStart : windowInfo.trendStart;
 
-      const [allLogs, allDailyActivity, allYtLogs, allQuizzes, snapshots] = await Promise.all([
+      const [allLogs, allDailyActivity, allYtLogs, allBrowserLogs, allQuizzes, snapshots] = await Promise.all([
         supabaseRest<LectureLogRow[]>(
           `lecture_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=gte.${queryStart}&select=*&order=last_watched_at.desc`
         ),
         supabaseRest<
-          Array<Pick<DailyActivityLogRow, 'study_date' | 'minutes_watched' | 'lessons_completed'>>
+          Array<Pick<DailyActivityLogRow, 'study_date' | 'minutes_watched' | 'lessons_completed' | 'source_breakdown'>>
         >(
-          `daily_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=gte.${queryStart}&select=study_date,minutes_watched,lessons_completed`
+          `daily_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=gte.${queryStart}&select=study_date,minutes_watched,lessons_completed,source_breakdown`
         ),
         supabaseRest<YouTubeActivityLogRow[]>(
           `youtube_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=gte.${queryStart}&select=*&order=last_watched_at.desc`
+        ),
+        supabaseRest<BrowserActivityLogRow[]>(
+          `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=gte.${queryStart}&select=*&order=last_watched_at.desc`
         ),
         supabaseRest<QuizLogRow[]>(
           `quiz_logs?profile_id=eq.${encodeURIComponent(profile.id)}&select=*&order=study_date.desc,created_at.desc&limit=100`
@@ -1879,7 +2202,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const showTitles = access.isOwner || profile.share_lecture_titles;
       const effectiveLiveStatus = getEffectiveLiveStatus(profile);
 
-      // Aggregate lecture_logs (My Learning Hub) and youtube_activity_logs (Study only for official study hours!)
+      // Aggregate lecture_logs, youtube_activity_logs, browser_activity_logs, and permanent daily_activity_logs.source_breakdown
       const heatmap: Record<string, { minutes: number; lectures: number; completed: number }> = {};
       const lectureAggByDate = new Map<
         string,
@@ -1890,11 +2213,24 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         string,
         { studySeconds: number; entertainmentSeconds: number; shortsSeconds: number }
       >();
+      const browserStudySecondsByDate = new Map<string, number>();
+      const browserDailyMap = new Map<
+        string,
+        { studySeconds: number; distractionSeconds: number; otherSeconds: number }
+      >();
+      const dailyBreakdownByDate = new Map<string, SourceBreakdownSeconds>();
       const dailyBackfillByDate = new Map<
         string,
-        { minutes: number; completed: number }
+        { minutes: number; completed: number; sourceBreakdown: SourceBreakdownSeconds }
       >();
       const subjectMap = new Map<string, { minutes: number; lectures: number; completed: number }>();
+
+      const addDayBucket = (dateKey: string, bucket: keyof SourceBreakdownSeconds, secs: number) => {
+        if (secs <= 0) return;
+        const b = dailyBreakdownByDate.get(dateKey) ?? {};
+        b[bucket] = (b[bucket] ?? 0) + secs;
+        dailyBreakdownByDate.set(dateKey, b);
+      };
 
       const filteredLogs: Array<{
         id: string;
@@ -1918,6 +2254,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       for (const row of allLogs) {
         const rowSecs = Math.max(row.seconds_watched ?? 0, (row.minutes_watched ?? 0) * 60);
         const rowMins = secondsToDisplayMinutes(rowSecs, row.minutes_watched ?? 0);
+        addDayBucket(row.study_date, 'hub', rowSecs);
         const agg = lectureAggByDate.get(row.study_date) ?? {
           seconds: 0,
           minutes: 0,
@@ -1987,6 +2324,36 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         lastWatchedAt: string;
       }> = [];
 
+      interface UnifiedBrowserFeedItem {
+        id: string;
+        studyDate: string;
+        sourceKind: 'youtube_com' | 'browser';
+        sourceBucket: BrowserSourceBucket | 'yt_study' | 'yt_entertainment' | 'yt_shorts';
+        classification: 'study' | 'entertainment' | 'shorts' | 'distraction' | 'other';
+        domain: string;
+        title: string;
+        channelOrMeta: string | null;
+        thumbnailUrl: string | null;
+        url: string | null;
+        isShort: boolean;
+        contextBadge: string | null;
+        secondsWatched: number;
+        minutesWatched: number;
+        durationSeconds: number | null;
+        lastWatchedAt: string;
+      }
+
+      const unifiedBrowserLogs: UnifiedBrowserFeedItem[] = [];
+      const topSitesMap = new Map<string, { domain: string; sourceBucket: string; classification: string; seconds: number; items: number }>();
+
+      const trackTopSite = (domain: string, sourceBucket: string, classification: string, secs: number) => {
+        if (!domain || secs <= 0) return;
+        const prev = topSitesMap.get(domain) ?? { domain, sourceBucket, classification, seconds: 0, items: 0 };
+        prev.seconds += secs;
+        prev.items += 1;
+        topSitesMap.set(domain, prev);
+      };
+
       for (const ytRow of allYtLogs) {
         const secs = Math.max(ytRow.seconds_watched ?? 0, (ytRow.minutes_watched ?? 0) * 60);
         const mins = secondsToDisplayMinutes(secs, ytRow.minutes_watched ?? 0);
@@ -1998,20 +2365,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         };
         if (ytRow.classification === 'study') {
           dayBucket.studySeconds += secs;
+          addDayBucket(ytRow.study_date, 'yt_study', secs);
           ytStudySecondsByDate.set(
             ytRow.study_date,
             (ytStudySecondsByDate.get(ytRow.study_date) ?? 0) + secs
           );
         } else if (ytRow.classification === 'shorts' || ytRow.is_short) {
           dayBucket.shortsSeconds += secs;
+          addDayBucket(ytRow.study_date, 'yt_shorts', secs);
         } else {
           dayBucket.entertainmentSeconds += secs;
+          addDayBucket(ytRow.study_date, 'yt_entertainment', secs);
         }
         ytDailyMap.set(ytRow.study_date, dayBucket);
 
         if (ytRow.study_date >= windowInfo.startDate && ytRow.study_date <= windowInfo.endDate) {
           ytTotalSeconds += secs;
           ytTotalVideos += 1;
+          trackTopSite('youtube.com', ytRow.classification === 'study' ? 'yt_study' : ytRow.is_short ? 'yt_shorts' : 'yt_entertainment', ytRow.classification, secs);
+
           if (ytRow.classification === 'study') {
             ytStudySeconds += secs;
             ytStudyVideos += 1;
@@ -2028,15 +2400,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             ytEntertainmentVideos += 1;
           }
 
+          const safeTitle = showTitles
+            ? ytRow.title
+            : ytRow.is_short || ytRow.classification === 'shorts'
+              ? 'YouTube Short'
+              : 'YouTube Video';
+
           filteredYtLogs.push({
             id: ytRow.id,
             studyDate: ytRow.study_date,
             videoId: showTitles ? ytRow.video_id : null,
-            title: showTitles
-              ? ytRow.title
-              : ytRow.is_short || ytRow.classification === 'shorts'
-                ? 'YouTube Short'
-                : 'YouTube Video',
+            title: safeTitle,
             channelName: showTitles ? ytRow.channel_name : null,
             thumbnailUrl: showTitles ? ytRow.thumbnail_url : null,
             url: showTitles ? ytRow.url : null,
@@ -2050,21 +2424,125 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             startedAt: ytRow.started_at,
             lastWatchedAt: ytRow.last_watched_at,
           });
+
+          unifiedBrowserLogs.push({
+            id: `yt:${ytRow.id}`,
+            studyDate: ytRow.study_date,
+            sourceKind: 'youtube_com',
+            sourceBucket:
+              ytRow.classification === 'study'
+                ? 'yt_study'
+                : ytRow.is_short || ytRow.classification === 'shorts'
+                  ? 'yt_shorts'
+                  : 'yt_entertainment',
+            classification: ytRow.classification,
+            domain: 'youtube.com',
+            title: safeTitle,
+            channelOrMeta: showTitles ? ytRow.channel_name : null,
+            thumbnailUrl: showTitles ? ytRow.thumbnail_url : null,
+            url: showTitles ? ytRow.url : null,
+            isShort: Boolean(ytRow.is_short || ytRow.classification === 'shorts'),
+            contextBadge: ytRow.youtube_category_name || ytRow.classification_reason || null,
+            secondsWatched: secs,
+            minutesWatched: mins,
+            durationSeconds: ytRow.duration_seconds,
+            lastWatchedAt: ytRow.last_watched_at,
+          });
         }
       }
+
+      // Non-YouTube generalized browser_activity_logs aggregation
+      let browserStudyItems = 0;
+      let browserDistractionItems = 0;
+      let browserOtherItems = 0;
+
+      for (const bRow of allBrowserLogs) {
+        const secs = Math.max(bRow.seconds_watched ?? 0, (bRow.minutes_watched ?? 0) * 60);
+        const mins = secondsToDisplayMinutes(secs, bRow.minutes_watched ?? 0);
+        addDayBucket(bRow.study_date, bRow.source_bucket, secs);
+
+        const bDay = browserDailyMap.get(bRow.study_date) ?? {
+          studySeconds: 0,
+          distractionSeconds: 0,
+          otherSeconds: 0,
+        };
+        if (bRow.classification === 'study') {
+          bDay.studySeconds += secs;
+          browserStudySecondsByDate.set(
+            bRow.study_date,
+            (browserStudySecondsByDate.get(bRow.study_date) ?? 0) + secs
+          );
+        } else if (bRow.classification === 'distraction') {
+          bDay.distractionSeconds += secs;
+        } else {
+          bDay.otherSeconds += secs;
+        }
+        browserDailyMap.set(bRow.study_date, bDay);
+
+        if (bRow.study_date >= windowInfo.startDate && bRow.study_date <= windowInfo.endDate) {
+          trackTopSite(bRow.domain, bRow.source_bucket, bRow.classification, secs);
+          if (bRow.classification === 'study') browserStudyItems += 1;
+          else if (bRow.classification === 'distraction') browserDistractionItems += 1;
+          else browserOtherItems += 1;
+
+          const ctx = bRow.context_meta ?? {};
+          const safeTitle = showTitles ? bRow.title : bRow.domain;
+
+          unifiedBrowserLogs.push({
+            id: `br:${bRow.id}`,
+            studyDate: bRow.study_date,
+            sourceKind: 'browser',
+            sourceBucket: bRow.source_bucket,
+            classification: bRow.classification,
+            domain: bRow.domain,
+            title: safeTitle,
+            channelOrMeta: showTitles ? (ctx.courseName || ctx.repo || bRow.domain) : bRow.domain,
+            thumbnailUrl: showTitles && ctx.thumbnailUrl ? ctx.thumbnailUrl : null,
+            url: showTitles ? bRow.url : null,
+            isShort: false,
+            contextBadge: ctx.difficulty || ctx.section || null,
+            secondsWatched: secs,
+            minutesWatched: mins,
+            durationSeconds: ctx.durationSeconds ?? null,
+            lastWatchedAt: bRow.last_watched_at,
+          });
+        }
+      }
+
+      unifiedBrowserLogs.sort((a, b) => b.lastWatchedAt.localeCompare(a.lastWatchedAt));
 
       for (const back of allDailyActivity) {
         dailyBackfillByDate.set(back.study_date, {
           minutes: back.minutes_watched ?? 0,
           completed: back.lessons_completed ?? 0,
+          sourceBreakdown: back.source_breakdown ?? {},
         });
       }
 
       const allDates = new Set<string>([
         ...lectureAggByDate.keys(),
         ...ytStudySecondsByDate.keys(),
+        ...browserStudySecondsByDate.keys(),
         ...dailyBackfillByDate.keys(),
       ]);
+
+      const rangeSB: Required<SourceBreakdownSeconds> = {
+        hub: 0,
+        iitm: 0,
+        leetcode: 0,
+        github: 0,
+        chatgpt: 0,
+        gemini: 0,
+        other_ai: 0,
+        coding_other: 0,
+        docs_research: 0,
+        yt_study: 0,
+        yt_entertainment: 0,
+        yt_shorts: 0,
+        distraction: 0,
+        other: 0,
+      };
+      const SB_KEYS = Object.keys(rangeSB) as Array<keyof SourceBreakdownSeconds>;
 
       let todayMinutes = 0;
       let todaySeconds = 0;
@@ -2076,14 +2554,52 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       for (const dateKey of allDates) {
         const lec = lectureAggByDate.get(dateKey);
         const ytStudySecs = ytStudySecondsByDate.get(dateKey) ?? 0;
+        const brStudySecs = browserStudySecondsByDate.get(dateKey) ?? 0;
         const back = dailyBackfillByDate.get(dateKey);
+        const liveSB = dailyBreakdownByDate.get(dateKey) ?? {};
+        const permSB = back?.sourceBreakdown ?? {};
+
+        // Merge permanent rolled-up buckets with live detailed buckets via MAX (zero double-counting!)
+        const dayMergedSB: Required<SourceBreakdownSeconds> = {
+          hub: Math.max(liveSB.hub ?? 0, permSB.hub ?? 0),
+          iitm: Math.max(liveSB.iitm ?? 0, permSB.iitm ?? 0),
+          leetcode: Math.max(liveSB.leetcode ?? 0, permSB.leetcode ?? 0),
+          github: Math.max(liveSB.github ?? 0, permSB.github ?? 0),
+          chatgpt: Math.max(liveSB.chatgpt ?? 0, permSB.chatgpt ?? 0),
+          gemini: Math.max(liveSB.gemini ?? 0, permSB.gemini ?? 0),
+          other_ai: Math.max(liveSB.other_ai ?? 0, permSB.other_ai ?? 0),
+          coding_other: Math.max(liveSB.coding_other ?? 0, permSB.coding_other ?? 0),
+          docs_research: Math.max(liveSB.docs_research ?? 0, permSB.docs_research ?? 0),
+          yt_study: Math.max(liveSB.yt_study ?? 0, permSB.yt_study ?? 0),
+          yt_entertainment: Math.max(liveSB.yt_entertainment ?? 0, permSB.yt_entertainment ?? 0),
+          yt_shorts: Math.max(liveSB.yt_shorts ?? 0, permSB.yt_shorts ?? 0),
+          distraction: Math.max(liveSB.distraction ?? 0, permSB.distraction ?? 0),
+          other: Math.max(liveSB.other ?? 0, permSB.other ?? 0),
+        };
+
+        const mergedStudySecs =
+          dayMergedSB.hub +
+          dayMergedSB.iitm +
+          dayMergedSB.leetcode +
+          dayMergedSB.github +
+          dayMergedSB.chatgpt +
+          dayMergedSB.gemini +
+          dayMergedSB.other_ai +
+          dayMergedSB.coding_other +
+          dayMergedSB.docs_research +
+          dayMergedSB.yt_study;
+
         const effectiveSeconds = Math.max(
-          (lec?.seconds ?? 0) + ytStudySecs,
+          mergedStudySecs,
+          (lec?.seconds ?? 0) + ytStudySecs + brStudySecs,
           (back?.minutes ?? 0) * 60
         );
         const effectiveMinutes = secondsToDisplayMinutes(
           effectiveSeconds,
-          Math.max((lec?.minutes ?? 0) + Math.round(ytStudySecs / 60), back?.minutes ?? 0)
+          Math.max(
+            (lec?.minutes ?? 0) + Math.round((ytStudySecs + brStudySecs) / 60),
+            back?.minutes ?? 0
+          )
         );
         const effectiveCompleted = Math.max(lec?.completed ?? 0, back?.completed ?? 0);
         const effectiveLectures = Math.max(lec?.lectures ?? 0, effectiveCompleted);
@@ -2104,6 +2620,24 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           rangeSeconds += effectiveSeconds;
           rangeLectures += effectiveLectures;
           rangeCompleted += effectiveCompleted;
+          for (const k of SB_KEYS) {
+            rangeSB[k] += dayMergedSB[k];
+          }
+          // Attribute any legacy Hub-only backfill surplus cleanly into `hub`
+          const sumKnownStudy =
+            dayMergedSB.hub +
+            dayMergedSB.iitm +
+            dayMergedSB.leetcode +
+            dayMergedSB.github +
+            dayMergedSB.chatgpt +
+            dayMergedSB.gemini +
+            dayMergedSB.other_ai +
+            dayMergedSB.coding_other +
+            dayMergedSB.docs_research +
+            dayMergedSB.yt_study;
+          if (effectiveSeconds > sumKnownStudy) {
+            rangeSB.hub += effectiveSeconds - sumKnownStudy;
+          }
         }
       }
 
@@ -2124,6 +2658,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         entertainmentMinutes: number;
         shortsMinutes: number;
       }> = [];
+      const browserDailyBreakdown: Array<{
+        date: string;
+        studyMinutes: number;
+        distractionMinutes: number;
+        shortsMinutes: number;
+        otherMinutes: number;
+      }> = [];
       let cursor = windowInfo.trendStart;
       let guard = 0;
       while (cursor <= trendEnd && guard < 60) {
@@ -2135,15 +2676,41 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           completed: entry.completed,
         });
         const ytBucket = ytDailyMap.get(cursor);
+        const brBucket = browserDailyMap.get(cursor);
         ytDailyBreakdown.push({
           date: cursor,
           studyMinutes: ytBucket ? secondsToDisplayMinutes(ytBucket.studySeconds, 0) : 0,
           entertainmentMinutes: ytBucket ? secondsToDisplayMinutes(ytBucket.entertainmentSeconds, 0) : 0,
           shortsMinutes: ytBucket ? secondsToDisplayMinutes(ytBucket.shortsSeconds, 0) : 0,
         });
+        browserDailyBreakdown.push({
+          date: cursor,
+          studyMinutes: secondsToDisplayMinutes((ytBucket?.studySeconds ?? 0) + (brBucket?.studySeconds ?? 0), 0),
+          distractionMinutes: secondsToDisplayMinutes((ytBucket?.entertainmentSeconds ?? 0) + (brBucket?.distractionSeconds ?? 0), 0),
+          shortsMinutes: secondsToDisplayMinutes(ytBucket?.shortsSeconds ?? 0, 0),
+          otherMinutes: secondsToDisplayMinutes(brBucket?.otherSeconds ?? 0, 0),
+        });
         cursor = shiftDateKey(cursor, 1);
         guard += 1;
       }
+
+      const topSites = Array.from(topSitesMap.values())
+        .sort((a, b) => b.seconds - a.seconds)
+        .slice(0, 8);
+      const totalBrowserStudySeconds =
+        rangeSB.iitm +
+        rangeSB.leetcode +
+        rangeSB.github +
+        rangeSB.chatgpt +
+        rangeSB.gemini +
+        rangeSB.other_ai +
+        rangeSB.coding_other +
+        rangeSB.docs_research +
+        rangeSB.yt_study;
+      const totalDistractionAndSongsSeconds = rangeSB.yt_entertainment + rangeSB.distraction;
+      const totalTrackedExtSeconds =
+        totalBrowserStudySeconds + totalDistractionAndSongsSeconds + rangeSB.yt_shorts + rangeSB.other;
+      const totalTrackedAllSeconds = rangeSB.hub + totalTrackedExtSeconds;
 
       const subjectBreakdown = Array.from(subjectMap.entries())
         .map(([subject, stats]) => ({
@@ -2222,11 +2789,49 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             youtubeStudySeconds: ytStudySeconds,
             totalStudySeconds: rangeSeconds,
           },
+          sourceBreakdown: {
+            hubSeconds: rangeSB.hub,
+            iitmSeconds: rangeSB.iitm,
+            leetcodeSeconds: rangeSB.leetcode,
+            githubSeconds: rangeSB.github,
+            chatgptSeconds: rangeSB.chatgpt,
+            geminiSeconds: rangeSB.gemini,
+            otherAiSeconds: rangeSB.other_ai,
+            codingOtherSeconds: rangeSB.coding_other,
+            docsResearchSeconds: rangeSB.docs_research,
+            ytStudySeconds: rangeSB.yt_study,
+            ytEntertainmentSeconds: rangeSB.yt_entertainment,
+            ytShortsSeconds: rangeSB.yt_shorts,
+            distractionSeconds: rangeSB.distraction,
+            otherSeconds: rangeSB.other,
+            totalStudySeconds: rangeSeconds,
+            totalTrackedSeconds: totalTrackedAllSeconds,
+          },
         },
         subjectBreakdown,
         dailyTrend,
         heatmap,
         lectureLogs: filteredLogs,
+        browserActivity: {
+          extConnected: Boolean(profile.ext_token_hash),
+          extLastConnectedAt: profile.ext_last_connected_at ?? null,
+          retentionDays: 30,
+          summary: {
+            totalSeconds: totalTrackedExtSeconds,
+            studySeconds: totalBrowserStudySeconds,
+            distractionSeconds: totalDistractionAndSongsSeconds,
+            shortsSeconds: rangeSB.yt_shorts,
+            otherSeconds: rangeSB.other,
+            totalItems: unifiedBrowserLogs.length,
+            studyItems: ytStudyVideos + browserStudyItems,
+            distractionItems: ytEntertainmentVideos + browserDistractionItems,
+            shortsCount: ytShortsCount,
+            otherItems: browserOtherItems,
+          },
+          topSites,
+          dailyBreakdown: browserDailyBreakdown,
+          logs: unifiedBrowserLogs,
+        },
         youtubeActivity: {
           extConnected: Boolean(profile.ext_token_hash),
           extLastConnectedAt: profile.ext_last_connected_at ?? null,

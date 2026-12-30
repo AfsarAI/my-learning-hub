@@ -1,13 +1,60 @@
 export type LiveStatus = 'watching' | 'paused' | 'idle' | 'offline';
-export type WatchSource = 'learning_hub' | 'youtube_com';
+export type WatchSource = 'learning_hub' | 'youtube_com' | 'browser';
 export type VideoClassification = 'study' | 'entertainment' | 'shorts';
+export type BrowserSourceBucket =
+  | 'iitm'
+  | 'leetcode'
+  | 'github'
+  | 'chatgpt'
+  | 'gemini'
+  | 'other_ai'
+  | 'coding_other'
+  | 'docs_research'
+  | 'distraction'
+  | 'other';
+export type BrowserClassification = 'study' | 'distraction' | 'other';
+
+export interface SourceBreakdownSeconds {
+  hub?: number;
+  iitm?: number;
+  leetcode?: number;
+  github?: number;
+  chatgpt?: number;
+  gemini?: number;
+  other_ai?: number;
+  coding_other?: number;
+  docs_research?: number;
+  yt_study?: number;
+  yt_entertainment?: number;
+  yt_shorts?: number;
+  distraction?: number;
+  other?: number;
+}
+
+export interface BrowserActivityContextMeta {
+  activityType?: 'lecture' | 'assignment' | 'quiz' | 'problem' | 'repo' | 'page';
+  courseName?: string | null;
+  difficulty?: 'Easy' | 'Medium' | 'Hard' | null;
+  repo?: string | null;
+  section?: string | null;
+  videoId?: string | null;
+  positionSeconds?: number | null;
+  durationSeconds?: number | null;
+  isPlaying?: boolean | null;
+  playbackRate?: number | null;
+  thumbnailUrl?: string | null;
+}
 
 export interface CurrentlyWatchingPayload {
   source?: WatchSource;
-  classification?: VideoClassification;
+  sourceBucket?: BrowserSourceBucket | 'hub' | 'yt_study' | 'yt_entertainment' | 'yt_shorts';
+  classification?: VideoClassification | BrowserClassification;
   isShort?: boolean;
   youtubeCategoryName?: string | null;
   classificationReason?: string | null;
+  domain?: string | null;
+  pageKey?: string | null;
+  contextMeta?: BrowserActivityContextMeta | null;
   url?: string | null;
   videoId: string;
   title: string;
@@ -100,6 +147,23 @@ export interface YouTubeActivityLogRow {
   last_watched_at: string;
 }
 
+export interface BrowserActivityLogRow {
+  id: string;
+  profile_id: string;
+  study_date: string;
+  page_key: string;
+  domain: string;
+  source_bucket: BrowserSourceBucket;
+  classification: BrowserClassification;
+  title: string;
+  url: string | null;
+  context_meta: BrowserActivityContextMeta;
+  seconds_watched: number;
+  minutes_watched: number;
+  started_at: string;
+  last_watched_at: string;
+}
+
 export interface VideoClassificationCacheRow {
   video_id: string;
   youtube_category_id: string | null;
@@ -118,6 +182,7 @@ export interface DailyActivityLogRow {
   minutes_watched: number;
   lessons_completed: number;
   source: string;
+  source_breakdown?: SourceBreakdownSeconds;
   updated_at: string;
 }
 
