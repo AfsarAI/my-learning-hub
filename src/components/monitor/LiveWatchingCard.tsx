@@ -12,6 +12,7 @@ import {
   PhoneCall,
   Play,
   Radio,
+  RefreshCw,
   ShieldCheck,
   Smartphone,
   Video,
@@ -25,7 +26,8 @@ import type {
   LiveStatus,
   MobileLiveState,
 } from '../../services/monitorService';
-import { formatRelativeTime, formatStudyMinutes, formatTimestamp } from '../../utils/format';
+import { formatStudyMinutes, formatTimestamp } from '../../utils/format';
+import { buildCombinedPresence } from '../../utils/monitorTimeline';
 import { PlatformLogo } from './PlatformLogo';
 
 interface LiveWatchingCardProps {
@@ -1434,6 +1436,9 @@ interface UnifiedMultiDeviceLiveStripProps {
   realtimeStatus: RealtimeConnectionStatus;
   monitorHandle?: string | null;
   lastActiveAt?: string | null;
+  lastSeenAt?: string | null;
+  onRefresh?: () => void;
+  isRefreshing?: boolean;
 }
 
 export function UnifiedMultiDeviceLiveStrip({
@@ -1446,6 +1451,9 @@ export function UnifiedMultiDeviceLiveStrip({
   realtimeStatus,
   monitorHandle,
   lastActiveAt,
+  lastSeenAt,
+  onRefresh,
+  isRefreshing = false,
 }: UnifiedMultiDeviceLiveStripProps) {
   const allSessions =
     visibleSessions && visibleSessions.length > 0
@@ -1474,18 +1482,14 @@ export function UnifiedMultiDeviceLiveStrip({
     return (st === 'watching' || st === 'active') && (!videoLike || s.isPlaying !== false);
   });
 
-  const activeSources: string[] = [];
-  if (hubSession) activeSources.push(hubIsPlaying ? 'Hub Playing' : 'Hub Paused');
-  if (laptopActive) activeSources.push(laptopPlaying ? 'Laptop active' : 'Laptop paused');
-  if (showMobileHero) activeSources.push('Mobile active');
-
-  const isAnyLive = hubIsPlaying || laptopPlaying || showMobileHero;
-  const presenceLabel =
-    activeSources.length > 0
-      ? `${isAnyLive ? 'Online' : 'Paused'} • ${activeSources.join(' & ')}`
-      : lastActiveAt
-        ? `Idle • Last seen ${formatRelativeTime(lastActiveAt)}`
-        : 'Idle • All devices quiet';
+  const presence = buildCombinedPresence({
+    liveStatus: status,
+    visibleSessions: allSessions,
+    currentlyWatching: watching,
+    mobileState,
+    lastActiveAt,
+    lastSeenAt,
+  });
 
   return (
     <section
@@ -1497,24 +1501,24 @@ export function UnifiedMultiDeviceLiveStrip({
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <span
             className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold ${
-              isAnyLive
+              presence.tone === 'online'
                 ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
-                : hubIsPaused || laptopActive
+                : presence.tone === 'away'
                   ? 'border-amber-500/40 bg-amber-500/12 text-amber-600 dark:text-amber-400'
                   : 'border-zinc-500/30 bg-zinc-500/10'
             }`}
-            style={!isAnyLive && !hubIsPaused && !laptopActive ? { color: 'var(--text-secondary)' } : undefined}
+            style={presence.tone === 'offline' ? { color: 'var(--text-secondary)' } : undefined}
           >
             <span
               className={`h-2 w-2 rounded-full ${
-                isAnyLive
+                presence.tone === 'online'
                   ? 'live-dot-blink bg-emerald-500'
-                  : hubIsPaused || laptopActive
+                  : presence.tone === 'away'
                     ? 'bg-amber-500'
                     : 'bg-zinc-400'
               }`}
             />
-            <span className="truncate">{presenceLabel}</span>
+            <span className="truncate">{presence.text}</span>
           </span>
 
           <span
@@ -1553,6 +1557,22 @@ export function UnifiedMultiDeviceLiveStrip({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onRefresh && (
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={isRefreshing}
+              className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors hover:opacity-85 cursor-pointer disabled:opacity-60"
+              style={{
+                borderColor: 'var(--border-strong)',
+                backgroundColor: 'var(--bg-canvas)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin text-rose-500' : ''}`} />
+              Refresh
+            </button>
+          )}
           <Link
             to="/monitor"
             className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors hover:border-rose-500/45 hover:text-rose-500"
@@ -1563,7 +1583,7 @@ export function UnifiedMultiDeviceLiveStrip({
             }}
           >
             <ShieldCheck className="h-3.5 w-3.5 text-rose-500" />
-            Open Monitor Hub
+            Monitor Hub
           </Link>
           {monitorHandle && (
             <Link

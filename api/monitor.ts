@@ -36,6 +36,7 @@ import {
   shouldScrubBrowserForIncognito,
 } from './_lib/monitor/mobileVideoResolver.js';
 import { computeSafeStudySecondsDelta } from './_lib/monitor/playIntegrity.js';
+import { evaluateViewerAccess } from './_lib/monitor/viewerAccess.js';
 import {
   computeEffectiveLiveStatus,
   computeEffectiveMobileState,
@@ -631,39 +632,14 @@ async function resolveViewerAccess(
   googleUser: VerifiedGoogleUser | null;
 }> {
   const googleUser = await verifyGoogleBearer(req);
-  if (googleUser) {
-    if (googleUser.sub === profile.user_sub || googleUser.email === profile.email) {
-      return { authorized: true, isOwner: true, grantType: 'owner', googleUser };
-    }
-    const invited = await isEmailAuthorizedViewer(profile.id, googleUser.email);
-    if (invited) {
-      return { authorized: true, isOwner: false, grantType: 'email', googleUser };
-    }
-  }
-
   const session = readViewerSessionCookie(req, profile.handle);
-  if (!session || session.profileId !== profile.id) {
-    return { authorized: false, isOwner: false, grantType: null, googleUser };
-  }
-
-  if (session.grantType === 'pin') {
-    if (profile.pin_enabled && profile.pin_hash && session.pinVersion === profile.pin_version) {
-      return { authorized: true, isOwner: false, grantType: 'pin', googleUser };
-    }
-    return { authorized: false, isOwner: false, grantType: null, googleUser };
-  }
-
-  if (session.grantType === 'email' && session.viewerEmail) {
-    if (session.viewerEmail === profile.email) {
-      return { authorized: true, isOwner: true, grantType: 'owner', googleUser };
-    }
-    const stillInvited = await isEmailAuthorizedViewer(profile.id, session.viewerEmail);
-    if (stillInvited) {
-      return { authorized: true, isOwner: false, grantType: 'email', googleUser };
-    }
-  }
-
-  return { authorized: false, isOwner: false, grantType: null, googleUser };
+  const access = await evaluateViewerAccess({
+    profile,
+    googleUser,
+    cookieSession: session,
+    isEmailInvited: isEmailAuthorizedViewer,
+  });
+  return { ...access, googleUser };
 }
 
 function resolveDateWindow(
@@ -3868,12 +3844,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         return;
       }
 
-      // Refresh persistent cookie automatically when authenticated via Google Bearer token
-      if (access.googleUser && hasSigningSecret() && !readViewerSessionCookie(req, profile.handle)) {
-        setViewerSessionCookie(req, res, profile, {
-          grantType: 'email',
-          viewerEmail: access.googleUser.email,
-        });
+      // Refresh/upgrade persistent 60-day cookie automatically when authenticated via Google Bearer token
+      // (so even after the 1h Google OAuth token expires in Brave/Chrome, owner's /dashboard stays live!)
+      if (access.googleUser && hasSigningSecret()) {
+        const existingCookie = readViewerSessionCookie(req, profile.handle);
+        const needsOwnerUpgrade =
+          access.isOwner &&
+          (!existingCookie ||
+            existingCookie.grantType !== 'email' ||
+            (existingCookie.viewerEmail ?? '').trim().toLowerCase() !== access.googleUser.email.trim().toLowerCase());
+        if (!existingCookie || needsOwnerUpgrade) {
+          setViewerSessionCookie(req, res, profile, {
+            grantType: 'email',
+            viewerEmail: access.googleUser.email,
+          });
+        }
       }
 
       const windowInfo = resolveDateWindow(

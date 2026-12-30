@@ -35,6 +35,7 @@ interface MonitorContextValue {
   isAllowed: boolean;
   githubTokenEnabled: boolean;
   profile: MonitorOwnerProfile | null;
+  cachedHandle: string | null;
   viewers: MonitorViewer[];
   sharedWithMe: SharedProfileSummary[];
   showMonitorNav: boolean;
@@ -81,6 +82,7 @@ export function MonitorProvider({ children }: { children: ReactNode }) {
   const [hasCachedEligibility, setHasCachedEligibility] = useState<boolean>(() =>
     Boolean(initialCache)
   );
+  const [cachedHandle, setCachedHandle] = useState<string | null>(() => initialCache?.handle ?? null);
   const [githubTokenEnabled, setGithubTokenEnabled] = useState(false);
   const [profile, setProfile] = useState<MonitorOwnerProfile | null>(null);
   const [viewers, setViewers] = useState<MonitorViewer[]>([]);
@@ -123,6 +125,7 @@ export function MonitorProvider({ children }: { children: ReactNode }) {
       setIsAllowed(false);
       setCachedHasSharedWithMe(false);
       setHasCachedEligibility(false);
+      setCachedHandle(null);
       setProfile(null);
       setViewers([]);
       setSharedWithMe([]);
@@ -137,6 +140,7 @@ export function MonitorProvider({ children }: { children: ReactNode }) {
       fetchedKeyRef.current = null;
       const cached = loadCachedMonitorEligibility(userSub);
       setHasCachedEligibility(Boolean(cached));
+      setCachedHandle(cached?.handle ?? null);
       setIsAllowed(Boolean(cached?.isAllowed));
       setCachedHasSharedWithMe(Boolean(cached?.hasSharedWithMe));
       setProfile(null);
@@ -180,6 +184,7 @@ export function MonitorProvider({ children }: { children: ReactNode }) {
       setCachedHasSharedWithMe(nextHasShared);
       setGithubTokenEnabled(Boolean(me.githubTokenEnabled));
       setProfile(me.profile);
+      setCachedHandle(me.profile?.handle ?? null);
       setViewers(me.viewers ?? []);
       setSharedWithMe(nextShared);
       setIsMonitorBackendReady(true);
@@ -208,6 +213,7 @@ export function MonitorProvider({ children }: { children: ReactNode }) {
           if (err.status === 503) setIsMonitorBackendReady(false);
           clearCachedMonitorEligibility(userSub);
           setHasCachedEligibility(false);
+          setCachedHandle(null);
           setIsAllowed(false);
           setCachedHasSharedWithMe(false);
           setProfile(null);
@@ -250,6 +256,7 @@ export function MonitorProvider({ children }: { children: ReactNode }) {
   const setLocalProfile = useCallback(
     (nextProfile: MonitorOwnerProfile | null) => {
       setProfile(nextProfile);
+      setCachedHandle(nextProfile?.handle ?? null);
       if (authMode === 'authenticated' && userSub) {
         setHasCachedEligibility(true);
         saveCachedMonitorEligibility({
@@ -279,6 +286,7 @@ export function MonitorProvider({ children }: { children: ReactNode }) {
       isAllowed,
       githubTokenEnabled,
       profile,
+      cachedHandle,
       viewers,
       sharedWithMe,
       showMonitorNav,
@@ -297,6 +305,7 @@ export function MonitorProvider({ children }: { children: ReactNode }) {
       isAllowed,
       githubTokenEnabled,
       profile,
+      cachedHandle,
       viewers,
       sharedWithMe,
       showMonitorNav,

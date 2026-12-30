@@ -1,45 +1,25 @@
 import {
-  Activity,
-  Award,
-  BookOpen,
-  Calendar,
-  CheckCircle2,
-  Clock,
   Code2,
   ExternalLink,
   Eye,
   EyeOff,
-  Flame,
   GitBranch,
-  GraduationCap,
-  Laptop,
   Loader2,
   Lock,
   Moon,
   Play,
   RefreshCw,
   ShieldCheck,
-  Smartphone,
   Sun,
   Target,
-  TrendingUp,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
-import { BrowserActivityTab } from '../components/monitor/BrowserActivityTab';
-import { CodingStatsTab } from '../components/monitor/CodingStatsTab';
 import { isMobileActivelyLive, LiveWatchingCard } from '../components/monitor/LiveWatchingCard';
-import { MobileActivityTab } from '../components/monitor/MobileActivityTab';
-import { StudyHeatmap, type ActivityHeatmapDatum } from '../components/monitor/StudyHeatmap';
+import {
+  MonitorReportBody,
+  type MonitorReportTab,
+} from '../components/monitor/MonitorReportBody';
 import { useAuth } from '../context/AuthContext';
 import { requestGoogleIdentityToken } from '../services/googleAuthService';
 import {
@@ -56,49 +36,8 @@ import {
   type MonitorRange,
   type MonitorViewResponse,
 } from '../services/monitorService';
-import { formatRelativeTime, formatStudyMinutes, formatTimestamp, getLocalDateKey } from '../utils/format';
-
-function formatWatchDuration(seconds?: number, minutes?: number): string {
-  const s = typeof seconds === 'number' && seconds > 0 ? Math.round(seconds) : (minutes ?? 0) * 60;
-  if (s <= 0) return '0s';
-  if (s < 60) return `${s}s`;
-  if (s < 120) {
-    const rem = s % 60;
-    return rem > 0 ? `1m ${rem}s` : '1m';
-  }
-  return formatStudyMinutes(Math.round(s / 60));
-}
-
-type ReportTab = 'study' | 'laptop' | 'mobile' | 'coding';
-
-const RANGE_OPTIONS: Array<{ id: MonitorRange; label: string }> = [
-  { id: 'today', label: 'Today' },
-  { id: 'yesterday', label: 'Yesterday' },
-  { id: '7d', label: 'Last 7 Days' },
-  { id: '30d', label: 'Last 30 Days' },
-  { id: 'date', label: 'Pick Date' },
-];
-
-const SUBJECT_BAR_COLORS = [
-  'bg-rose-500',
-  'bg-emerald-500',
-  'bg-amber-500',
-  'bg-sky-500',
-  'bg-violet-500',
-  'bg-zinc-400',
-];
-
-function formatClockTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-}
-
-function formatTrendLabel(dateKey: string): string {
-  const d = new Date(`${dateKey}T00:00:00`);
-  if (Number.isNaN(d.getTime())) return dateKey;
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-}
+import { formatStudyMinutes, getLocalDateKey } from '../utils/format';
+import { buildCombinedPresence, formatWatchDuration } from '../utils/monitorTimeline';
 
 function GoogleMark() {
   return (
@@ -150,7 +89,7 @@ export function PublicMonitorProfilePage() {
 
   const [range, setRange] = useState<MonitorRange>('today');
   const [selectedDate, setSelectedDate] = useState<string>(() => getLocalDateKey());
-  const [activeTab, setActiveTab] = useState<ReportTab>('study');
+  const [activeTab, setActiveTab] = useState<MonitorReportTab>('study');
 
   const [status, setStatus] = useState<'loading' | 'locked' | 'not_found' | 'error' | 'unlocked'>('loading');
   const [lockPinEnabled, setLockPinEnabled] = useState(true);
@@ -512,33 +451,6 @@ export function PublicMonitorProfilePage() {
     }
   }, [status, report, handleSyncCoding]);
 
-  const studyHeatmapData = useMemo<Record<string, ActivityHeatmapDatum>>(() => {
-    const out: Record<string, ActivityHeatmapDatum> = {};
-    if (!report) return out;
-    for (const [dateKey, entry] of Object.entries(report.heatmap)) {
-      out[dateKey] = {
-        value: entry.minutes,
-        secondary: `${entry.lectures} lecture${entry.lectures === 1 ? '' : 's'} • ${entry.completed} done`,
-      };
-    }
-    return out;
-  }, [report]);
-
-  const trendSeries = useMemo(() => {
-    if (!report) return [];
-    return report.dailyTrend.map((d) => ({
-      date: formatTrendLabel(d.date),
-      minutes: d.minutes,
-      lectures: d.lectures,
-      completed: d.completed,
-    }));
-  }, [report]);
-
-  const maxSubjectMinutes = useMemo(() => {
-    if (!report || report.subjectBreakdown.length === 0) return 1;
-    return Math.max(1, ...report.subjectBreakdown.map((s) => s.minutes));
-  }, [report]);
-
   const handlePinUnlock = async (e: FormEvent) => {
     e.preventDefault();
     const cleaned = pinInput.trim();
@@ -866,43 +778,16 @@ export function PublicMonitorProfilePage() {
                       ((report.profile.visibleSessions && report.profile.visibleSessions.length > 0) ||
                         report.profile.currentlyWatching)
                     ) && (() => {
-                      const ls = report.profile.liveStatus;
-                      const ms = report.profile.mobileState;
-                      const laptopOnline = ls === 'online';
-                      const laptopAway = ls === 'away' || ls === 'idle';
-                      const mobileStatus = ms?.status ?? 'offline';
-                      const mobileActive = isMobileActivelyLive(ms);
-                      const mobileIdleOrLocked =
-                        mobileStatus === 'idle' ||
-                        mobileStatus === 'screen_off' ||
-                        (!mobileActive && ms?.appName === 'Home Screen' && mobileStatus !== 'offline');
-                      const mobileConnected = mobileActive || mobileIdleOrLocked;
-
-                      const anyOnline = laptopOnline || mobileActive;
-                      const anyAwayOnly = !anyOnline && (laptopAway || mobileIdleOrLocked);
-                      const lastRef = report.profile.lastSeenAt || report.profile.lastActiveAt;
-
-                      let pillText: string;
-                      if (laptopOnline && mobileActive) {
-                        pillText = 'Online • Laptop & Mobile active';
-                      } else if (laptopOnline && mobileIdleOrLocked) {
-                        pillText = 'Online • Laptop active • Mobile idle';
-                      } else if (!laptopOnline && !laptopAway && mobileActive) {
-                        pillText = 'Online • Mobile active';
-                      } else if (laptopOnline && !mobileConnected) {
-                        pillText = 'Online • Laptop active';
-                      } else if (laptopAway && mobileActive) {
-                        pillText = 'Online • Mobile active • Laptop away';
-                      } else if (anyAwayOnly) {
-                        pillText =
-                          !laptopOnline && !laptopAway && mobileIdleOrLocked
-                            ? 'Online • Mobile connected (Idle)'
-                            : `Online • Away / Idle${report.profile.lastActiveAt ? ` • Active ${formatRelativeTime(report.profile.lastActiveAt)}` : ''}`;
-                      } else if (lastRef) {
-                        pillText = `Offline • Last seen ${formatRelativeTime(lastRef)}`;
-                      } else {
-                        pillText = 'Offline • No recent activity yet';
-                      }
+                      const presence = buildCombinedPresence({
+                        liveStatus: report.profile.liveStatus,
+                        visibleSessions: report.profile.visibleSessions,
+                        currentlyWatching: report.profile.currentlyWatching,
+                        mobileState: report.profile.mobileState,
+                        lastActiveAt: report.profile.lastActiveAt,
+                        lastSeenAt: report.profile.lastSeenAt,
+                      });
+                      const anyAwayOnly = presence.tone === 'away';
+                      const anyOnline = presence.tone === 'online';
 
                       return (
                         <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -933,7 +818,7 @@ export function PublicMonitorProfilePage() {
                                     : 'bg-zinc-400'
                               }`}
                             />
-                            {pillText}
+                            {presence.text}
                           </span>
                         </div>
                       );
@@ -1045,604 +930,19 @@ export function PublicMonitorProfilePage() {
               </div>
             </section>
 
-            {/* Tabs + Time Filter Row */}
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-              <div
-                className="inline-flex w-fit flex-wrap items-center gap-1 rounded-xl border p-1"
-                style={{
-                  borderColor: 'var(--border-subtle)',
-                  backgroundColor: 'var(--bg-surface)',
-                }}
-                role="tablist"
-                aria-label="Study report sections"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === 'study'}
-                  onClick={() => setActiveTab('study')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                    activeTab === 'study'
-                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
-                      : 'hover:bg-black/5 dark:hover:bg-white/5'
-                  }`}
-                  style={activeTab === 'study' ? undefined : { color: 'var(--text-secondary)' }}
-                >
-                  <Activity className="h-3.5 w-3.5" />
-                  Study Report
-                </button>
-
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === 'laptop'}
-                  onClick={() => setActiveTab('laptop')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                    activeTab === 'laptop'
-                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
-                      : 'hover:bg-black/5 dark:hover:bg-white/5'
-                  }`}
-                  style={activeTab === 'laptop' ? undefined : { color: 'var(--text-secondary)' }}
-                >
-                  <Laptop className="h-3.5 w-3.5" />
-                  Laptop
-                  {(report.profile.liveStatus === 'watching' ||
-                    report.profile.liveStatus === 'active' ||
-                    report.profile.liveStatus === 'paused') &&
-                    (report.profile.currentlyWatching?.source === 'youtube_com' ||
-                      report.profile.currentlyWatching?.source === 'browser' ||
-                      report.profile.currentlyWatching?.source === 'desktop') && (
-                      <span
-                        className="live-dot-blink h-1.5 w-1.5 rounded-full bg-red-500"
-                        aria-label="Live on laptop"
-                      />
-                    )}
-                </button>
-
-                {(Boolean(report.profile.mobileLastConnectedAt) ||
-                  (report.mobileActivity?.logs.length ?? 0) > 0 ||
-                  report.access.isOwner) && (
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'mobile'}
-                    onClick={() => setActiveTab('mobile')}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                      activeTab === 'mobile'
-                        ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
-                        : 'hover:bg-black/5 dark:hover:bg-white/5'
-                    }`}
-                    style={activeTab === 'mobile' ? undefined : { color: 'var(--text-secondary)' }}
-                  >
-                    <Smartphone className="h-3.5 w-3.5" />
-                    Mobile
-                    {isMobileActivelyLive(report.profile.mobileState) && (
-                      <span
-                        className="live-dot-blink h-1.5 w-1.5 rounded-full bg-emerald-500"
-                        aria-label="Live on mobile"
-                      />
-                    )}
-                  </button>
-                )}
-
-                {report.coding.hasCoding && (
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'coding'}
-                    onClick={() => setActiveTab('coding')}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                      activeTab === 'coding'
-                        ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
-                        : 'hover:bg-black/5 dark:hover:bg-white/5'
-                    }`}
-                    style={activeTab === 'coding' ? undefined : { color: 'var(--text-secondary)' }}
-                  >
-                    <Code2 className="h-3.5 w-3.5" />
-                    Coding &amp; Dev
-                  </button>
-                )}
-              </div>
-
-              {(activeTab === 'study' || activeTab === 'laptop' || activeTab === 'mobile') && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {RANGE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setRange(opt.id)}
-                      className={`rounded-full border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                        range === opt.id
-                          ? 'border-rose-500/40 bg-rose-500/12 text-rose-500'
-                          : 'btn-secondary'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                  {range === 'date' && (
-                    <label className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}>
-                      <Calendar className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
-                      <input
-                        type="date"
-                        value={selectedDate}
-                        max={report.window.todayKey}
-                        onChange={(e) => {
-                          if (e.target.value) setSelectedDate(e.target.value);
-                        }}
-                        className="bg-transparent font-mono text-xs focus:outline-none"
-                        style={{ color: 'var(--text-primary)' }}
-                      />
-                    </label>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* STUDY REPORT TAB */}
-            {activeTab === 'study' && (
-              <div className="space-y-5">
-                {/* 4 Crisp KPI Cards */}
-                <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                  <div className="surface-card rounded-2xl p-5 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                        Total Study Time
-                      </span>
-                      <Clock className="h-4 w-4 text-rose-500" />
-                    </div>
-                    <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                      {formatWatchDuration(report.kpis.totalSeconds, report.kpis.totalMinutes)}
-                    </p>
-                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                      {report.kpis.studyBreakdown &&
-                      ((report.kpis.studyBreakdown.laptopStudySeconds ?? 0) > 0 ||
-                        (report.kpis.studyBreakdown.mobileStudySeconds ?? 0) > 0)
-                        ? `Hub ${formatWatchDuration(report.kpis.studyBreakdown.hubSeconds)} + Laptop ${formatWatchDuration(report.kpis.studyBreakdown.laptopStudySeconds)}${
-                            (report.kpis.studyBreakdown.mobileStudySeconds ?? 0) > 0
-                              ? ` + Mobile ${formatWatchDuration(report.kpis.studyBreakdown.mobileStudySeconds)}`
-                              : ''
-                          }`
-                        : report.window.startDate === report.window.endDate
-                          ? report.window.startDate
-                          : `${report.window.startDate} → ${report.window.endDate}`}
-                    </p>
-                  </div>
-
-                  <div className="surface-card rounded-2xl p-5 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                        Goal Attainment
-                      </span>
-                      <Target className="h-4 w-4 text-emerald-500" />
-                    </div>
-                    <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                      {report.kpis.goalPercent}%
-                    </p>
-                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                      Target: {formatStudyMinutes(report.kpis.goalTargetMinutes)}
-                    </p>
-                  </div>
-
-                  <div className="surface-card rounded-2xl p-5 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                        Lectures Completed
-                      </span>
-                      <CheckCircle2 className="h-4 w-4 text-cyan-500" />
-                    </div>
-                    <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                      {report.kpis.lecturesCompleted}
-                      <span className="ml-1.5 text-sm font-medium" style={{ color: 'var(--text-muted)' }}>
-                        / {report.kpis.lecturesWatched} watched
-                      </span>
-                    </p>
-                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                      In selected window
-                    </p>
-                  </div>
-
-                  <div className="surface-card rounded-2xl p-5 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                        Current Streak
-                      </span>
-                      <Flame className="h-4 w-4 text-amber-500" />
-                    </div>
-                    <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                      {report.kpis.currentStreak}
-                      <span className="ml-1 text-sm font-medium" style={{ color: 'var(--text-muted)' }}>
-                        days
-                      </span>
-                    </p>
-                    <p className="inline-flex items-center gap-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-                      <Award className="h-3.5 w-3.5 text-violet-400" />
-                      Best: {report.kpis.longestStreak} days
-                    </p>
-                  </div>
-                </section>
-
-                {/* Charts Row: Daily Trend + Subject Breakdown */}
-                <section className="grid gap-5 lg:grid-cols-2">
-                  <div className="surface-card rounded-2xl p-5 space-y-4">
-                    <div className="flex items-center gap-2">
-                      <TrendingUp className="h-4 w-4 text-rose-500" />
-                      <h2 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                        Daily Study Trend
-                      </h2>
-                    </div>
-                    {trendSeries.every((d) => d.minutes === 0) ? (
-                      <div className="flex h-52 flex-col items-center justify-center text-center px-4">
-                        <Clock className="h-6 w-6 mb-2 opacity-40" style={{ color: 'var(--text-muted)' }} />
-                        <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                          No watch minutes recorded across this window yet.
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="h-52 w-full">
-                        <ResponsiveContainer width="100%" height="100%">
-                          <AreaChart data={trendSeries} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
-                            <defs>
-                              <linearGradient id="monitorMinutesGrad" x1="0" y1="0" x2="0" y2="1">
-                                <stop offset="5%" stopColor="#f43f5e" stopOpacity={0.35} />
-                                <stop offset="95%" stopColor="#f43f5e" stopOpacity={0} />
-                              </linearGradient>
-                            </defs>
-                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-subtle)" />
-                            <XAxis
-                              dataKey="date"
-                              tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                              axisLine={false}
-                              tickLine={false}
-                              minTickGap={16}
-                            />
-                            <YAxis
-                              allowDecimals={false}
-                              tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                              axisLine={false}
-                              tickLine={false}
-                            />
-                            <Tooltip
-                              contentStyle={{
-                                backgroundColor: 'var(--bg-surface)',
-                                border: '1px solid var(--border-strong)',
-                                borderRadius: '10px',
-                                fontSize: '12px',
-                                color: 'var(--text-primary)',
-                              }}
-                            />
-                            <Area
-                              type="monotone"
-                              dataKey="minutes"
-                              name="Minutes Studied"
-                              stroke="#f43f5e"
-                              strokeWidth={2}
-                              fillOpacity={1}
-                              fill="url(#monitorMinutesGrad)"
-                            />
-                          </AreaChart>
-                        </ResponsiveContainer>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="surface-card rounded-2xl p-5 space-y-4">
-                    <div className="flex items-center gap-2">
-                      <GraduationCap className="h-4 w-4 text-emerald-500" />
-                      <h2 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                        Subject Breakdown
-                      </h2>
-                    </div>
-
-                    {report.subjectBreakdown.length === 0 ? (
-                      <div className="flex h-52 flex-col items-center justify-center text-center px-4">
-                        <BookOpen className="h-6 w-6 mb-2 opacity-40" style={{ color: 'var(--text-muted)' }} />
-                        <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                          No subjects logged in this time range.
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="space-y-3 max-h-52 overflow-y-auto pr-1">
-                        {report.subjectBreakdown.map((item, idx) => {
-                          const pct = Math.round((item.minutes / maxSubjectMinutes) * 100);
-                          return (
-                            <div key={item.subject} className="space-y-1.5">
-                              <div className="flex items-center justify-between gap-2 text-xs">
-                                <span className="truncate font-semibold" style={{ color: 'var(--text-primary)' }}>
-                                  {item.subject}
-                                </span>
-                                <span className="font-mono-stats shrink-0" style={{ color: 'var(--text-secondary)' }}>
-                                  {formatStudyMinutes(item.minutes)} • {item.completed}/{item.lectures} done
-                                </span>
-                              </div>
-                              <div className="h-2 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--bg-canvas)' }}>
-                                <div
-                                  className={`h-full rounded-full ${SUBJECT_BAR_COLORS[idx % SUBJECT_BAR_COLORS.length]}`}
-                                  style={{ width: `${Math.max(4, pct)}%` }}
-                                />
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                </section>
-
-                {/* Time by Source (Master Sum Breakdown: Hub + Laptop Study = Total Study Time) */}
-                {report.kpis.sourceBreakdown && (() => {
-                  const sb = report.kpis.sourceBreakdown;
-                  const desktopIdeDevSecs = (sb.desktopIdeSeconds ?? 0) + (sb.desktopDevSeconds ?? 0);
-                  const desktopDocsSecs = sb.desktopDocsSeconds ?? 0;
-                  const mobileStudySecs = sb.mobileStudySeconds ?? 0;
-                  const laptopStudySecs =
-                    sb.iitmSeconds +
-                    sb.leetcodeSeconds +
-                    sb.codingOtherSeconds +
-                    sb.githubSeconds +
-                    desktopIdeDevSecs +
-                    desktopDocsSecs +
-                    sb.chatgptSeconds +
-                    sb.geminiSeconds +
-                    sb.otherAiSeconds +
-                    sb.docsResearchSeconds +
-                    sb.ytStudySeconds;
-                  const sources = [
-                    { key: 'hub', label: 'My Learning Hub', secs: sb.hubSeconds, color: 'bg-rose-500', text: 'text-rose-500' },
-                    { key: 'iitm', label: 'IITM BS Portal', secs: sb.iitmSeconds, color: 'bg-indigo-500', text: 'text-indigo-400' },
-                    { key: 'leetcode', label: 'LeetCode & Coding', secs: sb.leetcodeSeconds + sb.codingOtherSeconds, color: 'bg-emerald-500', text: 'text-emerald-500' },
-                    { key: 'github', label: 'GitHub', secs: sb.githubSeconds, color: 'bg-violet-500', text: 'text-violet-400' },
-                    { key: 'desktop_ide', label: 'IDE & Dev', secs: desktopIdeDevSecs, color: 'bg-blue-500', text: 'text-blue-400' },
-                    { key: 'desktop_docs', label: 'Docs & PDFs', secs: desktopDocsSecs, color: 'bg-fuchsia-500', text: 'text-fuchsia-400' },
-                    { key: 'chatgpt', label: 'ChatGPT', secs: sb.chatgptSeconds, color: 'bg-teal-500', text: 'text-teal-400' },
-                    { key: 'gemini', label: 'Gemini', secs: sb.geminiSeconds, color: 'bg-sky-500', text: 'text-sky-400' },
-                    { key: 'other_ai', label: 'Other AI & Docs', secs: sb.otherAiSeconds + sb.docsResearchSeconds, color: 'bg-cyan-500', text: 'text-cyan-400' },
-                    { key: 'yt_study', label: 'YouTube Study', secs: sb.ytStudySeconds, color: 'bg-green-500', text: 'text-green-500' },
-                    ...(mobileStudySecs > 0
-                      ? [{ key: 'mobile_study', label: 'Mobile Study', secs: mobileStudySecs, color: 'bg-sky-500', text: 'text-sky-400' }]
-                      : []),
-                  ];
-                  const activeSources = sources.filter((s) => s.secs > 0);
-                  const totalStudy = Math.max(1, sb.totalStudySeconds);
-                  return (
-                    <section className="surface-card rounded-2xl p-5 space-y-3.5">
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div>
-                          <h2 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                            Time by Source (Study Breakdown)
-                          </h2>
-                          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                            Per-platform productive study time counted toward your daily goal
-                          </p>
-                        </div>
-                        <div
-                          className="font-mono-stats inline-flex flex-wrap items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-semibold"
-                          style={{
-                            borderColor: 'var(--border-subtle)',
-                            backgroundColor: 'var(--bg-canvas)',
-                            color: 'var(--text-primary)',
-                          }}
-                        >
-                          <span className="text-rose-500">Total ({formatWatchDuration(sb.totalStudySeconds)})</span>
-                          <span style={{ color: 'var(--text-muted)' }}>=</span>
-                          <span>Hub ({formatWatchDuration(sb.hubSeconds)})</span>
-                          <span style={{ color: 'var(--text-muted)' }}>+</span>
-                          <span className="text-emerald-500">Laptop ({formatWatchDuration(laptopStudySecs)})</span>
-                          {mobileStudySecs > 0 && (
-                            <>
-                              <span style={{ color: 'var(--text-muted)' }}>+</span>
-                              <span className="text-sky-400">Mobile ({formatWatchDuration(mobileStudySecs)})</span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-
-                      {activeSources.length > 0 && (
-                        <div className="flex h-3 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--bg-canvas)' }}>
-                          {activeSources.map((s) => (
-                            <div
-                              key={s.key}
-                              className={`h-full ${s.color}`}
-                              style={{ width: `${Math.max(2, Math.round((s.secs / totalStudy) * 100))}%` }}
-                              title={`${s.label}: ${formatWatchDuration(s.secs)}`}
-                            />
-                          ))}
-                        </div>
-                      )}
-
-                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-                        {sources.map((s) => (
-                          <div
-                            key={s.key}
-                            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${s.secs > 0 ? '' : 'opacity-55'}`}
-                            style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-                          >
-                            <span className="flex min-w-0 items-center gap-1.5">
-                              <span className={`h-2 w-2 shrink-0 rounded-full ${s.color}`} />
-                              <span className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
-                                {s.label}
-                              </span>
-                            </span>
-                            <span className={`font-mono-stats shrink-0 font-semibold ${s.secs > 0 ? s.text : ''}`} style={s.secs > 0 ? undefined : { color: 'var(--text-muted)' }}>
-                              {formatWatchDuration(s.secs)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-
-                      <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        Songs, Shorts, social/entertainment sites, and uncategorized desktop apps are tracked in the <strong>Laptop</strong> tab and excluded from Study Hours.
-                      </p>
-                    </section>
-                  );
-                })()}
-
-                {/* Study Consistency Heatmap */}
-                <section
-                  data-testid="study-heatmap-section"
-                  className="surface-card rounded-2xl p-5 space-y-4"
-                >
-                  <div className="flex items-center gap-2">
-                    <Flame className="h-4 w-4 text-rose-500" />
-                    <div>
-                      <h2 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                        Study Consistency Heatmap
-                      </h2>
-                      <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                        20-week daily watch-time record
-                      </p>
-                    </div>
-                  </div>
-                  <StudyHeatmap data={studyHeatmapData} weeks={20} accent="study" unitLabel="m studied" />
-                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    Includes My Learning Hub, IITM BS Portal, coding judges, GitHub, Desktop IDEs/Terminal/PDFs, AI tools, docs/research, and YouTube Study. Entertainment, songs, Shorts, and distractions are excluded.
-                  </p>
-                </section>
-
-                {/* Detailed Lecture Activity Log */}
-                <section className="surface-card rounded-2xl overflow-hidden">
-                  <div
-                    className="flex flex-wrap items-center justify-between gap-2 px-5 py-4 border-b"
-                    style={{ borderColor: 'var(--border-subtle)' }}
-                  >
-                    <div>
-                      <h2 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                        Lecture Activity Log
-                      </h2>
-                      <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                        {report.lectureLogs.length} lecture{report.lectureLogs.length === 1 ? '' : 's'} logged
-                        {!report.profile.shareLectureTitles && !report.access.isOwner
-                          ? ' • Titles hidden by privacy setting'
-                          : ''}
-                      </p>
-                    </div>
-                  </div>
-
-                  {report.lectureLogs.length === 0 ? (
-                    <div className="px-5 py-12 text-center space-y-1.5">
-                      <BookOpen className="mx-auto h-6 w-6 opacity-40" style={{ color: 'var(--text-muted)' }} />
-                      <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-                        No lectures logged for this date range
-                      </p>
-                      <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                        Try switching to &ldquo;Last 7 Days&rdquo; or &ldquo;Last 30 Days&rdquo; above.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                      {report.lectureLogs.map((log) => (
-                        <div
-                          key={log.id}
-                          className="flex flex-col gap-3 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between hover:bg-black/2 dark:hover:bg-white/2"
-                          style={{ borderColor: 'var(--border-subtle)' }}
-                        >
-                          <div className="flex min-w-0 items-center gap-3">
-                            {log.thumbnailUrl ? (
-                              <img
-                                src={log.thumbnailUrl}
-                                alt={log.title}
-                                loading="lazy"
-                                className="h-12 w-20 shrink-0 rounded-lg object-cover border"
-                                style={{ borderColor: 'var(--border-subtle)' }}
-                              />
-                            ) : (
-                              <div
-                                className="flex h-12 w-20 shrink-0 items-center justify-center rounded-lg border"
-                                style={{
-                                  borderColor: 'var(--border-subtle)',
-                                  backgroundColor: 'var(--bg-canvas)',
-                                }}
-                              >
-                                <Play className="h-4 w-4 opacity-50" style={{ color: 'var(--text-muted)' }} />
-                              </div>
-                            )}
-
-                            <div className="min-w-0 space-y-0.5">
-                              <p className="line-clamp-1 text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                                {log.title}
-                              </p>
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                <span
-                                  className="rounded px-1.5 py-0.5 font-medium"
-                                  style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
-                                >
-                                  {log.subjectName}
-                                </span>
-                                {log.channelName && <span>{log.channelName}</span>}
-                                {log.playlistTitle && <span className="truncate max-w-[200px]">• {log.playlistTitle}</span>}
-                                <span>• {log.studyDate} {formatClockTime(log.lastWatchedAt)}</span>
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="flex shrink-0 items-center gap-2.5 self-end sm:self-center">
-                            <span className="font-mono-stats text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                              {formatWatchDuration(log.secondsWatched, log.minutesWatched)}
-                              {log.durationSeconds ? ` / ${formatTimestamp(log.durationSeconds)}` : ''}
-                            </span>
-
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                                log.completed
-                                  ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-500'
-                                  : 'border-amber-500/30 bg-amber-500/10 text-amber-500'
-                              }`}
-                            >
-                              {log.completed ? 'Completed' : 'In Progress'}
-                            </span>
-
-                            {log.videoId && (
-                              <a
-                                href={`https://www.youtube.com/watch?v=${encodeURIComponent(log.videoId)}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                aria-label="Open lecture on YouTube"
-                                className="btn-secondary rounded-lg p-1.5"
-                              >
-                                <ExternalLink className="h-3.5 w-3.5" />
-                              </a>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-              </div>
-            )}
-
-            {/* LAPTOP TAB (BROWSER + DESKTOP APPS) */}
-            {activeTab === 'laptop' && (
-              <BrowserActivityTab
-                data={report.browserActivity}
-                shareLectureTitles={report.profile.shareLectureTitles}
-                isOwner={report.access.isOwner}
-              />
-            )}
-
-            {/* MOBILE TAB (ANDROID COMPANION APK) */}
-            {activeTab === 'mobile' && (
-              <MobileActivityTab
-                data={report.mobileActivity}
-                mobileState={report.profile.mobileState}
-                shareLectureTitles={report.profile.shareLectureTitles}
-                isOwner={report.access.isOwner}
-              />
-            )}
-
-            {/* CODING & DEV TAB (ONLY IF CONFIGURED!) */}
-            {activeTab === 'coding' && report.coding.hasCoding && (
-              <CodingStatsTab
-                codolioUsername={report.coding.codolioUsername}
-                leetcodeUsername={report.coding.leetcodeUsername}
-                githubUsername={report.coding.githubUsername}
-                leetcode={report.coding.leetcode}
-                github={report.coding.github}
-                isSyncing={isSyncingCoding}
-                syncWarnings={syncWarnings}
-                onSync={() => void handleSyncCoding()}
-              />
-            )}
+            <MonitorReportBody
+              mode={report.access.isOwner ? 'owner' : 'public'}
+              report={report}
+              range={range}
+              onRangeChange={setRange}
+              selectedDate={selectedDate}
+              onSelectedDateChange={setSelectedDate}
+              activeTab={activeTab}
+              onActiveTabChange={setActiveTab}
+              isSyncingCoding={isSyncingCoding}
+              syncWarnings={syncWarnings}
+              onSyncCoding={() => void handleSyncCoding()}
+            />
           </div>
         )}
       </main>
