@@ -4,19 +4,25 @@ import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Privacy-strict NotificationListenerService:
  * - Inspects ONLY ongoing call notifications (Notification.CATEGORY_CALL / call apps)
  *   to extract strictly call-state keywords (voice/video/incoming) — NEVER stores caller name/number!
- * - Detects persistent Chrome/Brave Incognito notification flag (`incognitoOpen`).
- * - Queries MediaSessionManager.getActiveSessions(...) for exact foreground & background media
- *   metadata (title, artist/channel, duration, position, play/pause state).
+ * - Tracks per-browser-package Incognito / Private / Secret / InPrivate notification flags strictly as booleans.
+ * - Registers live MediaController.Callbacks so scrubbing/seeking, pausing, resuming, and speed changes
+ *   trigger immediate timestamp pushes using Android's official elapsedRealtime() formula.
+ * - Scrubs MediaSession metadata for ANY browser package currently in Incognito/Private mode!
  * - NEVER reads or stores SMS, OTP, WhatsApp/Telegram chat message bodies, or banking notifications!
  */
 class MlhNotificationListener : NotificationListenerService() {
@@ -26,7 +32,7 @@ class MlhNotificationListener : NotificationListenerService() {
         private var instance: MlhNotificationListener? = null
 
         fun rescanMediaSessions(foregroundPkg: String?) {
-            instance?.scanMediaSessions(foregroundPkg)
+            instance?.scanMediaSessions(foregroundPkg, notifyOnChange = true)
         }
     }
 
@@ -40,22 +46,22 @@ class MlhNotificationListener : NotificationListenerService() {
         "org.telegram.messenger"
     )
 
-    private val browserPackages = setOf(
-        "com.android.chrome",
-        "com.brave.browser",
-        "com.chrome.beta",
-        "com.chrome.dev",
-        "com.microsoft.emmx",
-        "org.mozilla.firefox",
-        "com.sec.android.app.sbrowser",
-        "com.opera.browser"
-    )
-
     private val mediaPackages = setOf(
         "com.google.android.youtube",
         "app.revanced.android.youtube",
         "com.google.android.apps.youtube.music",
         "com.spotify.music"
+    )
+
+    private val privateNotifMarkers = listOf(
+        "incognito",
+        "close all incognito",
+        "private tab",
+        "private tabs",
+        "close all private",
+        "private browsing",
+        "inprivate",
+        "secret mode"
     )
 
     private val sensitivePackages = listOf(
@@ -64,31 +70,91 @@ class MlhNotificationListener : NotificationListenerService() {
         "onlinesbi", "hdfcbank", "icicibank", "axisbank", "kotak", "razorpay", "paypal"
     )
 
+    private val registeredCallbacks = ConcurrentHashMap<MediaSession.Token, Pair<MediaController, MediaController.Callback>>()
+    private val callbackHandler = Handler(Looper.getMainLooper())
+
     override fun onListenerConnected() {
         super.onListenerConnected()
         instance = this
         rescanActiveNotifications()
-        scanMediaSessions(LiveSignalBus.currentForegroundPkg.get())
+        scanMediaSessions(LiveSignalBus.currentForegroundPkg.get(), notifyOnChange = true)
     }
 
     override fun onListenerDisconnected() {
+        unregisterAllCallbacks()
         if (instance === this) instance = null
         super.onListenerDisconnected()
     }
 
     override fun onDestroy() {
+        unregisterAllCallbacks()
         if (instance === this) instance = null
         super.onDestroy()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         rescanActiveNotifications()
-        scanMediaSessions(LiveSignalBus.currentForegroundPkg.get())
+        scanMediaSessions(LiveSignalBus.currentForegroundPkg.get(), notifyOnChange = true)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         rescanActiveNotifications()
-        scanMediaSessions(LiveSignalBus.currentForegroundPkg.get())
+        scanMediaSessions(LiveSignalBus.currentForegroundPkg.get(), notifyOnChange = true)
+    }
+
+    private fun unregisterAllCallbacks() {
+        for ((_, pair) in registeredCallbacks) {
+            try {
+                pair.first.unregisterCallback(pair.second)
+            } catch (_: Exception) {
+            }
+        }
+        registeredCallbacks.clear()
+    }
+
+    private fun syncCallbacks(controllers: List<MediaController>) {
+        val activeTokens = controllers.mapNotNull { it.sessionToken }.toSet()
+
+        // Cleanup stale callbacks
+        val staleTokens = registeredCallbacks.keys.filter { it !in activeTokens }
+        for (tok in staleTokens) {
+            registeredCallbacks.remove(tok)?.let { (ctrl, cb) ->
+                try {
+                    ctrl.unregisterCallback(cb)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        // Register callbacks for new controllers (catches live seek/scrub/pause/resume immediately!)
+        for (ctrl in controllers) {
+            val pkg = ctrl.packageName?.lowercase().orEmpty()
+            if (pkg.isBlank() || isSensitive(pkg)) continue
+            val tok = ctrl.sessionToken ?: continue
+            if (registeredCallbacks.containsKey(tok)) continue
+
+            val cb = object : MediaController.Callback() {
+                override fun onPlaybackStateChanged(state: PlaybackState?) {
+                    scanMediaSessions(LiveSignalBus.currentForegroundPkg.get(), notifyOnChange = true)
+                    LiveSignalBus.notifyChanged(180L)
+                }
+
+                override fun onMetadataChanged(metadata: MediaMetadata?) {
+                    scanMediaSessions(LiveSignalBus.currentForegroundPkg.get(), notifyOnChange = true)
+                    LiveSignalBus.notifyChanged(200L)
+                }
+
+                override fun onSessionDestroyed() {
+                    registeredCallbacks.remove(tok)
+                    scanMediaSessions(LiveSignalBus.currentForegroundPkg.get(), notifyOnChange = true)
+                }
+            }
+            try {
+                ctrl.registerCallback(cb, callbackHandler)
+                registeredCallbacks[tok] = ctrl to cb
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun appLabelFor(pkg: String): String {
@@ -119,7 +185,7 @@ class MlhNotificationListener : NotificationListenerService() {
         }
 
         var foundCall: CallSignal? = null
-        var foundIncognito = false
+        val foundIncognitoPkgs = HashSet<String>()
         var fallbackNotifMedia: RichMediaSignal? = null
 
         for (sbn in list) {
@@ -128,12 +194,13 @@ class MlhNotificationListener : NotificationListenerService() {
             val extras = notif.extras ?: continue
             val isOngoing = (notif.flags and Notification.FLAG_ONGOING_EVENT) != 0
 
-            // 1. Browser persistent Incognito notification check (strictly boolean flag!)
-            if (pkg in browserPackages && isOngoing) {
+            // 1. Per-browser-package Incognito / Private / Secret / InPrivate check (boolean only — text discarded!)
+            if (LiveSignalBus.isBrowserPkg(pkg) && isOngoing) {
                 val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.lowercase().orEmpty()
                 val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.lowercase().orEmpty()
-                if (title.contains("incognito") || text.contains("incognito")) {
-                    foundIncognito = true
+                val combined = "$title $text"
+                if (privateNotifMarkers.any { combined.contains(it) }) {
+                    foundIncognitoPkgs.add(pkg)
                 }
                 continue
             }
@@ -183,7 +250,7 @@ class MlhNotificationListener : NotificationListenerService() {
                 continue
             }
 
-            // 3. Notification fallback metadata only for known media players
+            // 3. Notification fallback metadata strictly for native media players (never browsers!)
             if (pkg in mediaPackages && (notif.category == Notification.CATEGORY_TRANSPORT || isOngoing)) {
                 val mediaTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
                 val mediaArtist = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
@@ -200,19 +267,32 @@ class MlhNotificationListener : NotificationListenerService() {
             }
         }
 
+        val prevInc = HashSet(LiveSignalBus.notifIncognitoPackages)
+        val incChanged = prevInc != foundIncognitoPkgs
+        if (incChanged) {
+            LiveSignalBus.notifIncognitoPackages.clear()
+            LiveSignalBus.notifIncognitoPackages.addAll(foundIncognitoPkgs)
+            for (incPkg in foundIncognitoPkgs) {
+                LiveSignalBus.clearBrowserFor(incPkg)
+            }
+            // Clear a11y private flag only if notification cleared AND browser not currently locked in private window
+            val cleared = prevInc - foundIncognitoPkgs
+            for (cPkg in cleared) {
+                LiveSignalBus.a11yPrivatePackages.remove(cPkg)
+            }
+        }
+
         val prevCall = LiveSignalBus.notifCall.getAndSet(foundCall)
-        val prevInc = LiveSignalBus.incognitoOpen.getAndSet(foundIncognito)
-        // Store notification fallback only if MediaSession has nothing active
         if (LiveSignalBus.mediaSession.get() == null && fallbackNotifMedia != null) {
             LiveSignalBus.mediaSession.set(fallbackNotifMedia)
         }
 
-        if (prevCall != foundCall || prevInc != foundIncognito) {
-            LiveSignalBus.notifyChanged()
+        if (prevCall != foundCall || incChanged) {
+            LiveSignalBus.notifyChanged(150L)
         }
     }
 
-    private fun scanMediaSessions(foregroundPkg: String?) {
+    private fun scanMediaSessions(foregroundPkg: String?, notifyOnChange: Boolean) {
         val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
         val controllers = try {
             msm.getActiveSessions(ComponentName(this, MlhNotificationListener::class.java))
@@ -221,6 +301,8 @@ class MlhNotificationListener : NotificationListenerService() {
         } catch (_: Exception) {
             return
         }
+
+        syncCallbacks(controllers)
 
         val fgLow = foregroundPkg?.lowercase().orEmpty()
         var fgSignal: RichMediaSignal? = null
@@ -231,6 +313,11 @@ class MlhNotificationListener : NotificationListenerService() {
         for (ctrl in controllers) {
             val pkg = ctrl.packageName?.lowercase().orEmpty()
             if (pkg.isBlank() || isSensitive(pkg)) continue
+
+            // Fail-closed privacy scrub: NEVER emit MediaSession metadata for Incognito/Private browsers!
+            if (LiveSignalBus.isBrowserPkg(pkg) && LiveSignalBus.isBrowserIncognito(pkg)) {
+                continue
+            }
 
             val meta = ctrl.metadata
             val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
@@ -253,16 +340,18 @@ class MlhNotificationListener : NotificationListenerService() {
                 isPlaying ||
                 pbState == PlaybackState.STATE_PAUSED ||
                 pbState == PlaybackState.STATE_BUFFERING
+            val speed = pb?.playbackSpeed?.takeIf { it > 0.0f && it <= 4.0f } ?: 1.0f
 
+            // Official Android MediaSession timestamp snapshot formula
             var posSec: Int? = null
             if (pb != null && pb.position >= 0L) {
-                var posMs = pb.position
-                if (isPlaying && pb.lastPositionUpdateTime > 0L) {
-                    val delta = (elapsedNow - pb.lastPositionUpdateTime).coerceAtLeast(0L)
-                    val speed = if (pb.playbackSpeed > 0f) pb.playbackSpeed else 1f
-                    posMs += (delta * speed).toLong()
+                val liveMs = if (isPlaying && pb.lastPositionUpdateTime > 0L) {
+                    pb.position.coerceAtLeast(0L) +
+                        ((elapsedNow - pb.lastPositionUpdateTime).coerceAtLeast(0L) * speed).toLong()
+                } else {
+                    pb.position.coerceAtLeast(0L)
                 }
-                val rawSec = (posMs / 1000L).toInt().coerceAtLeast(0)
+                val rawSec = (liveMs / 1000L).toInt().coerceAtLeast(0)
                 posSec = durSec?.let { rawSec.coerceAtMost(it) } ?: rawSec
             }
 
@@ -277,6 +366,8 @@ class MlhNotificationListener : NotificationListenerService() {
                         isPlaying = isPlaying,
                         positionSeconds = posSec,
                         durationSeconds = durSec,
+                        playbackRate = speed,
+                        positionSampledAtMs = nowMs,
                         source = "media_session",
                         updatedAtMs = nowMs
                     )
@@ -290,7 +381,9 @@ class MlhNotificationListener : NotificationListenerService() {
                         channelName = artist,
                         isPlaying = true,
                         positionSeconds = posSec,
-                        durationSeconds = durSec
+                        durationSeconds = durSec,
+                        playbackRate = speed,
+                        positionSampledAtMs = nowMs
                     )
                 )
             }
@@ -299,17 +392,27 @@ class MlhNotificationListener : NotificationListenerService() {
         val prevFg = LiveSignalBus.mediaSession.getAndSet(fgSignal)
         val prevBg = LiveSignalBus.backgroundMediaList.getAndSet(bgSignals)
 
+        if (!notifyOnChange) return
+
+        val prevPos = prevFg?.positionSeconds
+        val nextPos = fgSignal?.positionSeconds
+        val posJumped = prevPos != null &&
+            nextPos != null &&
+            kotlin.math.abs(nextPos - prevPos) >= 3
+
         val fgChanged =
             prevFg?.packageName != fgSignal?.packageName ||
                 prevFg?.title != fgSignal?.title ||
                 prevFg?.channelName != fgSignal?.channelName ||
                 prevFg?.isPlaying != fgSignal?.isPlaying ||
-                prevFg?.durationSeconds != fgSignal?.durationSeconds
+                prevFg?.playbackRate != fgSignal?.playbackRate ||
+                prevFg?.durationSeconds != fgSignal?.durationSeconds ||
+                posJumped
         val bgChanged =
             prevBg.map { "${it.packageName}:${it.title}" } != bgSignals.map { "${it.packageName}:${it.title}" }
 
         if (fgChanged || bgChanged) {
-            LiveSignalBus.notifyChanged()
+            LiveSignalBus.notifyChanged(if (posJumped) 180L else 220L)
         }
     }
 }

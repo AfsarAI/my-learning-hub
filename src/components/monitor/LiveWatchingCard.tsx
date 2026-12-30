@@ -62,6 +62,43 @@ const DIFF_BADGE: Record<'Easy' | 'Medium' | 'Hard', string> = {
   Hard: 'border-rose-500/35 bg-rose-500/12 text-rose-500',
 };
 
+export function snapLivePlayhead(params: {
+  currentDisplayedPos: number;
+  incomingPos: number;
+  incomingUpdatedMs: number;
+  localUpdatedMs: number;
+  isPlaying: boolean;
+  playbackRate: number;
+  durationSeconds: number | null;
+  nowMs: number;
+}): { nextBasePos: number; nextAnchorMs: number; didSnap: boolean; displayPos: number } {
+  const dur =
+    typeof params.durationSeconds === 'number' && Number.isFinite(params.durationSeconds) && params.durationSeconds > 0
+      ? params.durationSeconds
+      : null;
+  const rate =
+    typeof params.playbackRate === 'number' && Number.isFinite(params.playbackRate) && params.playbackRate >= 0.25 && params.playbackRate <= 4
+      ? params.playbackRate
+      : 1;
+  const safeIncoming = Math.max(0, Number.isFinite(params.incomingPos) ? params.incomingPos : 0);
+  const clampedIncoming = dur !== null ? Math.min(dur, safeIncoming) : safeIncoming;
+  const isNewerSample = params.incomingUpdatedMs > params.localUpdatedMs;
+  const hasBigJump = Math.abs(clampedIncoming - params.currentDisplayedPos) >= 2;
+  const didSnap = isNewerSample || hasBigJump || !params.isPlaying;
+  const elapsedSec =
+    params.isPlaying && params.incomingUpdatedMs > 0
+      ? Math.max(0, Math.min(120, (params.nowMs - params.incomingUpdatedMs) / 1000))
+      : 0;
+  const rawDisplay = params.isPlaying ? clampedIncoming + elapsedSec * rate : clampedIncoming;
+  const displayPos = dur !== null ? Math.min(dur, Math.max(0, rawDisplay)) : Math.max(0, rawDisplay);
+  return {
+    nextBasePos: clampedIncoming,
+    nextAnchorMs: params.incomingUpdatedMs > 0 ? params.incomingUpdatedMs : params.nowMs,
+    didSnap,
+    displayPos,
+  };
+}
+
 export function isMobileActivelyLive(mobileState: MobileLiveState | null | undefined): boolean {
   if (!mobileState) return false;
   const pkg = (mobileState.packageName || '').toLowerCase();
@@ -99,39 +136,91 @@ function MobileLiveCard({
   const isIncoming = mobileState.status === 'incoming_call';
 
   const pkgLow = (mobileState.packageName || '').toLowerCase();
+  const isBrowserApp =
+    pkgLow.includes('brave') ||
+    pkgLow.includes('chrome') ||
+    pkgLow.includes('firefox') ||
+    pkgLow.includes('emmx') ||
+    pkgLow.includes('opera') ||
+    pkgLow.includes('sbrowser');
+  const isPrivateBrowser =
+    !isCall &&
+    isBrowserApp &&
+    Boolean(mobileState.isPrivateWindow || (mobileState.incognitoOpen && !mobileState.currentDomain && !mobileState.videoId));
   const isMobileYt =
     !isCall &&
+    !isPrivateBrowser &&
     (Boolean(mobileState.videoId) ||
+      Boolean(mobileState.isShort) ||
       pkgLow.includes('youtube') ||
       Boolean(mobileState.currentDomain?.toLowerCase().includes('youtube.com')));
   const isShort = isMobileYt && Boolean(mobileState.isShort || mobileState.classification === 'shorts');
-  const isStudy = mobileState.classification === 'study';
+  const isStudy = !isPrivateBrowser && mobileState.classification === 'study';
   const isYtEntertainment = isMobileYt && !isStudy && !isShort;
   const isDistraction =
     !isCall &&
+    !isPrivateBrowser &&
     (isYtEntertainment || isShort || mobileState.classification === 'distraction' || mobileState.classification === 'entertainment');
 
   const isVideoPlaying = isMobileYt ? mobileState.isPlaying !== false : true;
+  const playbackRate =
+    typeof mobileState.playbackRate === 'number' && mobileState.playbackRate >= 0.25 && mobileState.playbackRate <= 4
+      ? mobileState.playbackRate
+      : 1;
   const duration =
     typeof mobileState.durationSeconds === 'number' && mobileState.durationSeconds > 0
       ? mobileState.durationSeconds
       : null;
   const basePos = Math.max(0, Number(mobileState.positionSeconds) || 0);
+  const incomingUpdatedMs =
+    typeof mobileState.positionUpdatedAt === 'number' && mobileState.positionUpdatedAt > 0
+      ? mobileState.positionUpdatedAt
+      : mobileState.syncedAt
+        ? Date.parse(mobileState.syncedAt)
+        : 0;
 
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [anchorMs, setAnchorMs] = useState(() => Date.now());
-  const [elapsedOffsetSec, setElapsedOffsetSec] = useState(0);
+  const [playhead, setPlayhead] = useState(() => ({
+    basePos,
+    anchorMs: Date.now(),
+    updatedMs: incomingUpdatedMs,
+    videoKey: `${mobileState.videoId ?? ''}:${mobileState.title ?? ''}:${isShort ? 1 : 0}`,
+  }));
 
   useEffect(() => {
-    const serverMs = serverNow ? Date.parse(serverNow) : Date.now();
-    const syncedMs = mobileState.syncedAt ? Date.parse(mobileState.syncedAt) : serverMs;
-    setAnchorMs(Date.now());
-    setElapsedOffsetSec(
-      isVideoPlaying && !Number.isNaN(serverMs) && !Number.isNaN(syncedMs)
-        ? Math.max(0, Math.min(120, (serverMs - syncedMs) / 1000))
-        : 0
-    );
-  }, [mobileState.syncedAt, mobileState.videoId, mobileState.title, basePos, isVideoPlaying, serverNow]);
+    const now = Date.now();
+    const videoKey = `${mobileState.videoId ?? ''}:${mobileState.title ?? ''}:${isShort ? 1 : 0}`;
+    const serverMs = serverNow ? Date.parse(serverNow) : now;
+    const sampleOffsetMs =
+      isVideoPlaying && !Number.isNaN(serverMs) && incomingUpdatedMs > 0
+        ? Math.max(0, Math.min(120_000, serverMs - incomingUpdatedMs))
+        : 0;
+    setPlayhead((prev) => {
+      const currentDisplayed =
+        prev.videoKey === videoKey && isVideoPlaying
+          ? prev.basePos + Math.max(0, (now - prev.anchorMs) / 1000) * playbackRate
+          : prev.basePos;
+      const snap = snapLivePlayhead({
+        currentDisplayedPos: currentDisplayed,
+        incomingPos: basePos,
+        incomingUpdatedMs,
+        localUpdatedMs: prev.videoKey === videoKey ? prev.updatedMs : 0,
+        isPlaying: isVideoPlaying,
+        playbackRate,
+        durationSeconds: duration,
+        nowMs: serverMs || now,
+      });
+      if (snap.didSnap || prev.videoKey !== videoKey) {
+        return {
+          basePos: snap.nextBasePos,
+          anchorMs: now - sampleOffsetMs,
+          updatedMs: incomingUpdatedMs || now,
+          videoKey,
+        };
+      }
+      return prev;
+    });
+  }, [mobileState.videoId, mobileState.title, isShort, basePos, incomingUpdatedMs, isVideoPlaying, playbackRate, duration, serverNow]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -142,10 +231,11 @@ function MobileLiveCard({
     return () => window.clearInterval(timer);
   }, []);
 
-  const deltaSec = isMobileYt && isVideoPlaying
-    ? Math.max(0, (nowMs - anchorMs) / 1000) + elapsedOffsetSec
+  const deltaSec = isMobileYt && !isShort && isVideoPlaying
+    ? Math.max(0, (nowMs - playhead.anchorMs) / 1000) * playbackRate
     : 0;
-  const livePos = duration ? Math.min(duration, basePos + deltaSec) : basePos + deltaSec;
+  const rawLivePos = isMobileYt && !isShort ? (isVideoPlaying ? playhead.basePos + deltaSec : basePos) : 0;
+  const livePos = duration ? Math.min(duration, Math.max(0, rawLivePos)) : Math.max(0, rawLivePos);
   const progressPct = duration ? Math.min(100, Math.max(0, (livePos / duration) * 100)) : 0;
 
   const startMs = mobileState.sessionStartedAt ? Date.parse(mobileState.sessionStartedAt) : NaN;
@@ -156,7 +246,7 @@ function MobileLiveCard({
     ? isIncoming
       ? 'border-amber-500/55 bg-amber-500/[0.08]'
       : 'border-emerald-500/50 bg-emerald-500/[0.07]'
-    : mobileState.incognitoOpen || isShort
+    : isPrivateBrowser || mobileState.incognitoOpen || isShort
       ? 'border-rose-500/50 bg-rose-500/[0.07]'
       : isDistraction
         ? 'border-amber-500/45 bg-amber-500/[0.06]'
@@ -172,37 +262,42 @@ function MobileLiveCard({
         : mobileState.callApp === 'telegram'
           ? 'telegram'
           : 'phone'
-    : isMobileYt
-      ? pkgLow.includes('music')
-        ? 'youtube.music'
-        : 'youtube.com'
-      : mobileState.currentDomain || mobileState.packageName || mobileState.appName;
+    : isPrivateBrowser
+      ? mobileState.packageName || mobileState.appName
+      : isMobileYt
+        ? pkgLow.includes('music')
+          ? 'youtube.music'
+          : 'youtube.com'
+        : mobileState.currentDomain || mobileState.packageName || mobileState.appName;
 
   const isBrowserSite =
-    !isCall && !isMobileYt && Boolean(mobileState.currentDomain) &&
-    (pkgLow.includes('brave') || pkgLow.includes('chrome') || pkgLow.includes('firefox') || pkgLow.includes('emmx') || pkgLow.includes('opera') || pkgLow.includes('sbrowser'));
+    !isCall && !isPrivateBrowser && !isMobileYt && Boolean(mobileState.currentDomain) && isBrowserApp;
 
   const browserBadge =
-    isBrowserSite || (isMobileYt && (pkgLow.includes('brave') || pkgLow.includes('chrome') || pkgLow.includes('firefox')))
+    isBrowserSite || (isMobileYt && isBrowserApp)
       ? pkgLow.includes('brave')
         ? 'Brave'
         : pkgLow.includes('firefox')
           ? 'Firefox'
-          : 'Chrome'
+          : pkgLow.includes('emmx')
+            ? 'Edge'
+            : 'Chrome'
       : null;
 
   const title = isCall
     ? mobileState.callLabel || mobileState.appName || 'Active Call'
-    : isMobileYt
-      ? mobileState.title || mobileState.activeMediaTitle || (isShort ? 'YouTube Short' : 'YouTube')
-      : isBrowserSite
-        ? mobileState.title && mobileState.title !== mobileState.appName
-          ? mobileState.title
-          : mobileState.currentDomain || mobileState.appName || 'Browser'
-        : mobileState.appName || 'Android App';
+    : isPrivateBrowser
+      ? mobileState.appName || (pkgLow.includes('brave') ? 'Brave' : 'Chrome')
+      : isMobileYt
+        ? mobileState.title || mobileState.activeMediaTitle || (isShort ? 'YouTube Short' : 'YouTube')
+        : isBrowserSite
+          ? mobileState.title && mobileState.title !== mobileState.appName
+            ? mobileState.title
+            : mobileState.currentDomain || mobileState.appName || 'Browser'
+          : mobileState.appName || 'Android App';
 
   const thumbUrl =
-    isMobileYt
+    isMobileYt && !isShort
       ? mobileState.thumbnailUrl ||
         (mobileState.videoId
           ? `https://i.ytimg.com/vi/${encodeURIComponent(mobileState.videoId)}/hqdefault.jpg`
@@ -210,7 +305,7 @@ function MobileLiveCard({
       : null;
 
   const targetUrl =
-    isCall
+    isCall || isPrivateBrowser
       ? null
       : isMobileYt && mobileState.videoId
         ? isShort
@@ -350,13 +445,15 @@ function MobileLiveCard({
               {isMobileYt && (
                 <span
                   className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
-                    isVideoPlaying
-                      ? 'border-red-500/35 bg-red-500/12 text-red-500 dark:text-red-400'
-                      : 'border-amber-500/35 bg-amber-500/12 text-amber-500'
+                    isShort
+                      ? 'border-rose-500/45 bg-rose-500/15 text-rose-500'
+                      : isVideoPlaying
+                        ? 'border-red-500/35 bg-red-500/12 text-red-500 dark:text-red-400'
+                        : 'border-amber-500/35 bg-amber-500/12 text-amber-500'
                   }`}
                 >
-                  {isVideoPlaying ? <Radio className="h-2.5 w-2.5" /> : <Pause className="h-2.5 w-2.5" />}
-                  {isVideoPlaying ? 'Watching' : 'Paused'}
+                  {isShort ? <Film className="h-2.5 w-2.5" /> : isVideoPlaying ? <Radio className="h-2.5 w-2.5" /> : <Pause className="h-2.5 w-2.5" />}
+                  {isShort ? 'Watching Short' : isVideoPlaying ? 'Watching' : 'Paused'}
                 </span>
               )}
 
@@ -375,6 +472,11 @@ function MobileLiveCard({
                 <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/45 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-500">
                   <Film className="h-2.5 w-2.5" />
                   YouTube Short
+                </span>
+              ) : isPrivateBrowser ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/50 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-500">
+                  <EyeOff className="h-2.5 w-2.5" />
+                  Incognito Tab Open
                 </span>
               ) : isStudy ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-bold text-emerald-500">
@@ -399,7 +501,7 @@ function MobileLiveCard({
                 </span>
               ) : null}
 
-              {mobileState.incognitoOpen && (
+              {mobileState.incognitoOpen && !isPrivateBrowser && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/50 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-500">
                   <EyeOff className="h-2.5 w-2.5" />
                   Incognito Tab Open
@@ -463,13 +565,16 @@ function MobileLiveCard({
             )}
 
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
-              {isMobileYt && mobileState.channelName && (
+              {isPrivateBrowser && (
+                <span className="font-medium text-rose-400">Private browsing — site hidden</span>
+              )}
+              {!isPrivateBrowser && isMobileYt && mobileState.channelName && (
                 <span className="font-medium">{mobileState.channelName}</span>
               )}
-              {mobileState.currentDomain && !isMobileYt && (
+              {!isPrivateBrowser && mobileState.currentDomain && !isMobileYt && (
                 <span className="font-mono text-[11px]">{mobileState.currentDomain}</span>
               )}
-              {!isMobileYt && mobileState.activeMediaTitle && (
+              {!isPrivateBrowser && !isMobileYt && mobileState.activeMediaTitle && (
                 <span className="inline-flex items-center gap-1 truncate max-w-[320px]">
                   <Volume2 className="h-3 w-3 shrink-0 text-emerald-500" />
                   {mobileState.activeMediaTitle}
@@ -603,20 +708,42 @@ function SingleSessionCard({
   });
 
   useEffect(() => {
-    const serverMs = serverNow ? Date.parse(serverNow) : Date.now();
+    const now = Date.now();
+    const serverMs = serverNow ? Date.parse(serverNow) : now;
     const syncedMs = watching.syncedAt ? Date.parse(watching.syncedAt) : serverMs;
     const sessionMs = Date.parse(watching.sessionStartedAt || watching.startedAt);
-    setAnchor({
-      key: anchorKey,
-      localAtMs: Date.now(),
-      basePos: basePosition,
-      elapsedOffsetSec:
-        isWatching && !Number.isNaN(serverMs) && !Number.isNaN(syncedMs)
-          ? Math.max(0, Math.min(120, (serverMs - syncedMs) / 1000))
-          : 0,
-      sessionStartMs: Number.isNaN(sessionMs) ? Date.now() : sessionMs,
+    const sampleOffsetSec =
+      isWatching && !Number.isNaN(serverMs) && !Number.isNaN(syncedMs)
+        ? Math.max(0, Math.min(120, (serverMs - syncedMs) / 1000))
+        : 0;
+    setAnchor((prev) => {
+      const sameKey = prev.key.split(':')[0] + ':' + prev.key.split(':')[1] === anchorKey.split(':')[0] + ':' + anchorKey.split(':')[1];
+      const currentDisplayed =
+        sameKey && isWatching
+          ? prev.basePos + (Math.max(0, (now - prev.localAtMs) / 1000) + prev.elapsedOffsetSec) * playbackRate
+          : prev.basePos;
+      const snap = snapLivePlayhead({
+        currentDisplayedPos: currentDisplayed,
+        incomingPos: basePosition,
+        incomingUpdatedMs: Number.isNaN(syncedMs) ? now : syncedMs,
+        localUpdatedMs: sameKey ? prev.localAtMs : 0,
+        isPlaying: isWatching,
+        playbackRate,
+        durationSeconds: duration,
+        nowMs: serverMs || now,
+      });
+      if (snap.didSnap || prev.key !== anchorKey) {
+        return {
+          key: anchorKey,
+          localAtMs: now,
+          basePos: snap.nextBasePos,
+          elapsedOffsetSec: sampleOffsetSec,
+          sessionStartMs: Number.isNaN(sessionMs) ? now : sessionMs,
+        };
+      }
+      return prev;
     });
-  }, [anchorKey, basePosition, isWatching, serverNow, watching.syncedAt, watching.sessionStartedAt, watching.startedAt]);
+  }, [anchorKey, basePosition, isWatching, serverNow, watching.syncedAt, watching.sessionStartedAt, watching.startedAt, playbackRate, duration]);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
 

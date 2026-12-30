@@ -69,6 +69,8 @@ export interface MobileBackgroundMediaItem {
   isPlaying: boolean;
   positionSeconds?: number | null;
   durationSeconds?: number | null;
+  playbackRate?: number | null;
+  positionUpdatedAt?: number | null;
   videoId?: string | null;
   thumbnailUrl?: string | null;
 }
@@ -84,6 +86,8 @@ export interface MobileLiveState {
   callApp?: string | null;
   callLabel?: string | null;
   incognitoOpen?: boolean;
+  incognitoPackages?: string[];
+  isPrivateWindow?: boolean;
   activeMediaTitle?: string | null;
   activeMediaApp?: string | null;
   currentDomain?: string | null;
@@ -98,6 +102,8 @@ export interface MobileLiveState {
   isPlaying?: boolean | null;
   positionSeconds?: number | null;
   durationSeconds?: number | null;
+  playbackRate?: number | null;
+  positionUpdatedAt?: number | null;
   mobileBackgroundMedia?: MobileBackgroundMediaItem[];
   screenOn: boolean;
   usageAccessGranted?: boolean | null;

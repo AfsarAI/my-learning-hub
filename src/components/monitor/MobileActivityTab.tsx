@@ -179,7 +179,7 @@ export function MobileActivityTab({
                 Connected to Android App — waiting for Usage Access permission or first app switch
               </p>
               <p style={{ color: 'var(--text-secondary)' }}>
-                On Android 14/15: open <strong>App Info → ⋮ → Allow restricted settings</strong>, then enable <strong>Usage Access</strong> in MLH Monitor v1.2 to track WhatsApp, YouTube, apps &amp; screen time.
+                On Android 14/15: open <strong>App Info → ⋮ → Allow restricted settings</strong>, then enable <strong>Usage Access</strong> in MLH Monitor v1.3 to track WhatsApp, YouTube, apps &amp; screen time.
               </p>
             </div>
           </div>
@@ -458,11 +458,14 @@ export function MobileActivityTab({
                       </p>
                     )}
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {log.incognitoOpen && !log.browserDomain && (
+                        <span className="font-medium text-rose-400">Private browsing — site hidden</span>
+                      )}
                       {log.channelName && <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>{log.channelName}</span>}
                       {log.browserName && log.browserDomain && !log.appName.includes(log.browserDomain) && (
                         <span>{log.browserName} • <span className="font-mono">{log.browserDomain}</span></span>
                       )}
-                      <span>{log.channelName ? `• ${log.category}` : log.category}</span>
+                      <span>{log.channelName || (log.incognitoOpen && !log.browserDomain) ? `• ${log.category}` : log.category}</span>
                       {typeof log.durationSeconds === 'number' && log.durationSeconds > 0 && (
                         <span className="font-mono-stats">• {formatTimestamp(log.durationSeconds)}</span>
                       )}

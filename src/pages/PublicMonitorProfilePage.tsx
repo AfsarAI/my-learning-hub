@@ -304,7 +304,7 @@ export function PublicMonitorProfilePage() {
           .map((s) => `${s.clientId ?? s.source}:${s.pageKey ?? s.videoId}`)
           .join(',');
         const mobSig = live.mobileState
-          ? `${live.mobileState.status}:${live.mobileState.packageName ?? ''}:${live.mobileState.incognitoOpen ? 1 : 0}`
+          ? `${live.mobileState.status}:${live.mobileState.packageName ?? ''}:${live.mobileState.isShort ? 1 : 0}:${live.mobileState.isPrivateWindow ? 1 : 0}:${live.mobileState.incognitoOpen ? 1 : 0}`
           : '';
         const sig = `${live.effectiveStatus}|${visSig}|${mobSig}`;
         const nowMs = Date.now();

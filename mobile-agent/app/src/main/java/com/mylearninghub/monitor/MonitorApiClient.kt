@@ -40,7 +40,7 @@ object MonitorApiClient {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 setRequestProperty("X-Extension-Token", token)
-                setRequestProperty("User-Agent", "MLH-Android-Monitor/1.2")
+                setRequestProperty("User-Agent", "MLH-Android-Monitor/1.3")
             }
 
             conn.outputStream.use { os ->

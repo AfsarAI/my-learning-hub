@@ -11,22 +11,16 @@ import java.util.ArrayDeque
 /**
  * OPTIONAL AccessibilityService (OFF by default — user explicitly opts in).
  * Strictly reads ONLY:
- * 1. Address bar domain / safe canonical URL inside supported browsers (Brave, Chrome, Edge, Firefox, etc.).
- * 2. Foreground YouTube watch player title, channel, timestamp ("3:07 / 32:32"), play/pause state & Shorts marker.
+ * 1. Normal-mode address bar domain / safe canonical URL inside supported browsers.
+ *    FAIL-CLOSED Incognito guard checks BOTH NotificationListener state AND top-toolbar/NTP
+ *    private indicators BEFORE touching any URL bar node — never leaks private URLs!
+ * 2. Foreground YouTube watch player title, channel, live timebar ("3:07 / 32:32" — overrides
+ *    cached position on seek/scrub!), play/pause state & 3-layer Shorts detector.
  * NEVER reads password fields, forms, keystrokes, comments, or chat message bodies!
  */
 class MlhAccessibilityService : AccessibilityService() {
 
-    private val browserPackages = setOf(
-        "com.android.chrome",
-        "com.chrome.beta",
-        "com.chrome.dev",
-        "com.brave.browser",
-        "com.microsoft.emmx",
-        "org.mozilla.firefox",
-        "com.sec.android.app.sbrowser",
-        "com.opera.browser"
-    )
+    private val browserPackages = LiveSignalBus.supportedBrowserPackages
 
     private val youtubePackages = setOf(
         "com.google.android.youtube",
@@ -61,6 +55,53 @@ class MlhAccessibilityService : AccessibilityService() {
         "keepass"
     )
 
+    private val privateIdMarkers = listOf(
+        "incognito",
+        "private_browsing",
+        "private_mode",
+        "secret_mode",
+        "inprivate"
+    )
+
+    private val privateTextMarkers = listOf(
+        "you've gone incognito",
+        "you\u2019ve gone incognito",
+        "close all incognito",
+        "close all private",
+        "private browsing",
+        "private tab",
+        "private tabs",
+        "inprivate",
+        "secret mode",
+        "incognito"
+    )
+
+    private val shortsViewIdSuffixes = listOf(
+        "reel_player_page_container",
+        "reel_recycler",
+        "reel_progress_bar",
+        "reel_dyn_share",
+        "reel_dyn_like",
+        "reel_dyn_comment",
+        "reel_dyn_dislike",
+        "reel_player_underlay",
+        "reel_watch_fragment",
+        "shorts_container",
+        "shorts_player",
+        "reel_channel_bar",
+        "reel_pivot_button",
+        "reel_sound_info",
+        "reel_metapanel"
+    )
+
+    private val shortsActionLabels = setOf(
+        "like", "dislike", "comment", "share", "remix", "use this sound", "sound"
+    )
+
+    private val feedChipLabels = setOf(
+        "all", "mixes", "music", "live", "gaming", "new to you", "podcasts", "news", "recently uploaded"
+    )
+
     private val safeQueryParams = setOf("v", "slug", "list", "course", "week", "id")
 
     private val uiNoiseExact = setOf(
@@ -69,7 +110,8 @@ class MlhAccessibilityService : AccessibilityService() {
         "you", "library", "search", "sponsored", "ad", "skip ad", "like",
         "dislike", "report", "show more", "more", "description", "live chat",
         "ask", "hype", "shop", "create", "notifications", "cast", "autoplay",
-        "captions", "settings", "fullscreen", "next", "previous"
+        "captions", "settings", "fullscreen", "next", "previous", "mute",
+        "tap to unmute", "original sound", "use this sound"
     )
 
     private val timebarPattern = Regex("""^(\d{1,2}:)?\d{1,2}:\d{2}\s*/\s*(\d{1,2}:)?\d{1,2}:\d{2}$""")
@@ -103,8 +145,12 @@ class MlhAccessibilityService : AccessibilityService() {
 
         val now = System.currentTimeMillis()
         val pkgChanged = pkg != lastScanPkg
-        val isWindowSwitch = event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-        val minInterval = if (pkgChanged || isWindowSwitch) 400L else 1_500L
+        val evtType = event?.eventType ?: 0
+        val isWindowOrInteract =
+            evtType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                evtType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+                evtType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+        val minInterval = if (pkgChanged || isWindowOrInteract) 350L else 750L
         if (now - lastScanMs < minInterval && !pkgChanged) {
             return
         }
@@ -116,7 +162,7 @@ class MlhAccessibilityService : AccessibilityService() {
                 LiveSignalBus.clearYouTubeIfNot(null)
                 lastScanPkg = pkg
                 lastScanMs = now
-                LiveSignalBus.notifyChanged()
+                LiveSignalBus.notifyChanged(200L)
             }
             return
         }
@@ -140,7 +186,91 @@ class MlhAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Checks top toolbar + NTP private-mode banner (never arbitrary webpage body!).
+     */
+    private fun detectPrivateBrowserWindow(root: AccessibilityNodeInfo, screenHeight: Int): Boolean {
+        val maxToolbarY = (screenHeight * 0.24f).toInt()
+        val rect = Rect()
+        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+        queue.add(root to 0)
+        var visited = 0
+
+        while (queue.isNotEmpty() && visited < 150) {
+            val (node, depth) = queue.removeFirst()
+            visited++
+            if (node.isPassword || !node.isVisibleToUser) continue
+
+            val resId = node.viewIdResourceName?.lowercase().orEmpty()
+            val isLauncherBtnId =
+                resId.contains("new_incognito") ||
+                    resId.contains("open_incognito") ||
+                    resId.contains("incognito_toggle") ||
+                    resId.contains("incognito_menu")
+            if (resId.isNotBlank() && !isLauncherBtnId && privateIdMarkers.any { resId.contains(it) }) {
+                return true
+            }
+
+            node.getBoundsInScreen(rect)
+            val txt = node.text?.toString()?.trim()?.lowercase().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+
+            // Explicit Chrome/Brave Incognito NTP greeting anywhere (strictly exact phrase)
+            if (txt.contains("you've gone incognito") || txt.contains("you\u2019ve gone incognito") ||
+                txt.contains("private browsing") || desc.contains("you've gone incognito")
+            ) {
+                return true
+            }
+
+            // Short UI chrome indicators inside top toolbar region only (prevents webpage & menu false positives!)
+            val isMenuPrompt =
+                txt.contains("new incognito") || desc.contains("new incognito") ||
+                    txt.contains("new private") || desc.contains("new private")
+            if (rect.top in 0..maxToolbarY && !isMenuPrompt) {
+                if (txt.isNotEmpty() && txt.length <= 48 && privateTextMarkers.any { txt.contains(it) }) {
+                    return true
+                }
+                if (desc.isNotEmpty() && desc.length <= 48 && privateTextMarkers.any { desc.contains(it) }) {
+                    return true
+                }
+            }
+
+            if (depth < 9) {
+                for (i in 0 until node.childCount.coerceAtMost(12)) {
+                    node.getChild(i)?.let { queue.add(it to (depth + 1)) }
+                }
+            }
+        }
+        return false
+    }
+
     private fun inspectBrowser(root: AccessibilityNodeInfo, pkg: String, nowMs: Long) {
+        val screenHeight = resources.displayMetrics.heightPixels.coerceAtLeast(800)
+
+        // FAIL-CLOSED PRIVACY GUARD 1: Notification listener already flagged this browser Incognito
+        if (pkg in LiveSignalBus.notifIncognitoPackages) {
+            val added = LiveSignalBus.a11yPrivatePackages.add(pkg)
+            LiveSignalBus.clearBrowserFor(pkg)
+            if (added) LiveSignalBus.notifyChanged(150L)
+            return
+        }
+
+        // FAIL-CLOSED PRIVACY GUARD 2: Independent toolbar / NTP private-mode detection
+        if (detectPrivateBrowserWindow(root, screenHeight)) {
+            val added = LiveSignalBus.a11yPrivatePackages.add(pkg)
+            LiveSignalBus.clearBrowserFor(pkg)
+            if (added) LiveSignalBus.notifyChanged(150L)
+            return
+        }
+
+        // Safe to clear a11y private flag only if notification listener is also clear for this package
+        if (pkg !in LiveSignalBus.notifIncognitoPackages) {
+            val removed = LiveSignalBus.a11yPrivatePackages.remove(pkg)
+            if (removed) {
+                LiveSignalBus.notifyChanged(180L)
+            }
+        }
+
         val ids = listOf(
             "$pkg:id/url_bar",
             "$pkg:id/location_bar_edit_text",
@@ -165,7 +295,6 @@ class MlhAccessibilityService : AccessibilityService() {
 
         // Fallback: bounded scan strictly inside top toolbar region (top 16% of screen)
         if (rawCandidate == null) {
-            val screenHeight = resources.displayMetrics.heightPixels.coerceAtLeast(800)
             val maxTop = (screenHeight * 0.16f).toInt()
             val maxBottom = (screenHeight * 0.24f).toInt()
             val rect = Rect()
@@ -199,9 +328,8 @@ class MlhAccessibilityService : AccessibilityService() {
 
         val parsed = sanitizeBrowserCandidate(rawCandidate)
         if (parsed == null) {
-            // Sensitive URL (banking/auth/mail/password manager): clear immediately so nothing leaks
             if (LiveSignalBus.browserPage.getAndSet(null) != null) {
-                LiveSignalBus.notifyChanged()
+                LiveSignalBus.notifyChanged(200L)
             }
             return
         }
@@ -217,7 +345,7 @@ class MlhAccessibilityService : AccessibilityService() {
         )
         if (prev == null || prev.domain != next.domain || prev.url != next.url || prev.videoId != next.videoId || prev.isShort != next.isShort) {
             LiveSignalBus.browserPage.set(next)
-            LiveSignalBus.notifyChanged()
+            LiveSignalBus.notifyChanged(200L)
         }
     }
 
@@ -251,7 +379,6 @@ class MlhAccessibilityService : AccessibilityService() {
             val path = uri.rawPath.orEmpty()
             val queryParams = parseQueryParams(uri.rawQuery.orEmpty())
 
-            // Canonical YouTube URL + videoId / Shorts extraction
             if (host == "youtube.com" || host == "youtu.be" || host == "music.youtube.com") {
                 val shortsMatch = Regex("""^/shorts/([a-zA-Z0-9_-]{6,20})""").find(path)
                 if (shortsMatch != null) {
@@ -276,7 +403,6 @@ class MlhAccessibilityService : AccessibilityService() {
                 return ParsedUrl(host, "https://$host", null, false)
             }
 
-            // Canonical LeetCode problem URL
             if (host == "leetcode.com" || host.endsWith(".leetcode.com")) {
                 val prob = Regex("""^/problems/([a-z0-9-]+)""", RegexOption.IGNORE_CASE).find(path)
                 if (prob != null) {
@@ -285,7 +411,6 @@ class MlhAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // Never leak chat/message paths for WhatsApp/Telegram/Gemini/ChatGPT
             if (host.contains("whatsapp.com") || host.contains("telegram.org") || host.contains("discord.com") || host == "chatgpt.com" || host == "gemini.google.com") {
                 return ParsedUrl(host, "https://$host", null, false)
             }
@@ -326,40 +451,168 @@ class MlhAccessibilityService : AccessibilityService() {
         return out
     }
 
+    private data class ShortsDetectionResult(
+        val isShort: Boolean,
+        val handle: String? = null,
+        val caption: String? = null
+    )
+
+    /**
+     * 3-Layer False-Positive-Safe YouTube Shorts Detector (handles Litho/Elements UI where
+     * reel_* resource IDs are stripped or obfuscated on Android 15!).
+     */
+    private fun detectYouTubeShorts(
+        root: AccessibilityNodeInfo,
+        pkg: String,
+        screenWidth: Int,
+        screenHeight: Int
+    ): ShortsDetectionResult {
+        // Layer 1 direct ID lookup fast path
+        val hasDirectId = shortsViewIdSuffixes.any { suffix ->
+            safeFindById(root, "$pkg:id/$suffix").isNotEmpty() ||
+                safeFindById(root, "com.google.android.youtube:id/$suffix").isNotEmpty()
+        }
+
+        val hasStandardTimebarIds =
+            safeFindById(root, "$pkg:id/time_bar_current_time").isNotEmpty() ||
+                safeFindById(root, "com.google.android.youtube:id/time_bar_current_time").isNotEmpty()
+
+        val rect = Rect()
+        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+        queue.add(root to 0)
+        var visited = 0
+
+        var matchedSuffixId = hasDirectId
+        var sawWatchTimebar = hasStandardTimebarIds
+        var feedChipHits = 0
+        var durationBadgeHits = 0
+        val rightRailActions = HashSet<String>()
+        var shortsTabSelected = false
+        var sawPlayerCue = false
+        var candidateHandle: String? = null
+        var candidateCaption: String? = null
+
+        val rightRailMinX = (screenWidth * 0.66f).toInt()
+        val topFeedMaxY = (screenHeight * 0.22f).toInt()
+        val bottomTabMinY = (screenHeight * 0.84f).toInt()
+
+        while (queue.isNotEmpty() && visited < 220) {
+            val (node, depth) = queue.removeFirst()
+            visited++
+            if (node.isPassword) continue
+
+            val resId = node.viewIdResourceName?.lowercase().orEmpty()
+            if (!matchedSuffixId && resId.isNotBlank()) {
+                val idTail = resId.substringAfter(":id/", resId)
+                if (shortsViewIdSuffixes.any { idTail == it || idTail.endsWith(it) }) {
+                    matchedSuffixId = true
+                }
+            }
+
+            node.getBoundsInScreen(rect)
+            val txt = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val txtLow = txt.lowercase()
+            val descLow = desc.lowercase()
+
+            if (timebarPattern.matches(txt) || timebarPattern.matches(desc)) {
+                sawWatchTimebar = true
+            }
+
+            // Feed false-positive guards
+            if (rect.top in 0..topFeedMaxY && txtLow in feedChipLabels) {
+                feedChipHits++
+            }
+            if (singleTimePattern.matches(txt) && rect.top in (screenHeight * 0.18f).toInt()..(screenHeight * 0.82f).toInt()) {
+                durationBadgeHits++
+            }
+
+            // Bottom nav Shorts tab selected?
+            if (rect.top >= bottomTabMinY && (txtLow == "shorts" || descLow == "shorts") && node.isSelected) {
+                shortsTabSelected = true
+            }
+
+            // Right-edge vertical Shorts action rail (Like / Dislike / Comment / Share / Remix / Sound)
+            if (rect.left >= rightRailMinX && rect.top >= (screenHeight * 0.25f).toInt() && rect.bottom <= (screenHeight * 0.96f).toInt()) {
+                for (act in shortsActionLabels) {
+                    if (txtLow == act || descLow == act || descLow.startsWith("$act ") || descLow.contains("this $act")) {
+                        rightRailActions.add(act)
+                    }
+                }
+            }
+
+            // Player cues & optional handle/caption extraction (left/bottom region, NOT comments!)
+            if (txtLow == "subscribe" || txtLow == "subscribed" || descLow.contains("mute") || txtLow.contains("original sound") || descLow.contains("original sound")) {
+                sawPlayerCue = true
+            }
+            if (rect.left < rightRailMinX && rect.top in (screenHeight * 0.55f).toInt()..(screenHeight * 0.90f).toInt()) {
+                if (candidateHandle == null && txt.startsWith("@") && txt.length in 3..45 && !txt.contains(" ")) {
+                    candidateHandle = cleanChannel(txt)
+                    sawPlayerCue = true
+                } else if (candidateCaption == null && isValidVideoTitle(txt) && txt.length in 8..90 && !txt.startsWith("@")) {
+                    candidateCaption = txt.take(90)
+                }
+            }
+
+            if (depth < 12) {
+                for (i in 0 until node.childCount.coerceAtMost(14)) {
+                    node.getChild(i)?.let { queue.add(it to (depth + 1)) }
+                }
+            }
+        }
+
+        // Strict negative guards against regular Watch player & Home/Subscriptions feed
+        if (sawWatchTimebar) return ShortsDetectionResult(false)
+        if (!matchedSuffixId && (feedChipHits >= 2 || durationBadgeHits >= 2)) {
+            return ShortsDetectionResult(false)
+        }
+
+        val isShort =
+            matchedSuffixId ||
+                rightRailActions.size >= 2 ||
+                (shortsTabSelected && sawPlayerCue)
+
+        return if (isShort) {
+            ShortsDetectionResult(true, candidateHandle, candidateCaption)
+        } else {
+            ShortsDetectionResult(false)
+        }
+    }
+
     private fun inspectYouTube(root: AccessibilityNodeInfo, pkg: String, nowMs: Long) {
         val isMusic = pkg == "com.google.android.apps.youtube.music"
         val appLabel = if (isMusic) "YT Music" else "YouTube"
         val dm = resources.displayMetrics
-        val isLandscape = dm.widthPixels > dm.heightPixels
+        val screenWidth = dm.widthPixels.coerceAtLeast(720)
         val screenHeight = dm.heightPixels.coerceAtLeast(800)
+        val isLandscape = screenWidth > screenHeight
 
-        // 1. Shorts detection
-        val shortsIds = listOf(
-            "$pkg:id/reel_player_page_container",
-            "$pkg:id/reel_recycler",
-            "$pkg:id/reel_progress_bar",
-            "$pkg:id/reel_dyn_share",
-            "com.google.android.youtube:id/reel_player_page_container",
-            "com.google.android.youtube:id/reel_progress_bar"
-        )
-        val isShort = !isMusic && shortsIds.any { safeFindById(root, it).isNotEmpty() }
-        if (isShort) {
-            clearStickyYouTube()
-            val prevShort = LiveSignalBus.youtubeShortVisible.getAndSet(true)
-            val shortSignal = RichMediaSignal(
-                packageName = pkg,
-                appName = appLabel,
-                title = "YouTube Short",
-                isShort = true,
-                isPlaying = true,
-                source = "accessibility",
-                updatedAtMs = nowMs
-            )
-            val prevMedia = LiveSignalBus.a11yMedia.getAndSet(shortSignal)
-            if (!prevShort || prevMedia?.isShort != true) {
-                LiveSignalBus.notifyChanged()
+        // 1. 3-Layer Shorts Detection (immediately clears sticky regular video cache!)
+        if (!isMusic && !isLandscape) {
+            val shorts = detectYouTubeShorts(root, pkg, screenWidth, screenHeight)
+            if (shorts.isShort) {
+                clearStickyYouTube()
+                val prevShort = LiveSignalBus.youtubeShortVisible.getAndSet(true)
+                val shortSignal = RichMediaSignal(
+                    packageName = pkg,
+                    appName = appLabel,
+                    title = shorts.caption ?: "YouTube Short",
+                    channelName = shorts.handle,
+                    isShort = true,
+                    isPlaying = true,
+                    source = "accessibility_shorts",
+                    updatedAtMs = nowMs
+                )
+                val prevMedia = LiveSignalBus.a11yMedia.getAndSet(shortSignal)
+                val changed = !prevShort ||
+                    prevMedia?.isShort != true ||
+                    prevMedia.channelName != shortSignal.channelName ||
+                    prevMedia.title != shortSignal.title
+                if (changed) {
+                    LiveSignalBus.notifyChanged(350L)
+                }
+                return
             }
-            return
         }
 
         val wasShort = LiveSignalBus.youtubeShortVisible.getAndSet(false)
@@ -422,7 +675,7 @@ class MlhAccessibilityService : AccessibilityService() {
         var visited = 0
         var sawBottomBrowseTab = false
         var sawWatchIndicator = false
-        val textCandidates = ArrayList<Pair<Int, String>>() // (topPx, text)
+        val textCandidates = ArrayList<Pair<Int, String>>()
 
         while (queue.isNotEmpty() && visited < 180) {
             val (node, depth) = queue.removeFirst()
@@ -480,7 +733,6 @@ class MlhAccessibilityService : AccessibilityService() {
         }
 
         if (title == null && sawWatchIndicator && textCandidates.isNotEmpty()) {
-            // Pick the highest-positioned meaningful title candidate directly under the video player
             textCandidates.sortBy { it.first }
             val picked = textCandidates.firstOrNull { (_, t) -> t.length >= 8 && !statsLinePattern.matches(t) }
             if (picked != null) {
@@ -494,24 +746,24 @@ class MlhAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Handle results + sticky fullscreen cache
+        // Handle results + sticky fullscreen cache (ALWAYS override stickyYtPosSec when timebar visible!)
         val safeStickyTitle = stickyYtTitle
         if (title != null) {
             stickyYtTitle = title
             stickyYtChannel = channel ?: stickyYtChannel
             stickyYtDurationSec = durSec ?: stickyYtDurationSec
-            stickyYtPosSec = posSec ?: stickyYtPosSec
+            if (posSec != null) {
+                stickyYtPosSec = posSec // Explicit forward or backward scrub override!
+            }
             stickyYtPlaying = playing ?: stickyYtPlaying
             stickyYtUpdatedMs = nowMs
             publishYt(pkg, appLabel, title, stickyYtChannel, stickyYtPlaying, stickyYtPosSec, stickyYtDurationSec, nowMs, wasShort)
         } else if (sawBottomBrowseTab && !sawWatchIndicator && !isLandscape) {
-            // User returned to YouTube Home/Browse feed -> clear sticky cache
             val hadPrev = safeStickyTitle != null || LiveSignalBus.a11yMedia.get() != null
             clearStickyYouTube()
             LiveSignalBus.a11yMedia.set(null)
-            if (hadPrev || wasShort) LiveSignalBus.notifyChanged()
+            if (hadPrev || wasShort) LiveSignalBus.notifyChanged(200L)
         } else if (safeStickyTitle != null && (isLandscape || sawWatchIndicator)) {
-            // Fullscreen landscape controls auto-hidden -> retain sticky metadata and extrapolate position
             val elapsedSec = if (stickyYtPlaying && stickyYtUpdatedMs > 0L) {
                 ((nowMs - stickyYtUpdatedMs) / 1000L).toInt().coerceAtLeast(0)
             } else 0
@@ -522,10 +774,11 @@ class MlhAccessibilityService : AccessibilityService() {
             if (playing != null) stickyYtPlaying = playing
             if (durSec != null) stickyYtDurationSec = durSec
             if (posSec != null) stickyYtPosSec = posSec
+            stickyYtUpdatedMs = nowMs
             publishYt(pkg, appLabel, safeStickyTitle, stickyYtChannel, stickyYtPlaying, nextPos, stickyYtDurationSec, nowMs, wasShort)
         } else if (wasShort) {
             LiveSignalBus.a11yMedia.set(null)
-            LiveSignalBus.notifyChanged()
+            LiveSignalBus.notifyChanged(200L)
         }
     }
 
@@ -549,10 +802,16 @@ class MlhAccessibilityService : AccessibilityService() {
             isPlaying = isPlaying,
             positionSeconds = posSec,
             durationSeconds = durSec,
+            positionSampledAtMs = nowMs,
             source = "accessibility",
             updatedAtMs = nowMs
         )
         val prev = LiveSignalBus.a11yMedia.getAndSet(next)
+        val prevPos = prev?.positionSeconds
+        val nextPos = next.positionSeconds
+        val posJumped = prevPos != null &&
+            nextPos != null &&
+            kotlin.math.abs(nextPos - prevPos) >= 2
         val meaningfulChange =
             forceNotify ||
                 prev == null ||
@@ -560,9 +819,10 @@ class MlhAccessibilityService : AccessibilityService() {
                 prev.channelName != next.channelName ||
                 prev.isPlaying != next.isPlaying ||
                 prev.isShort != next.isShort ||
-                prev.durationSeconds != next.durationSeconds
+                prev.durationSeconds != next.durationSeconds ||
+                posJumped
         if (meaningfulChange) {
-            LiveSignalBus.notifyChanged()
+            LiveSignalBus.notifyChanged(if (posJumped) 180L else 220L)
         }
     }
 
@@ -638,6 +898,7 @@ class MlhAccessibilityService : AccessibilityService() {
         clearStickyYouTube()
         LiveSignalBus.clearBrowserIfNot(null)
         LiveSignalBus.clearYouTubeIfNot(null)
+        LiveSignalBus.a11yPrivatePackages.clear()
         return super.onUnbind(intent)
     }
 

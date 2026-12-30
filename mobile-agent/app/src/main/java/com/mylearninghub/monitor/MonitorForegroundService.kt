@@ -17,6 +17,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
@@ -38,11 +39,10 @@ class MonitorForegroundService : Service() {
         const val CHANNEL_ID = "mlh_monitor_channel"
         const val NOTIF_ID = 1801
         const val ACTION_STOP = "com.mylearninghub.monitor.STOP"
-        private const val ACTIVE_POLL_MS = 2_500L
+        private const val ACTIVE_POLL_MS = 2_000L
         private const val DELTA_FLUSH_MS = 20_000L
         private const val KEEPALIVE_SCREEN_ON_MS = 30_000L
         private const val KEEPALIVE_SCREEN_OFF_MS = 90_000L
-        private const val CHANGE_COALESCE_MS = 250L
 
         @Volatile
         var isRunning = false
@@ -75,17 +75,6 @@ class MonitorForegroundService : Service() {
         "com.android.permissioncontroller"
     )
 
-    private val browserPackages = setOf(
-        "com.android.chrome",
-        "com.chrome.beta",
-        "com.chrome.dev",
-        "com.brave.browser",
-        "com.microsoft.emmx",
-        "org.mozilla.firefox",
-        "com.sec.android.app.sbrowser",
-        "com.opera.browser"
-    )
-
     @Volatile
     private var screenOn = true
     @Volatile
@@ -100,6 +89,18 @@ class MonitorForegroundService : Service() {
     private var lastDeltaFlushMs = System.currentTimeMillis()
     @Volatile
     private var lastKeepAliveMs = 0L
+
+    // Seek/scrub baseline tracking
+    @Volatile
+    private var lastSentVideoKey: String = ""
+    @Volatile
+    private var lastSentPosSec: Int = -1
+    @Volatile
+    private var lastSentElapsedMs: Long = 0L
+    @Volatile
+    private var lastSentPlaying: Boolean = false
+    @Volatile
+    private var lastSentRate: Float = 1.0f
 
     private var telephonyCallback: TelephonyCallback? = null
     @Suppress("DEPRECATION")
@@ -143,21 +144,19 @@ class MonitorForegroundService : Service() {
         registerReceiver(screenReceiver, filter)
         registerPhoneStateObserver()
 
-        // 250ms coalesce so rapid Accessibility + MediaSession bursts collapse into 1 crisp push
-        LiveSignalBus.setChangeListener {
-            scheduleCoalescedSend()
+        LiveSignalBus.setChangeListener { debounceMs ->
+            scheduleCoalescedSend(debounceMs.coerceIn(120L, 600L))
         }
 
         tickFuture = executor.scheduleWithFixedDelay({
             try {
                 onTick()
             } catch (_: Exception) {
-                // Keep service resilient
             }
         }, 600L, ACTIVE_POLL_MS, TimeUnit.MILLISECONDS)
     }
 
-    private fun scheduleCoalescedSend() {
+    private fun scheduleCoalescedSend(delayMs: Long) {
         if (executor.isShutdown) return
         coalescedSendFuture?.cancel(false)
         coalescedSendFuture = executor.schedule({
@@ -165,7 +164,7 @@ class MonitorForegroundService : Service() {
                 sendSnapshot(forceFlushDeltas = false)
             } catch (_: Exception) {
             }
-        }, CHANGE_COALESCE_MS, TimeUnit.MILLISECONDS)
+        }, delayMs, TimeUnit.MILLISECONDS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -262,7 +261,6 @@ class MonitorForegroundService : Service() {
 
         if (!fgPkg.isNullOrBlank()) {
             val isLauncher = isHomeLauncher(fgPkg)
-            // Exclude Home Screen launcher from appUsageDeltas so TOTAL SCREEN TIME counts real apps only!
             if (dtSec > 0 && lastPackage == fgPkg && !isLauncher) {
                 pendingSeconds[fgPkg] = (pendingSeconds[fgPkg] ?: 0) + dtSec
             }
@@ -288,15 +286,15 @@ class MonitorForegroundService : Service() {
         }
     }
 
-    private fun resolveForegroundMedia(effectivePkg: String?): RichMediaSignal? {
-        if (effectivePkg.isNullOrBlank()) return null
+    private fun resolveForegroundMedia(effectivePkg: String?, fgIsIncognito: Boolean): RichMediaSignal? {
+        if (effectivePkg.isNullOrBlank() || fgIsIncognito) return null
         val isYtPkg = effectivePkg.contains("youtube", ignoreCase = true)
-        val isBrowser = effectivePkg.lowercase() in browserPackages
+        val isBrowser = LiveSignalBus.isBrowserPkg(effectivePkg)
         val a11y = LiveSignalBus.a11yMedia.get()
         val session = LiveSignalBus.mediaSession.get()
         val browser = LiveSignalBus.browserPage.get()
 
-        // Browser watching YouTube: merge exact videoId/isShort from address bar with MediaSession metadata
+        // Browser watching YouTube (only when NOT Incognito!)
         if (isBrowser && browser?.videoId != null && browser.packageName.equals(effectivePkg, ignoreCase = true)) {
             val matchedSession = session?.takeIf { it.packageName.equals(effectivePkg, ignoreCase = true) }
             return RichMediaSignal(
@@ -309,12 +307,13 @@ class MonitorForegroundService : Service() {
                 isPlaying = matchedSession?.isPlaying ?: true,
                 positionSeconds = matchedSession?.positionSeconds,
                 durationSeconds = matchedSession?.durationSeconds,
+                playbackRate = matchedSession?.playbackRate ?: 1.0f,
+                positionSampledAtMs = matchedSession?.positionSampledAtMs ?: System.currentTimeMillis(),
                 source = if (matchedSession != null) "media_session" else "accessibility"
             )
         }
 
-        // Native YouTube / YT Music: MediaSession wins for exact title/channel/duration/pos/play-pause,
-        // Accessibility supplements Shorts flag and title when MediaSession hasn't emitted yet!
+        // Native YouTube / YT Music
         if (isYtPkg) {
             val matchedSession = session?.takeIf { it.packageName.equals(effectivePkg, ignoreCase = true) }
             val matchedA11y = a11y?.takeIf { it.packageName.equals(effectivePkg, ignoreCase = true) }
@@ -323,20 +322,29 @@ class MonitorForegroundService : Service() {
                 return RichMediaSignal(
                     packageName = effectivePkg,
                     appName = resolveAppName(effectivePkg),
-                    title = matchedSession?.title ?: matchedA11y?.title ?: "YouTube Short",
-                    channelName = matchedSession?.channelName ?: matchedA11y?.channelName,
+                    title = matchedA11y?.title?.takeIf { it.isNotBlank() } ?: "YouTube Short",
+                    channelName = matchedA11y?.channelName,
                     isShort = true,
-                    isPlaying = matchedSession?.isPlaying ?: true,
-                    positionSeconds = matchedSession?.positionSeconds,
-                    durationSeconds = matchedSession?.durationSeconds,
-                    source = "accessibility"
+                    isPlaying = true,
+                    positionSeconds = null,
+                    durationSeconds = null,
+                    playbackRate = 1.0f,
+                    positionSampledAtMs = System.currentTimeMillis(),
+                    source = "accessibility_shorts"
                 )
             }
             if (matchedSession != null) {
+                // Accessibility timebar overrides MediaSession position if fresher or when MediaSession lacks position
+                val a11yPos = matchedA11y?.positionSeconds
+                val sessPos = matchedSession.positionSeconds
+                val pickA11yPos = a11yPos != null &&
+                    (sessPos == null || (matchedA11y.positionSampledAtMs > matchedSession.positionSampledAtMs &&
+                        kotlin.math.abs(a11yPos - sessPos) >= 3))
                 return matchedSession.copy(
                     title = matchedSession.title.ifBlank { matchedA11y?.title.orEmpty() },
                     channelName = matchedSession.channelName ?: matchedA11y?.channelName,
-                    positionSeconds = matchedSession.positionSeconds ?: matchedA11y?.positionSeconds,
+                    positionSeconds = if (pickA11yPos) a11yPos else sessPos,
+                    positionSampledAtMs = if (pickA11yPos) matchedA11y!!.positionSampledAtMs else matchedSession.positionSampledAtMs,
                     durationSeconds = matchedSession.durationSeconds ?: matchedA11y?.durationSeconds
                 )
             }
@@ -364,44 +372,74 @@ class MonitorForegroundService : Service() {
         if (!token.startsWith("mlh_ext_")) return
 
         val now = System.currentTimeMillis()
+        val elapsedNow = SystemClock.elapsedRealtime()
         val usageGranted = PermissionHelper.hasUsageAccess(this)
         val notifGranted = PermissionHelper.hasNotificationAccess(this)
         val call = LiveSignalBus.currentCall()
-        val inc = LiveSignalBus.incognitoOpen.get()
 
         val effectivePkg = if (usageGranted) lastPackage else null
         val effectiveApp = if (usageGranted) lastAppName else null
         val isLauncher = isHomeLauncher(effectivePkg, effectiveApp)
 
-        val browser = if (!isLauncher && effectivePkg != null && effectivePkg.lowercase() in browserPackages) {
+        val incPackages = LiveSignalBus.allIncognitoPackages()
+        val fgIsBrowser = LiveSignalBus.isBrowserPkg(effectivePkg)
+        val fgIsIncognito = fgIsBrowser && effectivePkg!!.lowercase() in incPackages
+
+        // Strict fail-closed scrub for Incognito browsers!
+        val browser = if (!isLauncher && fgIsBrowser && !fgIsIncognito) {
             LiveSignalBus.browserPage.get()?.takeIf { it.packageName.equals(effectivePkg, ignoreCase = true) }
         } else null
 
-        val fgMedia = if (!isLauncher) resolveForegroundMedia(effectivePkg) else null
+        val fgMedia = if (!isLauncher) resolveForegroundMedia(effectivePkg, fgIsIncognito) else null
         val bgMedia = LiveSignalBus.backgroundMediaList.get()
-            .filter { effectivePkg == null || !it.packageName.equals(effectivePkg, ignoreCase = true) }
+            .filter { item ->
+                val pLow = item.packageName.lowercase()
+                (effectivePkg == null || !item.packageName.equals(effectivePkg, ignoreCase = true)) &&
+                    !(LiveSignalBus.isBrowserPkg(pLow) && pLow in incPackages)
+            }
             .take(2)
-        val isShort = fgMedia?.isShort == true || (effectivePkg?.contains("youtube", true) == true && LiveSignalBus.youtubeShortVisible.get())
+
+        val isShort = !fgIsIncognito &&
+            (fgMedia?.isShort == true || (effectivePkg?.contains("youtube", true) == true && LiveSignalBus.youtubeShortVisible.get()))
+
+        // Seek / scrub detection (forward OR backward jump >= 3s!)
+        val currentVideoKey = fgMedia?.let { "${it.packageName}:${it.videoId ?: it.title}:${if (it.isShort) 1 else 0}" }.orEmpty()
+        val predictedPosSec = if (lastSentPlaying && lastSentElapsedMs > 0L && lastSentPosSec >= 0) {
+            val dt = ((elapsedNow - lastSentElapsedMs).coerceAtLeast(0L) / 1000.0) * lastSentRate
+            (lastSentPosSec + dt).toInt()
+        } else {
+            lastSentPosSec
+        }
+        val seekDetected =
+            fgMedia != null &&
+                !fgMedia.isShort &&
+                currentVideoKey == lastSentVideoKey &&
+                fgMedia.positionSeconds != null &&
+                lastSentPosSec >= 0 &&
+                kotlin.math.abs(fgMedia.positionSeconds - predictedPosSec) >= 3
 
         val sig = buildString {
             append(screenOn).append('|')
             append(usageGranted).append('|')
             append(notifGranted).append('|')
             append(effectivePkg.orEmpty()).append('|')
+            append(fgIsIncognito).append('|')
+            append(incPackages.sorted().joinToString(",")).append('|')
             append(call?.type.orEmpty()).append('|')
             append(call?.app.orEmpty()).append('|')
-            append(inc).append('|')
             append(browser?.domain.orEmpty()).append('|')
             append(browser?.url.orEmpty()).append('|')
             append(fgMedia?.videoId.orEmpty()).append('|')
             append(fgMedia?.title.orEmpty()).append('|')
+            append(fgMedia?.channelName.orEmpty()).append('|')
             append(fgMedia?.isPlaying).append('|')
+            append(fgMedia?.playbackRate).append('|')
             append(isShort).append('|')
             append(bgMedia.joinToString(",") { "${it.packageName}:${it.title}" })
         }
 
         val shouldFlushDeltas = forceFlushDeltas || (now - lastDeltaFlushMs >= DELTA_FLUSH_MS)
-        if (!shouldFlushDeltas && sig == lastSentSig && now - lastKeepAliveMs < 15_000L) {
+        if (!seekDetected && !shouldFlushDeltas && sig == lastSentSig && now - lastKeepAliveMs < 15_000L) {
             return
         }
 
@@ -413,9 +451,13 @@ class MonitorForegroundService : Service() {
             call != null -> "call"
             !screenOn -> "screen_off"
             isLauncher -> "idle"
+            isShort -> "watching"
             !effectivePkg.isNullOrBlank() || !effectiveApp.isNullOrBlank() -> "active"
             else -> "idle"
         }
+
+        val incPkgArray = JSONArray()
+        for (p in incPackages.sorted()) incPkgArray.put(p)
 
         val body = JSONObject().apply {
             put("liveStatus", liveStatus)
@@ -424,9 +466,13 @@ class MonitorForegroundService : Service() {
             put("notificationAccessGranted", notifGranted)
             put("packageName", effectivePkg ?: JSONObject.NULL)
             put("appName", if (isLauncher) "Home Screen" else (effectiveApp ?: JSONObject.NULL))
-            put("incognitoOpen", inc)
-            if (browser?.domain != null) put("browserDomain", browser.domain)
-            if (browser?.url != null) put("browserUrl", browser.url)
+            put("incognitoOpen", fgIsIncognito || incPackages.isNotEmpty())
+            put("isPrivateWindow", fgIsIncognito)
+            put("incognitoPackages", incPkgArray)
+            if (seekDetected) put("seekDetected", true)
+
+            if (!fgIsIncognito && browser?.domain != null) put("browserDomain", browser.domain)
+            if (!fgIsIncognito && browser?.url != null) put("browserUrl", browser.url)
             if (batteryPct != null) put("batteryPercent", batteryPct)
             if (isCharging != null) put("isCharging", isCharging)
             put("studyDate", studyDate)
@@ -443,7 +489,7 @@ class MonitorForegroundService : Service() {
                 })
             }
 
-            if (fgMedia != null) {
+            if (!fgIsIncognito && fgMedia != null) {
                 put("media", JSONObject().apply {
                     put("title", fgMedia.title)
                     put("app", fgMedia.appName)
@@ -451,9 +497,20 @@ class MonitorForegroundService : Service() {
                     if (fgMedia.channelName != null) put("channelName", fgMedia.channelName)
                     put("isShort", fgMedia.isShort)
                     put("isPlaying", fgMedia.isPlaying)
+                    put("playbackRate", fgMedia.playbackRate.toDouble())
+                    put("positionSampledAtMs", fgMedia.positionSampledAtMs)
                     if (fgMedia.positionSeconds != null) put("positionSeconds", fgMedia.positionSeconds)
                     if (fgMedia.durationSeconds != null) put("durationSeconds", fgMedia.durationSeconds)
                     put("source", fgMedia.source)
+                })
+            } else if (!fgIsIncognito && isShort && effectivePkg?.contains("youtube", true) == true) {
+                // Never drop Shorts even if MediaSession and videoId are completely absent!
+                put("media", JSONObject().apply {
+                    put("title", "YouTube Short")
+                    put("app", "YouTube")
+                    put("isShort", true)
+                    put("isPlaying", true)
+                    put("source", "accessibility_shorts")
                 })
             }
 
@@ -466,6 +523,8 @@ class MonitorForegroundService : Service() {
                         put("title", bg.title)
                         if (bg.channelName != null) put("channelName", bg.channelName)
                         put("isPlaying", bg.isPlaying)
+                        put("playbackRate", bg.playbackRate.toDouble())
+                        put("positionSampledAtMs", bg.positionSampledAtMs)
                         if (bg.positionSeconds != null) put("positionSeconds", bg.positionSeconds)
                         if (bg.durationSeconds != null) put("durationSeconds", bg.durationSeconds)
                         if (bg.videoId != null) put("videoId", bg.videoId)
@@ -480,23 +539,30 @@ class MonitorForegroundService : Service() {
                 for (pkg in snapshotKeys) {
                     val secs = pendingSeconds.remove(pkg) ?: 0
                     if (secs <= 0 || isHomeLauncher(pkg)) continue
-                    val pkgIsBrowser = pkg.lowercase() in browserPackages
-                    val pkgBrowser = if (pkgIsBrowser && pkg.equals(effectivePkg, true)) browser else null
-                    val pkgMedia = if (pkg.equals(effectivePkg, true)) fgMedia else null
+                    val pkgLow = pkg.lowercase()
+                    val pkgIsBrowser = LiveSignalBus.isBrowserPkg(pkgLow)
+                    val pkgIsIncognito = pkgIsBrowser && pkgLow in incPackages
+                    val pkgBrowser = if (pkgIsBrowser && !pkgIsIncognito && pkg.equals(effectivePkg, true)) browser else null
+                    val pkgMedia = if (!pkgIsIncognito && pkg.equals(effectivePkg, true)) fgMedia else null
                     arr.put(JSONObject().apply {
                         put("packageName", pkg)
                         put("appName", resolveAppName(pkg))
                         put("secondsDelta", secs.coerceAtMost(1800))
-                        if (pkgBrowser?.domain != null) put("browserDomain", pkgBrowser.domain)
-                        if (pkgBrowser?.url != null) put("browserUrl", pkgBrowser.url)
-                        if (pkgMedia != null) {
-                            if (pkgMedia.videoId != null) put("videoId", pkgMedia.videoId)
-                            put("title", pkgMedia.title)
-                            if (pkgMedia.channelName != null) put("channelName", pkgMedia.channelName)
-                            put("isShort", pkgMedia.isShort)
-                            if (pkgMedia.durationSeconds != null) put("durationSeconds", pkgMedia.durationSeconds)
-                        } else if (pkg == "com.google.android.youtube" && isShort) {
-                            put("isShort", true)
+                        if (pkgIsIncognito) {
+                            put("isPrivateWindow", true)
+                        } else {
+                            if (pkgBrowser?.domain != null) put("browserDomain", pkgBrowser.domain)
+                            if (pkgBrowser?.url != null) put("browserUrl", pkgBrowser.url)
+                            if (pkgMedia != null) {
+                                if (pkgMedia.videoId != null) put("videoId", pkgMedia.videoId)
+                                put("title", pkgMedia.title)
+                                if (pkgMedia.channelName != null) put("channelName", pkgMedia.channelName)
+                                put("isShort", pkgMedia.isShort)
+                                if (pkgMedia.durationSeconds != null) put("durationSeconds", pkgMedia.durationSeconds)
+                            } else if (pkgLow.contains("youtube") && isShort) {
+                                put("isShort", true)
+                                put("title", "YouTube Short")
+                            }
                         }
                     })
                 }
@@ -511,12 +577,22 @@ class MonitorForegroundService : Service() {
         if (res.ok) {
             lastSentSig = sig
             lastKeepAliveMs = now
+            lastSentVideoKey = currentVideoKey
+            lastSentPosSec = fgMedia?.positionSeconds ?: -1
+            lastSentElapsedMs = elapsedNow
+            lastSentPlaying = fgMedia?.isPlaying ?: false
+            lastSentRate = fgMedia?.playbackRate ?: 1.0f
+
             val statusLabel = when {
                 call != null -> "On ${call.app} ${call.type} call"
                 !screenOn -> "Screen locked • Idle"
                 !usageGranted -> "Grant Usage Access below to detect active apps (WhatsApp, YouTube, etc.)"
                 isLauncher -> if (bgMedia.isNotEmpty()) "Home Screen • Playing ${bgMedia.first().appName}" else "Home Screen • Idle"
-                fgMedia != null && fgMedia.isShort -> "YouTube Shorts • Active"
+                fgIsIncognito -> "${effectiveApp ?: "Browser"} • Incognito (Site hidden)"
+                isShort -> {
+                    val handleTag = fgMedia?.channelName?.let { " • @$it" }.orEmpty()
+                    "YouTube Shorts • Active$handleTag"
+                }
                 fgMedia != null -> {
                     val stateWord = if (fgMedia.isPlaying) "Playing" else "Paused"
                     val shortTitle = fgMedia.title.take(36) + if (fgMedia.title.length > 36) "…" else ""
@@ -529,7 +605,7 @@ class MonitorForegroundService : Service() {
                 !effectiveApp.isNullOrBlank() -> "$effectiveApp • Active"
                 else -> "Waiting for first app switch..."
             }
-            val incTag = if (inc) " • Incognito" else ""
+            val incTag = if (incPackages.isNotEmpty() && !fgIsIncognito) " • Incognito" else ""
             LiveSignalBus.lastPreview.set("$statusLabel$incTag")
             MonitorPrefs.recordSync(this, "$statusLabel$incTag")
             LiveSignalBus.notifyUiOnly()
@@ -665,7 +741,7 @@ class MonitorForegroundService : Service() {
         }
         val prev = LiveSignalBus.cellularCall.getAndSet(next)
         if (prev != next) {
-            LiveSignalBus.notifyChanged()
+            LiveSignalBus.notifyChanged(150L)
         }
     }
 

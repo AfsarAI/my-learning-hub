@@ -55,14 +55,84 @@ const YOUTUBE_PACKAGES = new Set([
 
 const BROWSER_PACKAGE_LABELS = new Map<string, string>([
   ['com.brave.browser', 'Brave'],
+  ['com.brave.browser_beta', 'Brave'],
   ['com.android.chrome', 'Chrome'],
   ['com.chrome.beta', 'Chrome'],
   ['com.chrome.dev', 'Chrome'],
   ['com.microsoft.emmx', 'Edge'],
   ['org.mozilla.firefox', 'Firefox'],
+  ['org.mozilla.firefox_beta', 'Firefox'],
   ['com.sec.android.app.sbrowser', 'Samsung Internet'],
   ['com.opera.browser', 'Opera'],
 ]);
+
+export function sanitizeIncognitoPackages(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out = new Set<string>();
+  for (const item of raw.slice(0, 12)) {
+    if (typeof item !== 'string') continue;
+    const pkg = item.trim().toLowerCase().slice(0, 120);
+    if (pkg && BROWSER_PACKAGE_LABELS.has(pkg)) {
+      out.add(pkg);
+    }
+  }
+  return Array.from(out);
+}
+
+/**
+ * Strict fail-closed per-browser Incognito check:
+ * - If foreground/delta pkg is NOT a browser, returns false (native apps unaffected).
+ * - If `isPrivateWindow` is true OR `incognitoPackages` includes `pkg`, returns true (scrub!).
+ * - Backward compat: if `incognitoOpen` is true and client sent NO `incognitoPackages` list
+ *   (legacy v1.2 APK), fail-closed and scrub the browser!
+ * - Per-browser isolation: if Chrome is in `incognitoPackages` while foreground is Brave
+ *   (`isPrivateWindow === false`), returns false so Brave normal mode keeps working!
+ */
+export function shouldScrubBrowserForIncognito(
+  pkg: string | null | undefined,
+  incognitoOpen: boolean,
+  incognitoPackages: string[],
+  isPrivateWindow: boolean
+): boolean {
+  const p = (pkg ?? '').trim().toLowerCase();
+  if (!p || !BROWSER_PACKAGE_LABELS.has(p)) return false;
+  if (isPrivateWindow) return true;
+  if (incognitoPackages.includes(p)) return true;
+  if (incognitoPackages.length === 0 && incognitoOpen) return true;
+  return false;
+}
+
+export function computeLivePositionSeconds(params: {
+  positionSeconds: number | null | undefined;
+  durationSeconds: number | null | undefined;
+  playbackRate?: number | null;
+  isPlaying?: boolean | null;
+  updatedAtMs?: number | null;
+  nowMs?: number;
+}): number {
+  const base =
+    typeof params.positionSeconds === 'number' && Number.isFinite(params.positionSeconds)
+      ? Math.max(0, params.positionSeconds)
+      : 0;
+  const dur =
+    typeof params.durationSeconds === 'number' && Number.isFinite(params.durationSeconds) && params.durationSeconds > 0
+      ? params.durationSeconds
+      : null;
+  const rate =
+    typeof params.playbackRate === 'number' && Number.isFinite(params.playbackRate) && params.playbackRate >= 0.25 && params.playbackRate <= 4
+      ? params.playbackRate
+      : 1;
+  const playing = params.isPlaying !== false;
+  const updatedMs =
+    typeof params.updatedAtMs === 'number' && Number.isFinite(params.updatedAtMs) && params.updatedAtMs > 0
+      ? params.updatedAtMs
+      : 0;
+  const nowMs = params.nowMs ?? Date.now();
+  const elapsedSec =
+    playing && updatedMs > 0 ? Math.max(0, Math.min(300, (nowMs - updatedMs) / 1000)) : 0;
+  const raw = base + elapsedSec * rate;
+  return dur !== null ? Math.min(dur, Math.max(0, raw)) : Math.max(0, raw);
+}
 
 const YOUTUBE_CATEGORIES: Record<string, string> = {
   '1': 'Film & Animation',
@@ -648,14 +718,19 @@ export async function resolveMobileYouTubeVideo(
 
 export function sanitizeMobileBackgroundMedia(
   raw: unknown,
-  showTitles: boolean
+  showTitles: boolean,
+  incognitoPackages: string[] = [],
+  incognitoOpenLegacy = false
 ): MobileBackgroundMediaItem[] {
   if (!Array.isArray(raw)) return [];
   const out: MobileBackgroundMediaItem[] = [];
   for (const item of raw.slice(0, 2)) {
     if (!item || typeof item !== 'object') continue;
     const m = item as Record<string, unknown>;
-    const pkg = typeof m.packageName === 'string' ? m.packageName.trim().slice(0, 120) : null;
+    const pkg = typeof m.packageName === 'string' ? m.packageName.trim().toLowerCase().slice(0, 120) : null;
+    if (shouldScrubBrowserForIncognito(pkg, incognitoOpenLegacy, incognitoPackages, false)) {
+      continue;
+    }
     const appName = typeof m.appName === 'string' ? m.appName.trim().slice(0, 60) : 'Media';
     const rawTitle = cleanMediaTitle(typeof m.title === 'string' ? m.title : null);
     if (!rawTitle) continue;
@@ -672,6 +747,12 @@ export function sanitizeMobileBackgroundMedia(
       typeof m.durationSeconds === 'number' && Number.isFinite(m.durationSeconds) && m.durationSeconds > 0
         ? Math.min(86_400, Math.round(m.durationSeconds))
         : null;
+    const rateRaw = Number(m.playbackRate);
+    const playbackRate =
+      Number.isFinite(rateRaw) && rateRaw >= 0.25 && rateRaw <= 4 ? rateRaw : 1;
+    const sampledRaw = Number(m.positionSampledAtMs);
+    const positionUpdatedAt =
+      Number.isFinite(sampledRaw) && sampledRaw > 0 ? Math.round(sampledRaw) : null;
     out.push({
       packageName: pkg,
       appName,
@@ -680,6 +761,8 @@ export function sanitizeMobileBackgroundMedia(
       isPlaying: m.isPlaying !== false,
       positionSeconds: pos,
       durationSeconds: dur,
+      playbackRate,
+      positionUpdatedAt,
       videoId: showTitles ? vid : null,
       thumbnailUrl:
         showTitles && vid ? `https://i.ytimg.com/vi/${encodeURIComponent(vid)}/hqdefault.jpg` : null,
