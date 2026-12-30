@@ -3,6 +3,16 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val mlhKeystorePath = System.getenv("MLH_KEYSTORE_PATH")?.trim().orEmpty()
+val mlhKeystorePassword = System.getenv("MLH_KEYSTORE_PASSWORD")?.trim().orEmpty()
+val mlhKeyAlias = System.getenv("MLH_KEY_ALIAS")?.trim().orEmpty()
+val mlhKeyPassword = System.getenv("MLH_KEY_PASSWORD")?.trim().orEmpty()
+val hasFixedSigning =
+    mlhKeystorePath.isNotEmpty() &&
+        mlhKeystorePassword.isNotEmpty() &&
+        mlhKeyAlias.isNotEmpty() &&
+        mlhKeyPassword.isNotEmpty()
+
 android {
     namespace = "com.mylearninghub.monitor"
     compileSdk = 35
@@ -15,9 +25,27 @@ android {
         versionName = "1.3.0"
     }
 
+    signingConfigs {
+        if (hasFixedSigning) {
+            create("mlhFixed") {
+                storeFile = file(mlhKeystorePath)
+                storePassword = mlhKeystorePassword
+                keyAlias = mlhKeyAlias
+                keyPassword = mlhKeyPassword
+                storeType = "PKCS12"
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
+            if (hasFixedSigning) {
+                signingConfig = signingConfigs.getByName("mlhFixed")
+                println("MLH APK signing config: mlhFixed")
+            } else {
+                println("MLH APK signing config: default debug fallback")
+            }
         }
         release {
             isMinifyEnabled = true

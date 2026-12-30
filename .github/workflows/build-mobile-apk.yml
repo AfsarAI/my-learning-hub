@@ -35,13 +35,62 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Validate & Prepare Fixed Signing
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          COUNT=0
+          [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && COUNT=$((COUNT + 1))
+          [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && COUNT=$((COUNT + 1))
+          [ -n "${ANDROID_KEY_ALIAS:-}" ] && COUNT=$((COUNT + 1))
+          [ -n "${ANDROID_KEY_PASSWORD:-}" ] && COUNT=$((COUNT + 1))
+
+          if [ "$COUNT" -gt 0 ] && [ "$COUNT" -lt 4 ]; then
+            echo "::error::Partial Android signing secrets detected ($COUNT/4 configured). Configure all 4 secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)."
+            exit 1
+          fi
+
+          if [ "$COUNT" -eq 4 ]; then
+            KS_PATH="${{ runner.temp }}/mlh-signing.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KS_PATH"
+            chmod 600 "$KS_PATH"
+            echo "keystore_path=$KS_PATH" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=mlhFixed" >> "$GITHUB_OUTPUT"
+            echo "Fixed Android signing keystore decoded (4/4 secrets present)."
+          else
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=default_debug" >> "$GITHUB_OUTPUT"
+            echo "::warning::No Android signing secrets configured (0/4); using default ephemeral debug keystore."
+          fi
+
       - name: Build Debug APK
         working-directory: mobile-agent
+        env:
+          MLH_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          MLH_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MLH_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MLH_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Rename APK Artifact
         working-directory: mobile-agent
         run: cp app/build/outputs/apk/debug/app-debug.apk mlh-mobile-monitor.apk
+
+      - name: Verify APK Signing Certificate (SHA-256 Fingerprint Only)
+        run: |
+          set -euo pipefail
+          APKSIGNER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/35.0.0/apksigner"
+          echo "Signing mode: ${{ steps.signing.outputs.signing_mode }}"
+          "$APKSIGNER" verify --print-certs mobile-agent/mlh-mobile-monitor.apk | grep -E "Signer #1 certificate (DN|SHA-256 digest)"
+
+      - name: Clean Up Decoded Keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/mlh-signing.jks"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
