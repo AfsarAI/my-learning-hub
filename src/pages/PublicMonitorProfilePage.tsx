@@ -19,6 +19,7 @@ import {
   Play,
   RefreshCw,
   ShieldCheck,
+  Smartphone,
   Sun,
   Target,
   TrendingUp,
@@ -36,10 +37,15 @@ import {
 } from 'recharts';
 import { BrowserActivityTab } from '../components/monitor/BrowserActivityTab';
 import { CodingStatsTab } from '../components/monitor/CodingStatsTab';
-import { LiveWatchingCard } from '../components/monitor/LiveWatchingCard';
+import { isMobileActivelyLive, LiveWatchingCard } from '../components/monitor/LiveWatchingCard';
+import { MobileActivityTab } from '../components/monitor/MobileActivityTab';
 import { StudyHeatmap, type ActivityHeatmapDatum } from '../components/monitor/StudyHeatmap';
 import { useAuth } from '../context/AuthContext';
 import { requestGoogleIdentityToken } from '../services/googleAuthService';
+import {
+  subscribeMonitorRealtime,
+  type RealtimeConnectionStatus,
+} from '../services/monitorRealtime';
 import {
   fetchMonitorLive,
   fetchMonitorProfileView,
@@ -63,7 +69,7 @@ function formatWatchDuration(seconds?: number, minutes?: number): string {
   return formatStudyMinutes(Math.round(s / 60));
 }
 
-type ReportTab = 'study' | 'laptop' | 'coding';
+type ReportTab = 'study' | 'laptop' | 'mobile' | 'coding';
 
 const RANGE_OPTIONS: Array<{ id: MonitorRange; label: string }> = [
   { id: 'today', label: 'Today' },
@@ -162,6 +168,10 @@ export function PublicMonitorProfilePage() {
   // Coding sync state
   const [isSyncingCoding, setIsSyncingCoding] = useState(false);
   const [syncWarnings, setSyncWarnings] = useState<string[]>([]);
+  const [realtimeStatus, setRealtimeStatus] = useState<RealtimeConnectionStatus>('disconnected');
+  const realtimeStatusRef = useRef<RealtimeConnectionStatus>('disconnected');
+  realtimeStatusRef.current = realtimeStatus;
+  const lastRealtimeRefreshMsRef = useRef(0);
   const autoSyncedHandleRef = useRef<string | null>(null);
   const lastLiveSigRef = useRef<string>('');
   const liveStatusRef = useRef<LiveStatus>('offline');
@@ -236,7 +246,83 @@ export function PublicMonitorProfilePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handle, range, selectedDate]);
 
-  // Adaptive Smart Background Polling (Tab-Visible Only — ZERO refresh needed!)
+  // Primary Path: Sub-Second Supabase Realtime Broadcast WebSocket (~150-400ms latency!)
+  const realtimeConfig = report?.realtime ?? null;
+  useEffect(() => {
+    if (status !== 'unlocked' || !realtimeConfig?.url || !realtimeConfig?.anonKey || !realtimeConfig?.topic) {
+      setRealtimeStatus('disconnected');
+      return;
+    }
+
+    const unsubscribe = subscribeMonitorRealtime(realtimeConfig, {
+      onStatusChange: (next) => setRealtimeStatus(next),
+      onUpdate: (live) => {
+        liveStatusRef.current = live.effectiveStatus;
+        setReport((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            serverNow: live.serverNow || prev.serverNow,
+            profile: {
+              ...prev.profile,
+              liveStatus: live.effectiveStatus,
+              currentlyWatching: live.currentlyWatching,
+              visibleSessions: live.visibleSessions ?? (live.currentlyWatching ? [live.currentlyWatching] : []),
+              backgroundMedia: live.backgroundMedia ?? [],
+              mobileState: live.mobileState ?? prev.profile.mobileState,
+              mobileLastConnectedAt: live.mobileLastConnectedAt ?? prev.profile.mobileLastConnectedAt,
+              lastActiveAt: live.lastActiveAt ?? prev.profile.lastActiveAt,
+              deviceOnlineAt: live.deviceOnlineAt ?? prev.profile.deviceOnlineAt,
+              extLastConnectedAt: live.extLastConnectedAt ?? prev.profile.extLastConnectedAt,
+              desktopLastConnectedAt: live.desktopLastConnectedAt ?? prev.profile.desktopLastConnectedAt,
+            },
+            browserActivity: prev.browserActivity
+              ? {
+                  ...prev.browserActivity,
+                  extLastConnectedAt:
+                    live.extLastConnectedAt ?? prev.browserActivity.extLastConnectedAt,
+                  desktopConnected:
+                    Boolean(live.desktopLastConnectedAt) || prev.browserActivity.desktopConnected,
+                  desktopLastConnectedAt:
+                    live.desktopLastConnectedAt ?? prev.browserActivity.desktopLastConnectedAt,
+                }
+              : prev.browserActivity,
+            mobileActivity: prev.mobileActivity
+              ? {
+                  ...prev.mobileActivity,
+                  connected:
+                    Boolean(live.mobileLastConnectedAt) || prev.mobileActivity.connected,
+                  lastConnectedAt:
+                    live.mobileLastConnectedAt ?? prev.mobileActivity.lastConnectedAt,
+                }
+              : prev.mobileActivity,
+          };
+        });
+
+        // Silently refresh full report (throttled ~5s) when session keys/status change
+        const visSig = (live.visibleSessions ?? [])
+          .map((s) => `${s.clientId ?? s.source}:${s.pageKey ?? s.videoId}`)
+          .join(',');
+        const mobSig = live.mobileState
+          ? `${live.mobileState.status}:${live.mobileState.packageName ?? ''}:${live.mobileState.incognitoOpen ? 1 : 0}`
+          : '';
+        const sig = `${live.effectiveStatus}|${visSig}|${mobSig}`;
+        const nowMs = Date.now();
+        if (lastLiveSigRef.current && sig !== lastLiveSigRef.current && nowMs - lastRealtimeRefreshMsRef.current > 5_000) {
+          lastRealtimeRefreshMsRef.current = nowMs;
+          void loadReport({ silent: true });
+        }
+        lastLiveSigRef.current = sig;
+      },
+    });
+
+    return () => {
+      unsubscribe();
+      setRealtimeStatus('disconnected');
+    };
+  }, [status, realtimeConfig?.url, realtimeConfig?.anonKey, realtimeConfig?.topic, loadReport]);
+
+  // Calm Fallback Polling: 20s ONLY when tab visible AND WebSocket disconnected/reconnecting
   useEffect(() => {
     if (status !== 'unlocked' || !handle) return;
 
@@ -246,14 +332,17 @@ export function PublicMonitorProfilePage() {
 
     const scheduleNext = () => {
       if (cancelled || document.visibilityState !== 'visible') return;
-      const isOnlineOrActive = liveStatusRef.current !== 'offline';
       timeoutId = window.setTimeout(() => {
         void pollOnce();
-      }, isOnlineOrActive ? 2_800 : 5_000);
+      }, 20_000);
     };
 
     const pollOnce = async () => {
       if (cancelled || document.visibilityState !== 'visible') return;
+      if (realtimeStatusRef.current === 'connected') {
+        scheduleNext();
+        return;
+      }
       inFlightAbort?.abort();
       const controller = new AbortController();
       inFlightAbort = controller;
@@ -277,6 +366,8 @@ export function PublicMonitorProfilePage() {
               currentlyWatching: live.currentlyWatching,
               visibleSessions: live.visibleSessions ?? (live.currentlyWatching ? [live.currentlyWatching] : []),
               backgroundMedia: live.backgroundMedia ?? [],
+              mobileState: live.mobileState ?? prev.profile.mobileState,
+              mobileLastConnectedAt: live.mobileLastConnectedAt ?? prev.profile.mobileLastConnectedAt,
               lastActiveAt: live.lastActiveAt,
               deviceOnlineAt: live.deviceOnlineAt ?? prev.profile.deviceOnlineAt,
               extLastConnectedAt: live.extLastConnectedAt ?? prev.profile.extLastConnectedAt,
@@ -297,6 +388,15 @@ export function PublicMonitorProfilePage() {
                     live.desktopLastConnectedAt ?? prev.browserActivity.desktopLastConnectedAt,
                 }
               : prev.browserActivity,
+            mobileActivity: prev.mobileActivity
+              ? {
+                  ...prev.mobileActivity,
+                  connected:
+                    Boolean(live.mobileLastConnectedAt) || prev.mobileActivity.connected,
+                  lastConnectedAt:
+                    live.mobileLastConnectedAt ?? prev.mobileActivity.lastConnectedAt,
+                }
+              : prev.mobileActivity,
             kpis: {
               ...prev.kpis,
               todayMinutes: Math.max(prev.kpis.todayMinutes, live.totalMinutesToday),
@@ -502,6 +602,15 @@ export function PublicMonitorProfilePage() {
           </Link>
 
           <div className="flex items-center gap-2 shrink-0">
+            {status === 'unlocked' && realtimeStatus === 'connected' && (
+              <span
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[10px] font-semibold text-emerald-500"
+                title="Connected via Supabase Realtime Broadcast (sub-second live push)"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                Realtime
+              </span>
+            )}
             {status === 'unlocked' && (
               <button
                 type="button"
@@ -839,20 +948,36 @@ export function PublicMonitorProfilePage() {
                 )}
               </div>
 
-              {/* Dedicated Broadcast-Grade LIVE / PAUSED / Multi-Window Split-Screen Card */}
-              {(report.profile.liveStatus === 'watching' ||
+              {/* Dedicated Broadcast-Grade LIVE / Split-Screen / Simultaneous Laptop + Mobile Cards */}
+              {((report.profile.liveStatus === 'watching' ||
                 report.profile.liveStatus === 'active' ||
                 report.profile.liveStatus === 'paused') &&
                 ((report.profile.visibleSessions && report.profile.visibleSessions.length > 0) ||
-                  report.profile.currentlyWatching) && (
-                  <LiveWatchingCard
-                    status={report.profile.liveStatus}
-                    watching={report.profile.currentlyWatching}
-                    visibleSessions={report.profile.visibleSessions}
-                    backgroundMedia={report.profile.backgroundMedia}
-                    serverNow={report.serverNow}
-                  />
-                )}
+                  report.profile.currentlyWatching)) ||
+              isMobileActivelyLive(report.profile.mobileState) ||
+              report.profile.mobileState?.status === 'screen_off' ||
+              (report.profile.backgroundMedia && report.profile.backgroundMedia.length > 0) ? (
+                <LiveWatchingCard
+                  status={report.profile.liveStatus}
+                  watching={
+                    report.profile.liveStatus === 'watching' ||
+                    report.profile.liveStatus === 'active' ||
+                    report.profile.liveStatus === 'paused'
+                      ? report.profile.currentlyWatching
+                      : null
+                  }
+                  visibleSessions={
+                    report.profile.liveStatus === 'watching' ||
+                    report.profile.liveStatus === 'active' ||
+                    report.profile.liveStatus === 'paused'
+                      ? report.profile.visibleSessions
+                      : []
+                  }
+                  backgroundMedia={report.profile.backgroundMedia}
+                  mobileState={report.profile.mobileState}
+                  serverNow={report.serverNow}
+                />
+              ) : null}
 
               {/* Daily Goal Progress Bar */}
               <div
@@ -936,6 +1061,32 @@ export function PublicMonitorProfilePage() {
                     )}
                 </button>
 
+                {(Boolean(report.profile.mobileLastConnectedAt) ||
+                  (report.mobileActivity?.logs.length ?? 0) > 0 ||
+                  report.access.isOwner) && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'mobile'}
+                    onClick={() => setActiveTab('mobile')}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                      activeTab === 'mobile'
+                        ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                        : 'hover:bg-black/5 dark:hover:bg-white/5'
+                    }`}
+                    style={activeTab === 'mobile' ? undefined : { color: 'var(--text-secondary)' }}
+                  >
+                    <Smartphone className="h-3.5 w-3.5" />
+                    Mobile
+                    {isMobileActivelyLive(report.profile.mobileState) && (
+                      <span
+                        className="live-dot-blink h-1.5 w-1.5 rounded-full bg-emerald-500"
+                        aria-label="Live on mobile"
+                      />
+                    )}
+                  </button>
+                )}
+
                 {report.coding.hasCoding && (
                   <button
                     type="button"
@@ -955,7 +1106,7 @@ export function PublicMonitorProfilePage() {
                 )}
               </div>
 
-              {(activeTab === 'study' || activeTab === 'laptop') && (
+              {(activeTab === 'study' || activeTab === 'laptop' || activeTab === 'mobile') && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   {RANGE_OPTIONS.map((opt) => (
                     <button
@@ -1007,8 +1158,13 @@ export function PublicMonitorProfilePage() {
                     </p>
                     <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                       {report.kpis.studyBreakdown &&
-                      (report.kpis.studyBreakdown.laptopStudySeconds ?? 0) > 0
-                        ? `Hub ${formatWatchDuration(report.kpis.studyBreakdown.hubSeconds)} + Laptop ${formatWatchDuration(report.kpis.studyBreakdown.laptopStudySeconds)}`
+                      ((report.kpis.studyBreakdown.laptopStudySeconds ?? 0) > 0 ||
+                        (report.kpis.studyBreakdown.mobileStudySeconds ?? 0) > 0)
+                        ? `Hub ${formatWatchDuration(report.kpis.studyBreakdown.hubSeconds)} + Laptop ${formatWatchDuration(report.kpis.studyBreakdown.laptopStudySeconds)}${
+                            (report.kpis.studyBreakdown.mobileStudySeconds ?? 0) > 0
+                              ? ` + Mobile ${formatWatchDuration(report.kpis.studyBreakdown.mobileStudySeconds)}`
+                              : ''
+                          }`
                         : report.window.startDate === report.window.endDate
                           ? report.window.startDate
                           : `${report.window.startDate} → ${report.window.endDate}`}
@@ -1204,6 +1360,9 @@ export function PublicMonitorProfilePage() {
                     { key: 'gemini', label: 'Gemini', secs: sb.geminiSeconds, color: 'bg-sky-500', text: 'text-sky-400' },
                     { key: 'other_ai', label: 'Other AI & Docs', secs: sb.otherAiSeconds + sb.docsResearchSeconds, color: 'bg-cyan-500', text: 'text-cyan-400' },
                     { key: 'yt_study', label: 'YouTube Study', secs: sb.ytStudySeconds, color: 'bg-green-500', text: 'text-green-500' },
+                    ...(mobileStudySecs > 0
+                      ? [{ key: 'mobile_study', label: 'Mobile Study', secs: mobileStudySecs, color: 'bg-sky-500', text: 'text-sky-400' }]
+                      : []),
                   ];
                   const activeSources = sources.filter((s) => s.secs > 0);
                   const totalStudy = Math.max(1, sb.totalStudySeconds);
@@ -1418,6 +1577,16 @@ export function PublicMonitorProfilePage() {
             {activeTab === 'laptop' && (
               <BrowserActivityTab
                 data={report.browserActivity}
+                shareLectureTitles={report.profile.shareLectureTitles}
+                isOwner={report.access.isOwner}
+              />
+            )}
+
+            {/* MOBILE TAB (ANDROID COMPANION APK) */}
+            {activeTab === 'mobile' && (
+              <MobileActivityTab
+                data={report.mobileActivity}
+                mobileState={report.profile.mobileState}
                 shareLectureTitles={report.profile.shareLectureTitles}
                 isOwner={report.access.isOwner}
               />

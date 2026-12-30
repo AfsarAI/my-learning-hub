@@ -24,7 +24,6 @@ const EXCLUDED_DOMAINS = new Set([
   'passwords.google.com',
   'pay.google.com',
   'payments.google.com',
-  'web.whatsapp.com',
   'login.microsoftonline.com',
   'auth0.com',
 ]);
@@ -585,7 +584,45 @@ export function classifyBrowserSite(params: {
     };
   }
 
-  // 9. Distraction Domains (Social, Streaming, Sports, Shopping)
+  // 9. Communication Apps (strictly ZERO message previews or contacts!)
+  if (matchesDomainOrSub(host, 'whatsapp.com')) {
+    return {
+      excluded: false,
+      domain: 'web.whatsapp.com',
+      sourceBucket: 'distraction',
+      classification: 'distraction',
+      pageKey: 'domain:web.whatsapp.com',
+      sanitizedUrl: 'https://web.whatsapp.com',
+      safeTitle: 'WhatsApp Web',
+      contextMeta: { activityType: 'page', section: 'Messaging' },
+    };
+  }
+  if (matchesDomainOrSub(host, 'telegram.org')) {
+    return {
+      excluded: false,
+      domain: 'web.telegram.org',
+      sourceBucket: 'distraction',
+      classification: 'distraction',
+      pageKey: 'domain:web.telegram.org',
+      sanitizedUrl: 'https://web.telegram.org',
+      safeTitle: 'Telegram Web',
+      contextMeta: { activityType: 'page', section: 'Messaging' },
+    };
+  }
+  if (matchesDomainOrSub(host, 'discord.com')) {
+    return {
+      excluded: false,
+      domain: 'discord.com',
+      sourceBucket: 'distraction',
+      classification: 'distraction',
+      pageKey: 'domain:discord.com',
+      sanitizedUrl: 'https://discord.com',
+      safeTitle: 'Discord',
+      contextMeta: { activityType: 'page', section: 'Messaging' },
+    };
+  }
+
+  // 10. Distraction Domains (Social, Streaming, Sports, Shopping)
   for (const d of DISTRACTION_DOMAINS) {
     if (matchesDomainOrSub(host, d)) {
       return {

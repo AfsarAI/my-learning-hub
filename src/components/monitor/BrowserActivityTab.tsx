@@ -195,7 +195,7 @@ export function BrowserActivityTab({
               Laptop Activity (Browser + Desktop Apps)
             </h2>
             <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              Unified accountability feed for Browser Extension v2.2 (multi-browser aware: YouTube, IITM, LeetCode, GitHub, AI tools) and Ubuntu Desktop Agent (AntiGravity, VS Code, Terminal, PDFs).
+              Unified accountability feed for Browser Extension v2.3 (multi-browser + background audio + all sites including WhatsApp Web, IITM, LeetCode, GitHub, AI tools) and Ubuntu Desktop Agent (AntiGravity, VS Code, Terminal, PDFs).
             </p>
           </div>
         </div>
@@ -392,7 +392,7 @@ export function BrowserActivityTab({
             <div className="flex h-48 flex-col items-center justify-center text-center px-4">
               <Clock className="h-6 w-6 mb-2 opacity-40" style={{ color: 'var(--text-muted)' }} />
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                Daily stacked trend will appear once Laptop activity syncs from Extension v2.1 or Desktop Agent.
+                Daily stacked trend will appear once Laptop activity syncs from Extension v2.3 or Desktop Agent.
               </p>
             </div>
           ) : (
@@ -472,7 +472,7 @@ export function BrowserActivityTab({
             </p>
             <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
               {logs.length === 0
-                ? 'Reload Browser Extension v2.1 or install desktop-agent/ from /monitor to stream activity live.'
+                ? 'Reload Browser Extension v2.3 or install desktop-agent/ from /monitor to stream activity live.'
                 : 'Select "All" above to see every tracked item.'}
             </p>
           </div>

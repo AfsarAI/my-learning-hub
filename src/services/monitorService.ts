@@ -33,7 +33,7 @@ export type BrowserSourceBucket =
 export type MonitorRange = 'today' | 'yesterday' | '7d' | '30d' | 'date';
 
 export interface BrowserContextMeta {
-  activityType?: 'lecture' | 'assignment' | 'quiz' | 'problem' | 'repo' | 'page' | 'app';
+  activityType?: 'lecture' | 'assignment' | 'quiz' | 'problem' | 'repo' | 'page' | 'app' | 'call';
   courseName?: string | null;
   difficulty?: 'Easy' | 'Medium' | 'Hard' | null;
   repo?: string | null;
@@ -41,12 +41,91 @@ export interface BrowserContextMeta {
   appName?: string | null;
   appClass?: string | null;
   projectName?: string | null;
+  device?: 'laptop' | 'mobile';
+  packageName?: string | null;
+  appCategory?: string | null;
+  callType?: 'voice' | 'video' | 'incoming' | null;
+  callApp?: string | null;
+  incognitoOpen?: boolean;
+  isShort?: boolean;
   videoId?: string | null;
   positionSeconds?: number | null;
   durationSeconds?: number | null;
   isPlaying?: boolean | null;
   playbackRate?: number | null;
   thumbnailUrl?: string | null;
+}
+
+export interface MobileLiveState {
+  status: 'active' | 'call' | 'video_call' | 'incoming_call' | 'screen_off' | 'idle' | 'offline';
+  appName?: string | null;
+  packageName?: string | null;
+  category?: string | null;
+  sourceBucket?: 'mobile_study' | 'mobile_other';
+  classification?: 'study' | 'distraction' | 'other';
+  callType?: 'voice' | 'video' | 'incoming' | null;
+  callApp?: string | null;
+  callLabel?: string | null;
+  incognitoOpen?: boolean;
+  activeMediaTitle?: string | null;
+  activeMediaApp?: string | null;
+  currentDomain?: string | null;
+  screenOn: boolean;
+  batteryPercent?: number | null;
+  isCharging?: boolean | null;
+  sessionStartedAt?: string | null;
+  syncedAt?: string | null;
+}
+
+export interface MobileActivityLogView {
+  id: string;
+  studyDate: string;
+  packageName: string | null;
+  appName: string;
+  category: string;
+  classification: 'study' | 'distraction' | 'other';
+  sourceBucket: 'mobile_study' | 'mobile_other';
+  secondsWatched: number;
+  minutesWatched: number;
+  incognitoOpen: boolean;
+  isShort: boolean;
+  isCall: boolean;
+  lastWatchedAt: string;
+}
+
+export interface MobileActivityData {
+  connected: boolean;
+  lastConnectedAt: string | null;
+  retentionDays: number;
+  summary: {
+    totalScreenSeconds: number;
+    studySeconds: number;
+    distractionSeconds: number;
+    callsSeconds: number;
+    incognitoAlerts: number;
+    shortsCount: number;
+    totalItems: number;
+  };
+  topApps: Array<{
+    appName: string;
+    packageName: string | null;
+    category: string;
+    classification: string;
+    seconds: number;
+  }>;
+  dailyBreakdown: Array<{
+    date: string;
+    studyMinutes: number;
+    distractionMinutes: number;
+    otherMinutes: number;
+  }>;
+  logs: MobileActivityLogView[];
+}
+
+export interface MonitorRealtimeConfig {
+  url: string;
+  anonKey: string;
+  topic: string;
 }
 
 export interface SourceBreakdownData {
@@ -124,6 +203,8 @@ export interface MonitorOwnerProfile {
   extLastConnectedAt?: string | null;
   deviceOnlineAt?: string | null;
   desktopLastConnectedAt?: string | null;
+  mobileLastConnectedAt?: string | null;
+  mobileState?: MobileLiveState | null;
   activeDeviceSource?: 'hub' | 'browser' | 'desktop' | 'mobile' | null;
   lastSeenAt?: string | null;
   leetcodeUsername: string | null;
@@ -209,6 +290,8 @@ export interface MonitorLiveResponse {
   currentlyWatching: CurrentlyWatchingInfo | null;
   visibleSessions?: CurrentlyWatchingInfo[];
   backgroundMedia?: CurrentlyWatchingInfo[];
+  mobileState?: MobileLiveState | null;
+  mobileLastConnectedAt?: string | null;
   lastActiveAt: string | null;
   deviceOnlineAt?: string | null;
   extLastConnectedAt?: string | null;
@@ -456,6 +539,7 @@ export interface QuizLogView {
 
 export interface MonitorViewResponse {
   serverNow?: string;
+  realtime?: MonitorRealtimeConfig | null;
   access: {
     isOwner: boolean;
     grantType: 'owner' | 'email' | 'pin' | null;
@@ -477,6 +561,8 @@ export interface MonitorViewResponse {
     deviceOnlineAt?: string | null;
     extLastConnectedAt?: string | null;
     desktopLastConnectedAt?: string | null;
+    mobileLastConnectedAt?: string | null;
+    mobileState?: MobileLiveState | null;
     activeDeviceSource?: 'hub' | 'browser' | 'desktop' | 'mobile' | null;
     lastSeenAt?: string | null;
     leetcodeUsername: string | null;
@@ -525,6 +611,7 @@ export interface MonitorViewResponse {
   heatmap: Record<string, { minutes: number; lectures: number; completed: number }>;
   lectureLogs: LectureLogView[];
   browserActivity?: BrowserActivityData;
+  mobileActivity?: MobileActivityData;
   youtubeActivity?: YouTubeActivityData;
   quizLogs: QuizLogView[];
   coding: {

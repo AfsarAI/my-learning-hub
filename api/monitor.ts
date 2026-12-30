@@ -20,8 +20,10 @@ import {
 } from './_lib/monitor/auth.js';
 import { classifyDesktopApp } from './_lib/monitor/desktopClassifier.js';
 import { fetchGitHubStats, fetchLeetCodeStats } from './_lib/monitor/externalPlatforms.js';
+import { classifyCallState, classifyMobileApp, isSensitiveMobilePackage } from './_lib/monitor/mobileClassifier.js';
 import {
   computeEffectiveLiveStatus,
+  computeEffectiveMobileState,
   getLastDeviceSeenIso,
   normalizeBrowserKey,
   pruneStaleSessions,
@@ -30,6 +32,7 @@ import {
   sanitizeWindowBounds,
   upsertActiveSession,
 } from './_lib/monitor/presence.js';
+import { broadcastPresenceUpdate, getPublicRealtimeConfig } from './_lib/monitor/realtime.js';
 import {
   isMonitorConfigured,
   SupabaseRequestError,
@@ -47,6 +50,7 @@ import type {
   ExternalPlatformSnapshotRow,
   LectureLogRow,
   LiveStatus,
+  MobileLiveState,
   MonitoredProfileRow,
   QuizLogRow,
   SourceBreakdownSeconds,
@@ -320,6 +324,119 @@ function secondsToDisplayMinutes(seconds: number, existingMinutes = 0): number {
   return Math.max(existingMinutes, fromSeconds);
 }
 
+function sanitizeIncomingBackgroundMedia(
+  raw: unknown,
+  clientId: string,
+  browserName: string,
+  browserKey: string | null,
+  nowIso: string
+): CurrentlyWatchingPayload[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CurrentlyWatchingPayload[] = [];
+  for (const item of raw.slice(0, 3)) {
+    if (!item || typeof item !== 'object') continue;
+    const m = item as Record<string, unknown>;
+    const url = sanitizeHttpUrl(m.url);
+    const domain = sanitizeText(m.domain, 120) || 'youtube.com';
+    const videoId = sanitizeText(m.videoId, 64) || '';
+    const title = sanitizeText(m.title, 200) || (videoId ? 'Playing Video' : domain);
+    const isShort = Boolean(m.isShort === true);
+    const srcBucketRaw = typeof m.sourceBucket === 'string' ? m.sourceBucket : '';
+    const sourceBucket =
+      srcBucketRaw === 'yt_study' ||
+      srcBucketRaw === 'yt_entertainment' ||
+      srcBucketRaw === 'yt_shorts' ||
+      srcBucketRaw === 'iitm' ||
+      srcBucketRaw === 'distraction' ||
+      srcBucketRaw === 'other'
+        ? srcBucketRaw
+        : videoId
+          ? isShort
+            ? 'yt_shorts'
+            : 'yt_entertainment'
+          : 'other';
+    out.push({
+      source: videoId ? 'youtube_com' : 'browser',
+      sourceBucket,
+      classification:
+        m.classification === 'study' ||
+        m.classification === 'entertainment' ||
+        m.classification === 'shorts' ||
+        m.classification === 'distraction' ||
+        m.classification === 'other'
+          ? m.classification
+          : videoId
+            ? isShort
+              ? 'shorts'
+              : 'entertainment'
+            : 'other',
+      isShort,
+      domain,
+      pageKey: sanitizeText(m.pageKey, 120) || (videoId ? `yt:${videoId}` : `bg:${domain}:${String(m.tabId ?? out.length)}`),
+      url,
+      videoId,
+      title,
+      channelName: sanitizeText(m.channelName, 120),
+      thumbnailUrl:
+        sanitizeHttpUrl(m.thumbnailUrl) ||
+        (videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg` : null),
+      positionSeconds:
+        typeof m.positionSeconds === 'number' && Number.isFinite(m.positionSeconds) && m.positionSeconds >= 0
+          ? Math.min(86_400, Math.round(m.positionSeconds * 10) / 10)
+          : 0,
+      durationSeconds:
+        typeof m.durationSeconds === 'number' && Number.isFinite(m.durationSeconds) && m.durationSeconds > 0
+          ? Math.min(86_400, Math.round(m.durationSeconds))
+          : null,
+      isPlaying: true,
+      playbackRate:
+        typeof m.playbackRate === 'number' && Number.isFinite(m.playbackRate) && m.playbackRate >= 0.25 && m.playbackRate <= 4
+          ? m.playbackRate
+          : 1,
+      sessionStartedAt: nowIso,
+      startedAt: nowIso,
+      syncedAt: nowIso,
+      clientId,
+      browserName,
+      browserKey,
+      isFocused: false,
+      isSideBySide: false,
+      isBackgroundMedia: true,
+      sessionStatus: 'watching',
+    });
+  }
+  return out;
+}
+
+function buildBroadcastSnapshot(
+  profile: MonitoredProfileRow,
+  nextSessions: MonitoredProfileRow['active_sessions'],
+  nextMobileState: MobileLiveState | null | undefined,
+  nowIso: string
+) {
+  const showTitles = profile.share_lecture_titles;
+  const resolved = resolveVisibleSessions(nextSessions);
+  const visibleSessions = resolved.visibleSessions.map((s) =>
+    sanitizeSingleSessionPayload(s, resolved.effectiveStatus, nowIso, showTitles)
+  );
+  const backgroundMedia = resolved.backgroundMedia.map((s) =>
+    sanitizeSingleSessionPayload(s, 'watching', nowIso, showTitles)
+  );
+  return {
+    effectiveStatus: resolved.effectiveStatus,
+    currentlyWatching: visibleSessions[0] ?? null,
+    visibleSessions,
+    backgroundMedia,
+    mobileState: nextMobileState ?? null,
+    extLastConnectedAt: profile.ext_last_connected_at ?? null,
+    desktopLastConnectedAt: profile.desktop_last_connected_at ?? null,
+    mobileLastConnectedAt: profile.mobile_last_connected_at ?? null,
+    deviceOnlineAt: profile.device_online_at ?? null,
+    lastActiveAt: profile.last_active_at ?? null,
+    serverNow: nowIso,
+  };
+}
+
 function sanitizeOwnerProfile(profile: MonitoredProfileRow) {
   return {
     id: profile.id,
@@ -338,6 +455,8 @@ function sanitizeOwnerProfile(profile: MonitoredProfileRow) {
     extLastConnectedAt: profile.ext_last_connected_at ?? null,
     deviceOnlineAt: profile.device_online_at ?? null,
     desktopLastConnectedAt: profile.desktop_last_connected_at ?? null,
+    mobileLastConnectedAt: profile.mobile_last_connected_at ?? null,
+    mobileState: computeEffectiveMobileState(profile),
     activeDeviceSource: profile.active_device_source ?? null,
     lastSeenAt: getLastDeviceSeenIso(profile),
     leetcodeUsername: profile.leetcode_username,
@@ -550,6 +669,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     action === 'ext-heartbeat' ||
     action === 'ext-browser-heartbeat' ||
     action === 'desktop-heartbeat' ||
+    action === 'mobile-heartbeat' ||
     action === 'ext-verify';
 
   if (isExtAction && (method === 'OPTIONS' || isExtensionOrigin(req))) {
@@ -1023,14 +1143,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           );
         }
 
-        await supabaseRest(
-          `monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`,
-          {
-            method: 'PATCH',
-            prefer: 'return=minimal',
-            body: profilePatch,
-          }
-        );
+        await Promise.all([
+          supabaseRest(
+            `monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`,
+            {
+              method: 'PATCH',
+              prefer: 'return=minimal',
+              body: profilePatch,
+            }
+          ),
+          broadcastPresenceUpdate(
+            profile.id,
+            buildBroadcastSnapshot(
+              { ...profile, device_online_at: nowIso, last_active_at: nowIso },
+              nextMap,
+              computeEffectiveMobileState(profile),
+              nowIso
+            )
+          ),
+        ]);
       }
 
       // Optional lecture_logs upsert with exact second-level tracking
@@ -1527,10 +1658,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       }
 
       const nowIso = new Date().toISOString();
+      const verifyBody = parseJsonBody(req);
+      const isMobileVerify = verifyBody.clientType === 'mobile';
       await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
         method: 'PATCH',
         prefer: 'return=minimal',
-        body: { ext_last_connected_at: nowIso },
+        body: isMobileVerify
+          ? { mobile_last_connected_at: nowIso }
+          : { ext_last_connected_at: nowIso },
       });
 
       res.status(200).json({
@@ -1615,12 +1750,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         : null;
 
       // Multi-client session isolation for direct youtube.com (distinct clientId per browser!)
+      // Background playing tabs get distinct ext:<clientId>:bg:<tabId|videoId> slots so they NEVER overwrite active tab!
       const clientId = sanitizeText(body.clientId, 64) || 'legacy-yt';
-      const sessionKey = `ext:${clientId}`;
+      const rawTabId =
+        typeof body.tabId === 'number' && Number.isFinite(body.tabId) && body.tabId >= 0
+          ? String(Math.floor(body.tabId))
+          : null;
       const browserName = sanitizeText(body.browserName, 40) || 'Browser';
       const browserKey = normalizeBrowserKey(typeof body.browserKey === 'string' ? body.browserKey : browserName);
       const windowFocused = body.windowFocused === true;
       const isBackgroundMedia = Boolean(body.isBackgroundMedia === true || (!windowFocused && liveStatus === 'watching'));
+      const sessionKey =
+        body.isBackgroundMedia === true
+          ? `ext:${clientId}:bg:${rawTabId || videoId || 'media'}`
+          : `ext:${clientId}`;
       const windowBounds = sanitizeWindowBounds(body.windowBounds);
       const seq = Number.isFinite(Number(body.seq)) ? Number(body.seq) : Date.now();
 
@@ -1637,7 +1780,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         if (shouldDelete) {
           delete nextSessions[sessionKey];
         }
+        // Also clear any bg slot matching this tabId or videoId
+        if (rawTabId) delete nextSessions[`ext:${clientId}:bg:${rawTabId}`];
+        if (videoId) delete nextSessions[`ext:${clientId}:bg:${videoId}`];
       } else if ((liveStatus === 'watching' || liveStatus === 'paused') && videoId) {
+        // When a video tab comes into foreground, remove any stale background slot for it!
+        if (!isBackgroundMedia && rawTabId) {
+          delete nextSessions[`ext:${clientId}:bg:${rawTabId}`];
+        }
+        if (!isBackgroundMedia && videoId) {
+          delete nextSessions[`ext:${clientId}:bg:${videoId}`];
+        }
+        // If background media pauses, delete its bg slot cleanly!
+        if (body.isBackgroundMedia === true && (liveStatus === 'paused' || body.isPlaying === false)) {
+          delete nextSessions[sessionKey];
+        } else {
         const rawPos = Number(body.positionSeconds ?? 0);
         const rawDur = Number(body.durationSeconds);
         const rawRate = Number(body.playbackRate ?? 1);
@@ -1689,33 +1846,55 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           browserName,
           browserKey,
           status: liveStatus,
-          windowFocused,
+          windowFocused: body.isBackgroundMedia === true ? false : windowFocused,
           isBackgroundMedia,
           windowBounds,
+          backgroundMedia:
+            body.isBackgroundMedia === true
+              ? null
+              : sanitizeIncomingBackgroundMedia(
+                  body.backgroundMedia,
+                  clientId,
+                  browserName,
+                  browserKey,
+                  nowIso
+                ),
           seq,
-          lastFocusedAt: windowFocused ? nowIso : prevExt?.lastFocusedAt ?? null,
+          lastFocusedAt: windowFocused && body.isBackgroundMedia !== true ? nowIso : prevExt?.lastFocusedAt ?? null,
           updatedAt: nowIso,
           payload: ytPayload,
         };
         nextSessions = upsertActiveSession(prevSessions, entry).map;
+        }
       }
 
       const resolvedYt = resolveVisibleSessions(nextSessions);
       const nextPrimary = resolvedYt.visibleSessions[0] ?? null;
-      await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
-        method: 'PATCH',
-        prefer: 'return=minimal',
-        body: {
-          active_sessions: nextSessions,
-          live_status: resolvedYt.primarySession ? resolvedYt.effectiveStatus : profile.live_status === 'offline' ? 'offline' : 'online',
-          currently_watching: nextPrimary,
-          device_online_at: nowIso,
-          ext_last_connected_at: nowIso,
-          ...(windowFocused || (liveStatus === 'watching' && body.isPlaying !== false)
-            ? { last_active_at: nowIso, active_device_source: 'browser' }
-            : {}),
-        },
-      });
+      await Promise.all([
+        supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: {
+            active_sessions: nextSessions,
+            live_status: resolvedYt.primarySession ? resolvedYt.effectiveStatus : profile.live_status === 'offline' ? 'offline' : 'online',
+            currently_watching: nextPrimary,
+            device_online_at: nowIso,
+            ext_last_connected_at: nowIso,
+            ...(windowFocused || (liveStatus === 'watching' && body.isPlaying !== false)
+              ? { last_active_at: nowIso, active_device_source: 'browser' }
+              : {}),
+          },
+        }),
+        broadcastPresenceUpdate(
+          profile.id,
+          buildBroadcastSnapshot(
+            { ...profile, ext_last_connected_at: nowIso, device_online_at: nowIso, last_active_at: nowIso },
+            nextSessions,
+            computeEffectiveMobileState(profile),
+            nowIso
+          )
+        ),
+      ]);
 
       // Accumulate 100% of direct youtube.com watch history in youtube_activity_logs (ZERO filtering!)
       if (videoId) {
@@ -1830,26 +2009,112 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       // Lightweight keep-alive ping (updates device reachability & drops focus cleanly if unfocused!)
       if (!profile.monitoring_enabled || eventType === 'keep_alive') {
         const prevMap = pruneStaleSessions(profile.active_sessions);
-        if (eventType === 'keep_alive' && body.windowFocused === false && prevMap[sessionKey]) {
-          prevMap[sessionKey] = { ...prevMap[sessionKey], windowFocused: false };
+        const bgUpdate = Array.isArray(body.backgroundMedia)
+          ? sanitizeIncomingBackgroundMedia(body.backgroundMedia, clientId, browserName, browserKey, nowIso)
+          : null;
+        if (eventType === 'keep_alive' && prevMap[sessionKey]) {
+          prevMap[sessionKey] = {
+            ...prevMap[sessionKey],
+            ...(body.windowFocused === false ? { windowFocused: false } : {}),
+            ...(bgUpdate !== null ? { backgroundMedia: bgUpdate } : {}),
+          };
         }
         const resolvedKeep = resolveVisibleSessions(prevMap);
-        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
-          method: 'PATCH',
-          prefer: 'return=minimal',
-          body: {
-            ext_last_connected_at: nowIso,
-            device_online_at: nowIso,
-            ...(eventType === 'keep_alive' && body.windowFocused === false ? { active_sessions: prevMap } : {}),
-            ...(!resolvedKeep.primarySession && profile.live_status === 'offline' ? { live_status: 'online' } : {}),
-          },
-        });
+        const needsPatchSessions = eventType === 'keep_alive' && (body.windowFocused === false || bgUpdate !== null) && Boolean(prevMap[sessionKey]);
+        await Promise.all([
+          supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: {
+              ext_last_connected_at: nowIso,
+              device_online_at: nowIso,
+              ...(needsPatchSessions ? { active_sessions: prevMap } : {}),
+              ...(!resolvedKeep.primarySession && profile.live_status === 'offline' ? { live_status: 'online' } : {}),
+            },
+          }),
+          ...(needsPatchSessions
+            ? [
+                broadcastPresenceUpdate(
+                  profile.id,
+                  buildBroadcastSnapshot(
+                    { ...profile, ext_last_connected_at: nowIso, device_online_at: nowIso },
+                    prevMap,
+                    computeEffectiveMobileState(profile),
+                    nowIso
+                  )
+                ),
+              ]
+            : []),
+        ]);
         res.status(200).json({
           ok: true,
           skipped: !profile.monitoring_enabled,
           keepAlive: eventType === 'keep_alive',
           serverNow: nowIso,
         });
+        return;
+      }
+
+      // Fast non-flicker secondsDelta flush for a previous tab without wiping active_sessions
+      if (body.flushOnly === true) {
+        const rawUrlFlush = typeof body.url === 'string' ? body.url : '';
+        const rawTitleFlush = sanitizeText(body.title, 200) ?? '';
+        const clsFlush = classifyBrowserSite({
+          url: rawUrlFlush,
+          title: rawTitleFlush,
+          contextMeta:
+            body.contextMeta && typeof body.contextMeta === 'object'
+              ? (body.contextMeta as Partial<BrowserActivityContextMeta>)
+              : undefined,
+        });
+        const rawSecDelta = Number(body.secondsDelta ?? 0);
+        const secondsDelta =
+          Number.isFinite(rawSecDelta) && rawSecDelta > 0
+            ? Math.min(1800, Math.round(rawSecDelta))
+            : 0;
+        if (!clsFlush.excluded && secondsDelta > 0) {
+          const studyDate = isValidDateKey(body.studyDate)
+            ? body.studyDate
+            : getClientTodayKey(Number(body.tzOffset) || -330);
+          const existingRows = await supabaseRest<BrowserActivityLogRow[]>(
+            `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&page_key=eq.${encodeURIComponent(clsFlush.pageKey)}&select=id,seconds_watched,minutes_watched,context_meta&limit=1`
+          );
+          const existingLog = existingRows[0];
+          if (existingLog) {
+            const prevSecs = Math.max(existingLog.seconds_watched ?? 0, (existingLog.minutes_watched ?? 0) * 60);
+            const nextSecs = prevSecs + secondsDelta;
+            await supabaseRest(`browser_activity_logs?id=eq.${encodeURIComponent(existingLog.id)}`, {
+              method: 'PATCH',
+              prefer: 'return=minimal',
+              body: {
+                seconds_watched: nextSecs,
+                minutes_watched: secondsToDisplayMinutes(nextSecs, existingLog.minutes_watched ?? 0),
+                last_watched_at: nowIso,
+              },
+            });
+          } else {
+            await supabaseRest('browser_activity_logs', {
+              method: 'POST',
+              prefer: 'return=minimal',
+              body: {
+                profile_id: profile.id,
+                study_date: studyDate,
+                page_key: clsFlush.pageKey,
+                domain: clsFlush.domain,
+                source_bucket: clsFlush.sourceBucket,
+                classification: clsFlush.classification,
+                title: clsFlush.safeTitle,
+                url: clsFlush.sanitizedUrl,
+                context_meta: clsFlush.contextMeta,
+                seconds_watched: secondsDelta,
+                minutes_watched: secondsToDisplayMinutes(secondsDelta, 0),
+                started_at: nowIso,
+                last_watched_at: nowIso,
+              },
+            });
+          }
+        }
+        res.status(200).json({ ok: true, flushedOnly: true, serverNow: nowIso });
         return;
       }
 
@@ -1888,17 +2153,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           prevMap[sessionKey] = { ...prevMap[sessionKey], windowFocused: false };
         }
         const resolvedEx = resolveVisibleSessions(prevMap);
-        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
-          method: 'PATCH',
-          prefer: 'return=minimal',
-          body: {
-            active_sessions: prevMap,
-            currently_watching: resolvedEx.visibleSessions[0] ?? null,
-            live_status: resolvedEx.primarySession ? resolvedEx.effectiveStatus : 'online',
-            ext_last_connected_at: nowIso,
-            device_online_at: nowIso,
-          },
-        });
+        await Promise.all([
+          supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: {
+              active_sessions: prevMap,
+              currently_watching: resolvedEx.visibleSessions[0] ?? null,
+              live_status: resolvedEx.primarySession ? resolvedEx.effectiveStatus : 'online',
+              ext_last_connected_at: nowIso,
+              device_online_at: nowIso,
+            },
+          }),
+          broadcastPresenceUpdate(
+            profile.id,
+            buildBroadcastSnapshot(
+              { ...profile, ext_last_connected_at: nowIso, device_online_at: nowIso },
+              prevMap,
+              computeEffectiveMobileState(profile),
+              nowIso
+            )
+          ),
+        ]);
         res.status(200).json({
           ok: true,
           excluded: true,
@@ -1986,6 +2262,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           windowFocused,
           isBackgroundMedia,
           windowBounds: windowBounds ?? prevExt?.windowBounds ?? null,
+          backgroundMedia: sanitizeIncomingBackgroundMedia(
+            body.backgroundMedia,
+            clientId,
+            browserName,
+            browserKey,
+            nowIso
+          ),
           seq,
           lastFocusedAt: windowFocused ? nowIso : prevExt?.lastFocusedAt ?? null,
           updatedAt: nowIso,
@@ -2002,20 +2285,31 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           ? 'away'
           : 'online';
 
-      await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
-        method: 'PATCH',
-        prefer: 'return=minimal',
-        body: {
-          active_sessions: nextSessions,
-          live_status: nextStatus,
-          currently_watching: nextPrimary,
-          device_online_at: nowIso,
-          ext_last_connected_at: nowIso,
-          ...(windowFocused && (liveStatus === 'watching' || liveStatus === 'paused')
-            ? { last_active_at: nowIso, active_device_source: 'browser' }
-            : {}),
-        },
-      });
+      await Promise.all([
+        supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: {
+            active_sessions: nextSessions,
+            live_status: nextStatus,
+            currently_watching: nextPrimary,
+            device_online_at: nowIso,
+            ext_last_connected_at: nowIso,
+            ...(windowFocused && (liveStatus === 'watching' || liveStatus === 'paused')
+              ? { last_active_at: nowIso, active_device_source: 'browser' }
+              : {}),
+          },
+        }),
+        broadcastPresenceUpdate(
+          profile.id,
+          buildBroadcastSnapshot(
+            { ...profile, ext_last_connected_at: nowIso, device_online_at: nowIso, last_active_at: windowFocused ? nowIso : profile.last_active_at },
+            nextSessions,
+            computeEffectiveMobileState(profile),
+            nowIso
+          )
+        ),
+      ]);
 
       // Accumulate active watch time in browser_activity_logs
       const studyDate = isValidDateKey(body.studyDate)
@@ -2132,22 +2426,90 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         const resolvedOff = resolveVisibleSessions(prevSessions);
         const extMs = profile.ext_last_connected_at ? Date.parse(profile.ext_last_connected_at) : 0;
         const extRecentlyAlive = extMs > 0 && Date.now() - extMs <= 45_000;
-        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
-          method: 'PATCH',
-          prefer: 'return=minimal',
-          body: {
-            active_sessions: prevSessions,
-            desktop_last_connected_at: nowIso,
-            currently_watching: resolvedOff.visibleSessions[0] ?? null,
-            live_status: resolvedOff.primarySession
-              ? resolvedOff.effectiveStatus
-              : extRecentlyAlive
-                ? 'online'
-                : 'offline',
-            ...(!resolvedOff.primarySession && !extRecentlyAlive ? { last_active_at: nowIso } : {}),
-          },
-        });
+        await Promise.all([
+          supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: {
+              active_sessions: prevSessions,
+              desktop_last_connected_at: nowIso,
+              currently_watching: resolvedOff.visibleSessions[0] ?? null,
+              live_status: resolvedOff.primarySession
+                ? resolvedOff.effectiveStatus
+                : extRecentlyAlive
+                  ? 'online'
+                  : 'offline',
+              ...(!resolvedOff.primarySession && !extRecentlyAlive ? { last_active_at: nowIso } : {}),
+            },
+          }),
+          broadcastPresenceUpdate(
+            profile.id,
+            buildBroadcastSnapshot(
+              { ...profile, desktop_last_connected_at: nowIso },
+              prevSessions,
+              computeEffectiveMobileState(profile),
+              nowIso
+            )
+          ),
+        ]);
         res.status(200).json({ ok: true, offline: true, serverNow: nowIso });
+        return;
+      }
+
+      if (body.flushOnly === true) {
+        const clsFlush = classifyDesktopApp({
+          appClass: typeof body.appClass === 'string' ? body.appClass : null,
+          appName: typeof body.appName === 'string' ? body.appName : null,
+          windowTitle: typeof body.windowTitle === 'string' ? body.windowTitle : null,
+        });
+        const rawSecDelta = Number(body.secondsDelta ?? 0);
+        const secondsDelta =
+          Number.isFinite(rawSecDelta) && rawSecDelta > 0
+            ? Math.min(1800, Math.round(rawSecDelta))
+            : 0;
+        if (clsFlush.action === 'track' && secondsDelta > 0) {
+          const studyDate = isValidDateKey(body.studyDate)
+            ? body.studyDate
+            : getClientTodayKey(Number(body.tzOffset) || -330);
+          const existingRows = await supabaseRest<BrowserActivityLogRow[]>(
+            `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&page_key=eq.${encodeURIComponent(clsFlush.pageKey)}&select=id,seconds_watched,minutes_watched&limit=1`
+          );
+          const existingLog = existingRows[0];
+          if (existingLog) {
+            const prevSecs = Math.max(existingLog.seconds_watched ?? 0, (existingLog.minutes_watched ?? 0) * 60);
+            const nextSecs = prevSecs + secondsDelta;
+            await supabaseRest(`browser_activity_logs?id=eq.${encodeURIComponent(existingLog.id)}`, {
+              method: 'PATCH',
+              prefer: 'return=minimal',
+              body: {
+                seconds_watched: nextSecs,
+                minutes_watched: secondsToDisplayMinutes(nextSecs, existingLog.minutes_watched ?? 0),
+                last_watched_at: nowIso,
+              },
+            });
+          } else {
+            await supabaseRest('browser_activity_logs', {
+              method: 'POST',
+              prefer: 'return=minimal',
+              body: {
+                profile_id: profile.id,
+                study_date: studyDate,
+                page_key: clsFlush.pageKey,
+                domain: clsFlush.appKey,
+                source_bucket: clsFlush.sourceBucket,
+                classification: clsFlush.classification,
+                title: clsFlush.safeTitle,
+                url: null,
+                context_meta: clsFlush.contextMeta,
+                seconds_watched: secondsDelta,
+                minutes_watched: secondsToDisplayMinutes(secondsDelta, 0),
+                started_at: nowIso,
+                last_watched_at: nowIso,
+              },
+            });
+          }
+        }
+        res.status(200).json({ ok: true, flushedOnly: true, serverNow: nowIso });
         return;
       }
 
@@ -2182,21 +2544,32 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           payload: prevDesktopStillVisible ? prevDesktop!.payload : null,
         };
         const resolvedKeep = resolveVisibleSessions(prevSessions);
-        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
-          method: 'PATCH',
-          prefer: 'return=minimal',
-          body: {
-            active_sessions: prevSessions,
-            desktop_last_connected_at: nowIso,
-            device_online_at: nowIso,
-            currently_watching: resolvedKeep.visibleSessions[0] ?? null,
-            live_status: resolvedKeep.primarySession
-              ? resolvedKeep.effectiveStatus
-              : isAway
-                ? 'away'
-                : 'online',
-          },
-        });
+        await Promise.all([
+          supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: {
+              active_sessions: prevSessions,
+              desktop_last_connected_at: nowIso,
+              device_online_at: nowIso,
+              currently_watching: resolvedKeep.visibleSessions[0] ?? null,
+              live_status: resolvedKeep.primarySession
+                ? resolvedKeep.effectiveStatus
+                : isAway
+                  ? 'away'
+                  : 'online',
+            },
+          }),
+          broadcastPresenceUpdate(
+            profile.id,
+            buildBroadcastSnapshot(
+              { ...profile, desktop_last_connected_at: nowIso, device_online_at: nowIso },
+              prevSessions,
+              computeEffectiveMobileState(profile),
+              nowIso
+            )
+          ),
+        ]);
         res.status(200).json({
           ok: true,
           keepAlive: true,
@@ -2241,17 +2614,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           payload: prevDesktopStillVisible ? prevDesktop!.payload : null,
         };
         const resolvedArb = resolveVisibleSessions(prevSessions);
-        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
-          method: 'PATCH',
-          prefer: 'return=minimal',
-          body: {
-            active_sessions: prevSessions,
-            desktop_last_connected_at: nowIso,
-            device_online_at: nowIso,
-            currently_watching: resolvedArb.visibleSessions[0] ?? null,
-            live_status: resolvedArb.primarySession ? resolvedArb.effectiveStatus : 'online',
-          },
-        });
+        await Promise.all([
+          supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: {
+              active_sessions: prevSessions,
+              desktop_last_connected_at: nowIso,
+              device_online_at: nowIso,
+              currently_watching: resolvedArb.visibleSessions[0] ?? null,
+              live_status: resolvedArb.primarySession ? resolvedArb.effectiveStatus : 'online',
+            },
+          }),
+          broadcastPresenceUpdate(
+            profile.id,
+            buildBroadcastSnapshot(
+              { ...profile, desktop_last_connected_at: nowIso, device_online_at: nowIso },
+              prevSessions,
+              computeEffectiveMobileState(profile),
+              nowIso
+            )
+          ),
+        ]);
         res.status(200).json({
           ok: true,
           arbitrated: cls.action,
@@ -2312,19 +2696,30 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const nextSessions = upsertActiveSession(prevSessions, desktopEntry).map;
       const resolvedDesk = resolveVisibleSessions(nextSessions);
 
-      await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
-        method: 'PATCH',
-        prefer: 'return=minimal',
-        body: {
-          active_sessions: nextSessions,
-          live_status: resolvedDesk.primarySession ? resolvedDesk.effectiveStatus : 'watching',
-          currently_watching: resolvedDesk.visibleSessions[0] ?? currentlyWatching,
-          active_device_source: 'desktop',
-          last_active_at: nowIso,
-          device_online_at: nowIso,
-          desktop_last_connected_at: nowIso,
-        },
-      });
+      await Promise.all([
+        supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: {
+            active_sessions: nextSessions,
+            live_status: resolvedDesk.primarySession ? resolvedDesk.effectiveStatus : 'watching',
+            currently_watching: resolvedDesk.visibleSessions[0] ?? currentlyWatching,
+            active_device_source: 'desktop',
+            last_active_at: nowIso,
+            device_online_at: nowIso,
+            desktop_last_connected_at: nowIso,
+          },
+        }),
+        broadcastPresenceUpdate(
+          profile.id,
+          buildBroadcastSnapshot(
+            { ...profile, desktop_last_connected_at: nowIso, device_online_at: nowIso, last_active_at: nowIso },
+            nextSessions,
+            computeEffectiveMobileState(profile),
+            nowIso
+          )
+        ),
+      ]);
 
       const studyDate = isValidDateKey(body.studyDate)
         ? body.studyDate
@@ -2391,6 +2786,234 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         appLabel: cls.appLabel,
         pageKey: cls.pageKey,
         title: cls.safeTitle,
+      });
+      return;
+    }
+
+    // ── POST ?action=mobile-heartbeat (Native Android Kotlin Companion APK) ───
+    if (action === 'mobile-heartbeat') {
+      if (method !== 'POST') {
+        res.setHeader('Allow', 'POST');
+        sendJsonError(res, 405, 'METHOD_NOT_ALLOWED', 'Use POST for action=mobile-heartbeat.');
+        return;
+      }
+      const rawToken = extractExtensionToken(req);
+      if (!rawToken) {
+        sendJsonError(res, 401, 'INVALID_EXT_TOKEN', 'Valid sync token required.');
+        return;
+      }
+      const profile = await getProfileByExtensionToken(rawToken);
+      if (!profile) {
+        sendJsonError(res, 401, 'INVALID_EXT_TOKEN', 'Sync token is invalid or has been revoked.');
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const body = parseJsonBody(req);
+      if (!profile.monitoring_enabled) {
+        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: { mobile_last_connected_at: nowIso },
+        });
+        res.status(200).json({ ok: true, skipped: true, serverNow: nowIso });
+        return;
+      }
+
+      const screenOn = body.screenOn !== false;
+      const rawPackageName = sanitizeText(body.packageName, 120);
+      const isSensitivePkg = isSensitiveMobilePackage(rawPackageName);
+      const packageName = isSensitivePkg ? null : rawPackageName;
+      const rawAppName = isSensitivePkg ? 'Private App' : sanitizeText(body.appName, 80);
+      const appCls = isSensitivePkg
+        ? { sourceBucket: 'mobile_other' as const, classification: 'other' as const, appCategory: 'Private', safeLabel: 'Private App' }
+        : classifyMobileApp({
+            packageName,
+            appName: rawAppName,
+          });
+
+      const callObj =
+        body.callState && typeof body.callState === 'object'
+          ? (body.callState as Record<string, unknown>)
+          : null;
+      const parsedCall =
+        callObj && callObj.active === true
+          ? classifyCallState({
+              packageName: typeof callObj.packageName === 'string' ? callObj.packageName : packageName,
+              textHint: typeof callObj.textHint === 'string' ? callObj.textHint : null,
+              explicitType: typeof callObj.type === 'string' ? callObj.type : null,
+              explicitApp: typeof callObj.app === 'string' ? callObj.app : null,
+            })
+          : null;
+
+      const mediaObj =
+        body.media && typeof body.media === 'object'
+          ? (body.media as Record<string, unknown>)
+          : null;
+      const activeMediaTitle = mediaObj ? sanitizeText(mediaObj.title, 140) : null;
+      const activeMediaApp = mediaObj ? sanitizeText(mediaObj.app, 60) : null;
+      const browserDomain = sanitizeText(body.browserDomain, 100);
+      const batteryRaw = Number(body.batteryPercent);
+      const batteryPercent =
+        Number.isFinite(batteryRaw) && batteryRaw >= 0 && batteryRaw <= 100
+          ? Math.round(batteryRaw)
+          : null;
+      const isCharging = typeof body.isCharging === 'boolean' ? body.isCharging : null;
+      const incognitoOpen = body.incognitoOpen === true;
+      const rawStatus = typeof body.liveStatus === 'string' ? body.liveStatus : '';
+
+      const mobileStatus: MobileLiveState['status'] =
+        rawStatus === 'offline'
+          ? 'offline'
+          : parsedCall
+            ? parsedCall.type === 'incoming'
+              ? 'incoming_call'
+              : parsedCall.type === 'video'
+                ? 'video_call'
+                : 'call'
+            : !screenOn
+              ? 'screen_off'
+              : packageName || rawAppName
+                ? 'active'
+                : 'idle';
+
+      const prevMob = profile.mobile_state;
+      const sameSession =
+        prevMob &&
+        prevMob.status === mobileStatus &&
+        prevMob.packageName === packageName &&
+        prevMob.callType === (parsedCall?.type ?? null);
+
+      const mobileState: MobileLiveState = {
+        status: mobileStatus,
+        appName: parsedCall ? parsedCall.label : !screenOn ? 'Screen locked' : appCls.safeLabel,
+        packageName: packageName ?? null,
+        category: parsedCall ? 'Calls' : !screenOn ? 'Idle' : appCls.appCategory,
+        sourceBucket: appCls.sourceBucket as 'mobile_study' | 'mobile_other',
+        classification: !screenOn && !parsedCall ? 'other' : appCls.classification,
+        callType: parsedCall?.type ?? null,
+        callApp: parsedCall?.app ?? null,
+        callLabel: parsedCall?.label ?? null,
+        incognitoOpen,
+        activeMediaTitle: profile.share_lecture_titles ? activeMediaTitle : activeMediaTitle ? 'Playing media' : null,
+        activeMediaApp,
+        currentDomain: isSensitivePkg ? null : browserDomain ? browserDomain.toLowerCase().replace(/^www\./, '') : null,
+        screenOn,
+        batteryPercent,
+        isCharging,
+        sessionStartedAt: sameSession && prevMob?.sessionStartedAt ? prevMob.sessionStartedAt : nowIso,
+        syncedAt: nowIso,
+      };
+
+      const studyDate = isValidDateKey(body.studyDate)
+        ? body.studyDate
+        : getClientTodayKey(Number(body.tzOffset) || -330);
+
+      // Process batched screen-time deltas cleanly into browser_activity_logs (page_key = 'mobile:<pkg>')
+      const rawDeltas = Array.isArray(body.appUsageDeltas) ? body.appUsageDeltas.slice(0, 25) : [];
+      const upsertDeltas = async () => {
+        for (const d of rawDeltas) {
+          if (!d || typeof d !== 'object') continue;
+          const item = d as Record<string, unknown>;
+          const dPkg = sanitizeText(item.packageName, 120);
+          if (!dPkg || isSensitiveMobilePackage(dPkg)) continue;
+          const secsRaw = Number(item.secondsDelta ?? 0);
+          const secsDelta = Number.isFinite(secsRaw) && secsRaw > 0 ? Math.min(3600, Math.round(secsRaw)) : 0;
+          if (secsDelta <= 0) continue;
+
+          const dCls = classifyMobileApp({
+            packageName: dPkg,
+            appName: sanitizeText(item.appName, 80),
+            category: sanitizeText(item.category, 32),
+          });
+          const pKey = `mobile:${dPkg.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 96)}`;
+          const existingRows = await supabaseRest<BrowserActivityLogRow[]>(
+            `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&page_key=eq.${encodeURIComponent(pKey)}&select=id,seconds_watched,minutes_watched,context_meta&limit=1`
+          );
+          const existing = existingRows[0];
+          const ctxMeta: BrowserActivityContextMeta = {
+            activityType: dCls.appCategory === 'Calls' ? 'call' : 'app',
+            device: 'mobile',
+            packageName: dPkg,
+            appName: dCls.safeLabel,
+            appCategory: dCls.appCategory,
+            section: dCls.appCategory,
+            isShort: Boolean(item.isShort === true),
+            ...(incognitoOpen && (dPkg === 'com.android.chrome' || dPkg === 'com.brave.browser')
+              ? { incognitoOpen: true }
+              : {}),
+          };
+
+          if (existing) {
+            const prevSecs = Math.max(existing.seconds_watched ?? 0, (existing.minutes_watched ?? 0) * 60);
+            const nextSecs = prevSecs + secsDelta;
+            const nextMins = secondsToDisplayMinutes(nextSecs, existing.minutes_watched ?? 0);
+            await supabaseRest(`browser_activity_logs?id=eq.${encodeURIComponent(existing.id)}`, {
+              method: 'PATCH',
+              prefer: 'return=minimal',
+              body: {
+                domain: dCls.safeLabel.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 64) || 'mobile-app',
+                source_bucket: dCls.sourceBucket,
+                classification: dCls.classification,
+                title: dCls.safeLabel,
+                context_meta: { ...(existing.context_meta ?? {}), ...ctxMeta },
+                seconds_watched: nextSecs,
+                minutes_watched: nextMins,
+                last_watched_at: nowIso,
+              },
+            });
+          } else {
+            const nextMins = secondsToDisplayMinutes(secsDelta, 0);
+            await supabaseRest('browser_activity_logs', {
+              method: 'POST',
+              prefer: 'return=minimal',
+              body: {
+                profile_id: profile.id,
+                study_date: studyDate,
+                page_key: pKey,
+                domain: dCls.safeLabel.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 64) || 'mobile-app',
+                source_bucket: dCls.sourceBucket,
+                classification: dCls.classification,
+                title: dCls.safeLabel,
+                url: null,
+                context_meta: ctxMeta,
+                seconds_watched: secsDelta,
+                minutes_watched: nextMins,
+                started_at: nowIso,
+                last_watched_at: nowIso,
+              },
+            });
+          }
+        }
+      };
+
+      await Promise.all([
+        supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: {
+            mobile_state: mobileState,
+            mobile_last_connected_at: nowIso,
+          },
+        }),
+        upsertDeltas(),
+        broadcastPresenceUpdate(
+          profile.id,
+          buildBroadcastSnapshot(
+            { ...profile, mobile_last_connected_at: nowIso, mobile_state: mobileState },
+            profile.active_sessions,
+            mobileState,
+            nowIso
+          )
+        ),
+      ]);
+
+      res.status(200).json({
+        ok: true,
+        serverNow: nowIso,
+        mobileStatus: mobileState.status,
+        appName: mobileState.appName,
+        classification: mobileState.classification,
       });
       return;
     }
@@ -2672,6 +3295,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         currentlyWatching: resolvedLive.currentlyWatching,
         visibleSessions: resolvedLive.visibleSessions,
         backgroundMedia: resolvedLive.backgroundMedia,
+        mobileState: computeEffectiveMobileState(profile),
+        mobileLastConnectedAt: profile.mobile_last_connected_at ?? null,
         lastActiveAt: profile.last_active_at,
         deviceOnlineAt: profile.device_online_at ?? null,
         extLastConnectedAt: profile.ext_last_connected_at ?? null,
@@ -3045,15 +3670,101 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         }
       }
 
-      // Non-YouTube generalized browser_activity_logs aggregation
+      // Non-YouTube generalized browser_activity_logs aggregation (split Laptop vs Mobile cleanly!)
       let browserStudyItems = 0;
       let browserDistractionItems = 0;
       let browserOtherItems = 0;
+      let mobileTotalSeconds = 0;
+      let mobileStudySeconds = 0;
+      let mobileDistractionSeconds = 0;
+      let mobileCallsSeconds = 0;
+      let mobileIncognitoCount = 0;
+      let mobileShortsCount = 0;
+      const mobileLogs: Array<{
+        id: string;
+        studyDate: string;
+        packageName: string | null;
+        appName: string;
+        category: string;
+        classification: 'study' | 'distraction' | 'other';
+        sourceBucket: 'mobile_study' | 'mobile_other';
+        secondsWatched: number;
+        minutesWatched: number;
+        incognitoOpen: boolean;
+        isShort: boolean;
+        isCall: boolean;
+        lastWatchedAt: string;
+      }> = [];
+      const mobileTopAppsMap = new Map<string, { appName: string; packageName: string | null; category: string; classification: string; seconds: number }>();
+      const mobileDailyMap = new Map<string, { studySeconds: number; distractionSeconds: number; otherSeconds: number }>();
 
       for (const bRow of allBrowserLogs) {
         const secs = Math.max(bRow.seconds_watched ?? 0, (bRow.minutes_watched ?? 0) * 60);
         const mins = secondsToDisplayMinutes(secs, bRow.minutes_watched ?? 0);
         addDayBucket(bRow.study_date, bRow.source_bucket, secs);
+        const ctx = bRow.context_meta ?? {};
+        const isMobileRow =
+          bRow.source_bucket === 'mobile_study' ||
+          bRow.source_bucket === 'mobile_other' ||
+          ctx.device === 'mobile';
+
+        if (isMobileRow) {
+          const mDay = mobileDailyMap.get(bRow.study_date) ?? {
+            studySeconds: 0,
+            distractionSeconds: 0,
+            otherSeconds: 0,
+          };
+          if (bRow.classification === 'study') {
+            mDay.studySeconds += secs;
+            browserStudySecondsByDate.set(
+              bRow.study_date,
+              (browserStudySecondsByDate.get(bRow.study_date) ?? 0) + secs
+            );
+          } else if (bRow.classification === 'distraction') {
+            mDay.distractionSeconds += secs;
+          } else {
+            mDay.otherSeconds += secs;
+          }
+          mobileDailyMap.set(bRow.study_date, mDay);
+
+          if (bRow.study_date >= windowInfo.startDate && bRow.study_date <= windowInfo.endDate) {
+            mobileTotalSeconds += secs;
+            const isCall = ctx.activityType === 'call' || ctx.appCategory === 'Calls';
+            if (bRow.classification === 'study') mobileStudySeconds += secs;
+            else if (bRow.classification === 'distraction') mobileDistractionSeconds += secs;
+            if (isCall) mobileCallsSeconds += secs;
+            if (ctx.incognitoOpen) mobileIncognitoCount += 1;
+            if (ctx.isShort) mobileShortsCount += 1;
+
+            const appLabel = showTitles ? (ctx.appName || bRow.title) : bRow.classification === 'study' ? 'Study App' : 'Mobile App';
+            const prevApp = mobileTopAppsMap.get(bRow.page_key) ?? {
+              appName: appLabel,
+              packageName: ctx.packageName ?? null,
+              category: ctx.appCategory || ctx.section || 'App',
+              classification: bRow.classification,
+              seconds: 0,
+            };
+            prevApp.seconds += secs;
+            mobileTopAppsMap.set(bRow.page_key, prevApp);
+
+            mobileLogs.push({
+              id: `mob:${bRow.id}`,
+              studyDate: bRow.study_date,
+              packageName: showTitles ? (ctx.packageName ?? null) : null,
+              appName: appLabel,
+              category: ctx.appCategory || ctx.section || 'App',
+              classification: bRow.classification,
+              sourceBucket: bRow.source_bucket === 'mobile_study' ? 'mobile_study' : 'mobile_other',
+              secondsWatched: secs,
+              minutesWatched: mins,
+              incognitoOpen: Boolean(ctx.incognitoOpen),
+              isShort: Boolean(ctx.isShort),
+              isCall,
+              lastWatchedAt: bRow.last_watched_at,
+            });
+          }
+          continue;
+        }
 
         const bDay = browserDailyMap.get(bRow.study_date) ?? {
           studySeconds: 0,
@@ -3079,13 +3790,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           else if (bRow.classification === 'distraction') browserDistractionItems += 1;
           else browserOtherItems += 1;
 
-          const ctx = bRow.context_meta ?? {};
           const safeTitle = showTitles ? bRow.title : bRow.domain;
           const rowSourceKind: UnifiedBrowserFeedItem['sourceKind'] = bRow.source_bucket.startsWith('desktop_')
             ? 'desktop'
-            : bRow.source_bucket.startsWith('mobile_')
-              ? 'mobile'
-              : 'browser';
+            : 'browser';
 
           unifiedBrowserLogs.push({
             id: `br:${bRow.id}`,
@@ -3317,11 +4025,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         rangeSB.desktop_docs +
         rangeSB.yt_study;
       const totalOtherNonStudySeconds =
-        rangeSB.other + rangeSB.desktop_other + rangeSB.mobile_other;
+        rangeSB.other + rangeSB.desktop_other;
       const totalDistractionAndSongsSeconds = rangeSB.yt_entertainment + rangeSB.distraction;
       const totalTrackedExtSeconds =
         totalBrowserStudySeconds + totalDistractionAndSongsSeconds + rangeSB.yt_shorts + totalOtherNonStudySeconds;
-      const totalTrackedAllSeconds = rangeSB.hub + rangeSB.mobile_study + totalTrackedExtSeconds;
+      const totalTrackedAllSeconds = rangeSB.hub + rangeSB.mobile_study + rangeSB.mobile_other + totalTrackedExtSeconds;
 
       const subjectBreakdown = Array.from(subjectMap.entries())
         .map(([subject, stats]) => ({
@@ -3358,6 +4066,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
       res.status(200).json({
         serverNow: new Date().toISOString(),
+        realtime: getPublicRealtimeConfig(profile.id),
         access: {
           isOwner: access.isOwner,
           grantType: access.grantType,
@@ -3379,6 +4088,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           deviceOnlineAt: profile.device_online_at ?? null,
           extLastConnectedAt: profile.ext_last_connected_at ?? null,
           desktopLastConnectedAt: profile.desktop_last_connected_at ?? null,
+          mobileLastConnectedAt: profile.mobile_last_connected_at ?? null,
+          mobileState: computeEffectiveMobileState(profile),
           activeDeviceSource: profile.active_device_source ?? null,
           lastSeenAt: getLastDeviceSeenIso(profile),
           leetcodeUsername: profile.leetcode_username,
@@ -3460,6 +4171,32 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           topSites,
           dailyBreakdown: browserDailyBreakdown,
           logs: unifiedBrowserLogs,
+        },
+        mobileActivity: {
+          connected: Boolean(profile.mobile_last_connected_at),
+          lastConnectedAt: profile.mobile_last_connected_at ?? null,
+          retentionDays: 30,
+          summary: {
+            totalScreenSeconds: mobileTotalSeconds,
+            studySeconds: mobileStudySeconds,
+            distractionSeconds: mobileDistractionSeconds,
+            callsSeconds: mobileCallsSeconds,
+            incognitoAlerts: mobileIncognitoCount,
+            shortsCount: mobileShortsCount,
+            totalItems: mobileLogs.length,
+          },
+          topApps: Array.from(mobileTopAppsMap.values())
+            .sort((a, b) => b.seconds - a.seconds)
+            .slice(0, 8),
+          dailyBreakdown: Array.from(mobileDailyMap.entries())
+            .map(([date, d]) => ({
+              date,
+              studyMinutes: secondsToDisplayMinutes(d.studySeconds, 0),
+              distractionMinutes: secondsToDisplayMinutes(d.distractionSeconds, 0),
+              otherMinutes: secondsToDisplayMinutes(d.otherSeconds, 0),
+            }))
+            .sort((a, b) => a.date.localeCompare(b.date)),
+          logs: mobileLogs.sort((a, b) => b.lastWatchedAt.localeCompare(a.lastWatchedAt)),
         },
         youtubeActivity: {
           extConnected: Boolean(profile.ext_token_hash),

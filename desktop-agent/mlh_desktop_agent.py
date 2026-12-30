@@ -31,8 +31,9 @@ from typing import Any, Dict, List, Optional, Tuple
 CONFIG_PATH = Path.home() / ".config" / "mlh-monitor" / "config.json"
 DEFAULT_API_BASE = "https://my-learning-hub-steel.vercel.app"
 
-POLL_INTERVAL_SEC = 2.0
-SWITCH_DEBOUNCE_SEC = 0.8
+POLL_INTERVAL_SEC = 1.0
+FAST_CONFIRM_SEC = 0.2
+SWITCH_DEBOUNCE_SEC = 0.15
 STEADY_FLUSH_SEC = 25.0
 KEEPALIVE_FLUSH_SEC = 8.0  # Keep OS visibleWindows layout <15s fresh on the server!
 IDLE_AWAY_THRESHOLD_MS = 180_000  # 3 minutes -> 'away' (still Online!)
@@ -363,6 +364,7 @@ def main() -> int:
         title: str = "",
         secs: int = 0,
         vis_windows: Optional[List[Dict[str, Any]]] = None,
+        flush_only: bool = False,
     ) -> None:
         nonlocal last_flush_mono
         date_key, tz_offset = get_local_date_and_tz()
@@ -372,6 +374,8 @@ def main() -> int:
             "tzOffset": tz_offset,
             "seq": _next_seq(),
         }
+        if flush_only:
+            payload["flushOnly"] = True
         if vis_windows is not None:
             payload["visibleWindows"] = vis_windows
         if event_type == "window":
@@ -462,7 +466,8 @@ def main() -> int:
             if BROWSER_RE.search(app_class):
                 if current_key is not None:
                     secs = int(round(max(0.0, min(60.0, now_mono - last_flush_mono))))
-                    flush("window", current_key[0], current_key[1], secs, vis_windows=vis_windows)
+                    if secs > 0:
+                        flush("window", current_key[0], current_key[1], secs, flush_only=True)
                     current_key = None
                 pending_key = None
                 if layout_changed or now_mono - last_flush_mono >= KEEPALIVE_FLUSH_SEC:
@@ -471,14 +476,18 @@ def main() -> int:
                 continue
 
             next_key = (app_class, title)
+            sleep_for = POLL_INTERVAL_SEC
             if next_key != current_key:
                 if pending_key != next_key:
                     pending_key = next_key
                     pending_since_mono = now_mono
+                    # Re-check quickly (0.2s) instead of waiting a full 1.0s poll cycle!
+                    sleep_for = FAST_CONFIRM_SEC
                 elif now_mono - pending_since_mono >= SWITCH_DEBOUNCE_SEC:
                     if current_key is not None:
                         secs = int(round(max(0.0, min(60.0, now_mono - last_flush_mono))))
-                        flush("window", current_key[0], current_key[1], secs, vis_windows=vis_windows)
+                        if secs > 0:
+                            flush("window", current_key[0], current_key[1], secs, flush_only=True)
                     current_key = next_key
                     pending_key = None
                     session_started_iso = _dt.datetime.now(_dt.timezone.utc).isoformat()
@@ -489,7 +498,7 @@ def main() -> int:
                     secs = int(round(max(0.0, min(60.0, now_mono - last_flush_mono))))
                     flush("window", current_key[0], current_key[1], secs, vis_windows=vis_windows)
 
-            time.sleep(POLL_INTERVAL_SEC)
+            time.sleep(sleep_for)
     finally:
         print("[mlh-desktop] Shutting down cleanly...", flush=True)
         flush("offline")

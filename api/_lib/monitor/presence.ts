@@ -3,6 +3,7 @@ import type {
   ActiveSessionsMap,
   CurrentlyWatchingPayload,
   LiveStatus,
+  MobileLiveState,
   MonitoredProfileRow,
   OsVisibleWindow,
   WindowBounds,
@@ -254,12 +255,17 @@ export function resolveVisibleSessions(
     const osVisibleCandidates: ActiveSessionEntry[] = [];
 
     // 1. Keep browser extension sessions STRICTLY when their browser is in OS visibleWindows
+    //    (Background media slots like ext:<clientId>:bg:<tabId> ALWAYS go to backgroundMedia!)
     for (const e of displayable) {
+      if (e.isBackgroundMedia && e.payload?.isPlaying !== false) {
+        backgroundMedia.push(decoratePayload(e, { isFocused: false, isSideBySide: false }));
+        continue;
+      }
       if (e.source === 'browser' || e.source === 'youtube_com') {
         const bKey = e.browserKey ?? normalizeBrowserKey(e.browserName);
         if (bKey && osBrowserKeys.has(bKey)) {
           osVisibleCandidates.push(e);
-        } else if (e.isBackgroundMedia && e.payload?.isPlaying) {
+        } else if (e.payload?.isPlaying && e.status === 'watching' && (e.source === 'youtube_com' || Boolean(e.payload.videoId))) {
           backgroundMedia.push(decoratePayload(e, { isFocused: false, isSideBySide: false }));
         }
       } else if (e.source === 'learning_hub') {
@@ -323,7 +329,14 @@ export function resolveVisibleSessions(
     chosen = deduped.slice(0, MAX_VISIBLE_SESSIONS);
   } else {
     // Priority 2: Browser-only fallback (no fresh desktop OS layout)
-    const sorted = [...displayable].sort(sortByFocusRecency);
+    // Never promote explicit background media slots (ext:<id>:bg:<tabId>) to hero cards!
+    const foregroundCandidates = displayable.filter((e) => !e.isBackgroundMedia);
+    const explicitBgCandidates = displayable.filter((e) => e.isBackgroundMedia && e.payload?.isPlaying !== false);
+    for (const bg of explicitBgCandidates) {
+      backgroundMedia.push(decoratePayload(bg, { isFocused: false, isSideBySide: false }));
+    }
+    const pool = foregroundCandidates.length > 0 ? foregroundCandidates : displayable;
+    const sorted = [...pool].sort(sortByFocusRecency);
     const focused = sorted.filter((e) => e.windowFocused);
     const primary = focused[0] ?? sorted.find((e) => e.payload?.isPlaying && e.status === 'watching') ?? sorted[0];
 
@@ -355,7 +368,7 @@ export function resolveVisibleSessions(
 
       if (genuinelySideBySide && chosen.length < MAX_VISIBLE_SESSIONS) {
         chosen.push(cand);
-      } else if (cand.isBackgroundMedia && cand.payload?.isPlaying) {
+      } else if (cand.payload?.isPlaying && cand.status === 'watching' && (cand.isBackgroundMedia || cand.source === 'youtube_com' || Boolean(cand.payload.videoId))) {
         backgroundMedia.push(decoratePayload(cand, { isFocused: false, isSideBySide: false }));
       }
     }
@@ -365,6 +378,49 @@ export function resolveVisibleSessions(
   const visibleSessions = chosen.map((entry, idx) =>
     decoratePayload(entry, { isFocused: idx === 0, isSideBySide })
   );
+
+  // Merge same-browser background media tabs (e.g., Brave Tab 1 playing YouTube song while Tab 2 on IITM!)
+  // and deduplicate cleanly against visibleSessions and other background items.
+  const seenBgKeys = new Set<string>();
+  for (const vs of visibleSessions) {
+    if (vs.videoId) seenBgKeys.add(`vid:${vs.videoId}`);
+    if (vs.url) seenBgKeys.add(`url:${vs.url}`);
+    if (vs.pageKey) seenBgKeys.add(`pk:${vs.pageKey}`);
+  }
+  const dedupedBg: CurrentlyWatchingPayload[] = [];
+  const pushBg = (item: CurrentlyWatchingPayload) => {
+    const vidKey = item.videoId ? `vid:${item.videoId}` : '';
+    const urlKey = item.url ? `url:${item.url}` : '';
+    const pkKey = item.pageKey ? `pk:${item.pageKey}` : '';
+    if ((vidKey && seenBgKeys.has(vidKey)) || (urlKey && seenBgKeys.has(urlKey)) || (pkKey && seenBgKeys.has(pkKey))) {
+      return;
+    }
+    if (vidKey) seenBgKeys.add(vidKey);
+    if (urlKey) seenBgKeys.add(urlKey);
+    if (pkKey) seenBgKeys.add(pkKey);
+    dedupedBg.push({
+      ...item,
+      isFocused: false,
+      isSideBySide: false,
+      isBackgroundMedia: true,
+    });
+  };
+  for (const item of backgroundMedia) pushBg(item);
+  for (const e of entries) {
+    if (Array.isArray(e.backgroundMedia) && nowMs - parseMs(e.updatedAt) <= LIVE_ACTIVITY_STALE_MS) {
+      for (const bg of e.backgroundMedia) {
+        if (bg && bg.isPlaying !== false) {
+          pushBg({
+            ...bg,
+            browserName: bg.browserName ?? e.browserName ?? null,
+            browserKey: bg.browserKey ?? e.browserKey ?? null,
+            clientId: bg.clientId ?? e.clientId,
+          });
+        }
+      }
+    }
+  }
+
   const primarySession = chosen[0] ?? null;
   const primaryStatus: LiveStatus = !primarySession
     ? 'offline'
@@ -375,15 +431,48 @@ export function resolveVisibleSessions(
   return {
     primarySession,
     visibleSessions,
-    backgroundMedia,
+    backgroundMedia: dedupedBg.slice(0, 4),
     effectiveStatus: primaryStatus,
   };
+}
+
+export function computeEffectiveMobileState(
+  profile: Pick<MonitoredProfileRow, 'mobile_state' | 'mobile_last_connected_at'>,
+  nowMs = Date.now()
+): MobileLiveState | null {
+  const st = profile.mobile_state;
+  const lastMs = Math.max(
+    parseMs(st?.syncedAt),
+    parseMs(profile.mobile_last_connected_at)
+  );
+  if (lastMs === 0) return null;
+  if (nowMs - lastMs > DEVICE_ONLINE_STALE_MS) {
+    return {
+      status: 'offline',
+      screenOn: false,
+      appName: st?.appName ?? null,
+      packageName: st?.packageName ?? null,
+      batteryPercent: st?.batteryPercent ?? null,
+      isCharging: st?.isCharging ?? null,
+      syncedAt: st?.syncedAt ?? profile.mobile_last_connected_at ?? null,
+    };
+  }
+  if (!st || !st.status) {
+    return { status: 'idle', screenOn: true, syncedAt: profile.mobile_last_connected_at ?? null };
+  }
+  if (st.status === 'offline') {
+    return { ...st, status: 'offline', screenOn: false };
+  }
+  if (!st.screenOn && st.status !== 'call' && st.status !== 'video_call' && st.status !== 'incoming_call') {
+    return { ...st, status: 'screen_off', screenOn: false };
+  }
+  return st;
 }
 
 export function getLastDeviceSeenIso(
   profile: Pick<
     MonitoredProfileRow,
-    'device_online_at' | 'last_active_at' | 'ext_last_connected_at' | 'desktop_last_connected_at'
+    'device_online_at' | 'last_active_at' | 'ext_last_connected_at' | 'desktop_last_connected_at' | 'mobile_last_connected_at'
   >
 ): string | null {
   const candidates = [
@@ -391,6 +480,7 @@ export function getLastDeviceSeenIso(
     profile.last_active_at,
     profile.ext_last_connected_at,
     profile.desktop_last_connected_at,
+    profile.mobile_last_connected_at,
   ].filter((v): v is string => Boolean(v));
   if (candidates.length === 0) return null;
   candidates.sort((a, b) => parseMs(b) - parseMs(a));

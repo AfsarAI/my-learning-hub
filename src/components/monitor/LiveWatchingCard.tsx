@@ -1,15 +1,26 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
+  BatteryCharging,
+  BatteryMedium,
   ExternalLink,
+  EyeOff,
   Film,
   GraduationCap,
+  Laptop,
   Pause,
+  PhoneCall,
   Radio,
+  Smartphone,
+  Video,
   Volume2,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import type { CurrentlyWatchingInfo, LiveStatus } from '../../services/monitorService';
+import type {
+  CurrentlyWatchingInfo,
+  LiveStatus,
+  MobileLiveState,
+} from '../../services/monitorService';
 import { formatStudyMinutes, formatTimestamp } from '../../utils/format';
 import { PlatformLogo } from './PlatformLogo';
 
@@ -18,6 +29,7 @@ interface LiveWatchingCardProps {
   watching?: CurrentlyWatchingInfo | null;
   visibleSessions?: CurrentlyWatchingInfo[];
   backgroundMedia?: CurrentlyWatchingInfo[];
+  mobileState?: MobileLiveState | null;
   serverNow?: string;
 }
 
@@ -41,7 +53,7 @@ const BUCKET_LABELS: Record<string, string> = {
   yt_entertainment: 'YouTube.com',
   yt_shorts: 'YouTube.com',
   distraction: 'Distraction',
-  other: 'Browser',
+  other: 'Web',
 };
 
 const DIFF_BADGE: Record<'Easy' | 'Medium' | 'Hard', string> = {
@@ -50,18 +62,229 @@ const DIFF_BADGE: Record<'Easy' | 'Medium' | 'Hard', string> = {
   Hard: 'border-rose-500/35 bg-rose-500/12 text-rose-500',
 };
 
+export function isMobileActivelyLive(mobileState: MobileLiveState | null | undefined): boolean {
+  if (!mobileState) return false;
+  return (
+    mobileState.status === 'active' ||
+    mobileState.status === 'call' ||
+    mobileState.status === 'video_call' ||
+    mobileState.status === 'incoming_call'
+  );
+}
+
+function MobileLiveCard({
+  mobileState,
+  compact = false,
+}: {
+  mobileState: MobileLiveState;
+  compact?: boolean;
+}) {
+  const isCall =
+    mobileState.status === 'call' ||
+    mobileState.status === 'video_call' ||
+    mobileState.status === 'incoming_call';
+  const isVideoCall = mobileState.status === 'video_call';
+  const isIncoming = mobileState.status === 'incoming_call';
+  const isStudy = mobileState.classification === 'study';
+  const isDistraction = mobileState.classification === 'distraction' && !isCall;
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        setNowMs(Date.now());
+      }
+    }, 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const startMs = mobileState.sessionStartedAt ? Date.parse(mobileState.sessionStartedAt) : NaN;
+  const elapsedSec = Number.isNaN(startMs) ? 0 : Math.max(0, Math.floor((nowMs - startMs) / 1000));
+  const elapsedMin = Math.max(1, Math.floor(elapsedSec / 60));
+
+  const cardSurfaceClass = isCall
+    ? isIncoming
+      ? 'border-amber-500/55 bg-amber-500/[0.08]'
+      : 'border-emerald-500/50 bg-emerald-500/[0.07]'
+    : mobileState.incognitoOpen
+      ? 'border-rose-500/50 bg-rose-500/[0.07]'
+      : isDistraction
+        ? 'border-amber-500/45 bg-amber-500/[0.06]'
+        : isStudy
+          ? 'border-emerald-500/40 bg-emerald-500/[0.05]'
+          : 'border-sky-500/40 bg-sky-500/[0.05]';
+
+  const logoDomain = isCall
+    ? mobileState.callApp === 'whatsapp'
+      ? 'whatsapp'
+      : mobileState.callApp === 'meet'
+        ? 'meet.google.com'
+        : mobileState.callApp === 'telegram'
+          ? 'telegram'
+          : 'phone'
+    : mobileState.currentDomain || mobileState.packageName || mobileState.appName;
+
+  const title = isCall
+    ? mobileState.callLabel || mobileState.appName || 'Active Call'
+    : mobileState.appName || 'Android App';
+
+  return (
+    <motion.div
+      key={`mobile:${mobileState.status}:${mobileState.packageName ?? ''}:${mobileState.callType ?? ''}`}
+      initial={{ opacity: 0, y: 4 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: -3 }}
+      transition={{ duration: 0.16 }}
+      className={`rounded-2xl border p-3.5 sm:p-4 transition-colors ${cardSurfaceClass}`}
+    >
+      <div className={`flex flex-col gap-3.5 ${compact ? 'sm:flex-row sm:items-center' : 'md:flex-row md:items-center md:gap-4'}`}>
+        <div className="relative shrink-0">
+          <PlatformLogo
+            sourceBucket={isCall ? 'call' : mobileState.sourceBucket || 'mobile_other'}
+            domain={logoDomain}
+            source="mobile"
+            size="hero"
+            label={isCall ? mobileState.callLabel || 'Call' : mobileState.appName || 'Mobile'}
+          />
+          <div className="absolute left-2 top-2">
+            <span
+              className={`inline-flex items-center gap-1 rounded-md border bg-black/80 px-1.5 py-0.5 text-[9px] font-bold tracking-wider uppercase ${
+                isCall
+                  ? isIncoming
+                    ? 'border-amber-500/50 text-amber-400'
+                    : 'border-emerald-500/50 text-emerald-400'
+                  : 'border-sky-500/50 text-sky-400'
+              }`}
+            >
+              <span className={`live-dot-blink h-1.5 w-1.5 rounded-full ${isCall ? (isIncoming ? 'bg-amber-400' : 'bg-emerald-400') : 'bg-sky-400'}`} />
+              {isCall ? (isIncoming ? 'RINGING' : 'CALL') : 'MOBILE'}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-1 flex-col justify-between gap-2 min-w-0">
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide"
+                style={{
+                  borderColor: 'var(--border-strong)',
+                  backgroundColor: 'var(--bg-surface)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <Smartphone className="h-2.5 w-2.5 text-sky-400" />
+                Mobile
+              </span>
+
+              {isCall ? (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                    isIncoming
+                      ? 'border-amber-500/45 bg-amber-500/15 text-amber-500'
+                      : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-500'
+                  }`}
+                >
+                  {isVideoCall ? <Video className="h-2.5 w-2.5" /> : <PhoneCall className="h-2.5 w-2.5" />}
+                  {isIncoming ? 'Incoming Call' : isVideoCall ? 'Video Call' : 'Voice Call'}
+                </span>
+              ) : isStudy ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-bold text-emerald-500">
+                  <GraduationCap className="h-2.5 w-2.5" />
+                  Mobile Study
+                </span>
+              ) : isDistraction ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-500">
+                  <AlertTriangle className="h-2.5 w-2.5" />
+                  {mobileState.category || 'Distraction'}
+                </span>
+              ) : mobileState.category ? (
+                <span
+                  className="rounded-md border px-2 py-0.5 text-[10px] font-semibold"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    backgroundColor: 'var(--bg-surface)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  {mobileState.category}
+                </span>
+              ) : null}
+
+              {mobileState.incognitoOpen && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/50 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-500">
+                  <EyeOff className="h-2.5 w-2.5" />
+                  Incognito Tab Open
+                </span>
+              )}
+
+              {typeof mobileState.batteryPercent === 'number' && (
+                <span
+                  className="font-mono-stats inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    backgroundColor: 'var(--bg-surface)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  {mobileState.isCharging ? (
+                    <BatteryCharging className="h-2.5 w-2.5 text-emerald-500" />
+                  ) : (
+                    <BatteryMedium className="h-2.5 w-2.5" />
+                  )}
+                  {mobileState.batteryPercent}%
+                </span>
+              )}
+
+              <span className="font-mono-stats text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                {elapsedSec < 60
+                  ? `${isCall ? 'On call' : 'Active'} ${elapsedSec}s`
+                  : `${isCall ? 'On call' : 'Active'} ${formatStudyMinutes(elapsedMin)}`}
+              </span>
+            </div>
+
+            <h2
+              className={`line-clamp-2 font-bold tracking-tight leading-snug ${
+                compact ? 'text-sm sm:text-base' : 'text-base sm:text-lg'
+              }`}
+              style={{ color: 'var(--text-primary)' }}
+            >
+              {title}
+            </h2>
+
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
+              {mobileState.currentDomain && (
+                <span className="font-mono">{mobileState.currentDomain}</span>
+              )}
+              {mobileState.activeMediaTitle && (
+                <span className="inline-flex items-center gap-1 truncate max-w-[320px]">
+                  <Volume2 className="h-3 w-3 shrink-0 text-emerald-500" />
+                  {mobileState.activeMediaTitle}
+                  {mobileState.activeMediaApp ? ` • ${mobileState.activeMediaApp}` : ''}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </motion.div>
+  );
+}
+
 function SingleSessionCard({
   status,
   watching,
   serverNow,
   compact = false,
   showSideBySideBadge = false,
+  showDeviceBadge = false,
 }: {
   status: LiveStatus;
   watching: CurrentlyWatchingInfo;
   serverNow?: string;
   compact?: boolean;
   showSideBySideBadge?: boolean;
+  showDeviceBadge?: boolean;
 }) {
   const effectiveItemStatus = watching.sessionStatus ?? status;
   const isBrowser = watching.source === 'browser';
@@ -198,9 +421,12 @@ function SingleSessionCard({
       ? watching.browserName
       : null;
 
+  const displayTitle =
+    watching.title || watching.domain || BUCKET_LABELS[sourceBucket] || 'Active Tab';
+
   return (
     <motion.div
-      key={`${watching.clientId ?? watching.source ?? 'hub'}:${(watching.pageKey ?? watching.videoId) || watching.title}`}
+      key={`${watching.clientId ?? watching.source ?? 'hub'}:${(watching.pageKey ?? watching.videoId) || displayTitle}`}
       initial={{ opacity: 0, y: 4 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -3 }}
@@ -216,7 +442,7 @@ function SingleSessionCard({
             }`}
             style={{ borderColor: 'var(--border-strong)' }}
           >
-            <img src={thumbUrl} alt={watching.title} className="h-full w-full object-cover" />
+            <img src={thumbUrl} alt={displayTitle} className="h-full w-full object-cover" />
 
             <div className="absolute left-2 top-2 flex items-center gap-1.5">
               {isWatching ? (
@@ -273,7 +499,13 @@ function SingleSessionCard({
               label={
                 isDesktop
                   ? watching.contextMeta?.appName || watching.channelName || BUCKET_LABELS[sourceBucket]
-                  : BUCKET_LABELS[sourceBucket] || watching.domain || 'Browser'
+                  : watching.domain?.includes('whatsapp')
+                    ? 'WhatsApp Web'
+                    : watching.domain?.includes('telegram')
+                      ? 'Telegram Web'
+                      : sourceBucket === 'other' && watching.domain
+                        ? watching.domain
+                        : BUCKET_LABELS[sourceBucket] || watching.domain || 'Web'
               }
             />
             <div className="absolute left-2 top-2">
@@ -296,6 +528,20 @@ function SingleSessionCard({
         <div className="flex flex-1 flex-col justify-between gap-2.5 min-w-0">
           <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
+              {showDeviceBadge && (
+                <span
+                  className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide"
+                  style={{
+                    borderColor: 'var(--border-strong)',
+                    backgroundColor: 'var(--bg-surface)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <Laptop className="h-2.5 w-2.5 text-rose-500" />
+                  Laptop
+                </span>
+              )}
+
               {isWatching ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-red-500/35 bg-red-500/12 px-2 py-0.5 text-[10px] font-bold tracking-wide text-red-500 dark:text-red-400 uppercase">
                   <span className="live-dot-blink h-1.5 w-1.5 rounded-full bg-red-500" />
@@ -337,7 +583,20 @@ function SingleSessionCard({
               {isDistraction && isBrowser && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
                   <AlertTriangle className="h-2.5 w-2.5" />
-                  Distraction
+                  {watching.contextMeta?.section === 'Messaging' ? 'Messaging' : 'Distraction'}
+                </span>
+              )}
+
+              {isBrowser && sourceBucket === 'other' && (
+                <span
+                  className="rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+                  style={{
+                    borderColor: 'var(--border-strong)',
+                    backgroundColor: 'var(--bg-surface)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  Web • Other
                 </span>
               )}
 
@@ -365,18 +624,23 @@ function SingleSessionCard({
                   {diff}
                 </span>
               )}
-              {(isBrowser || isDesktop) && watching.contextMeta?.section && watching.contextMeta.section !== diff && (
-                <span
-                  className="rounded-md border px-2 py-0.5 text-[10px] font-semibold"
-                  style={{
-                    borderColor: 'var(--border-subtle)',
-                    backgroundColor: 'var(--bg-surface)',
-                    color: 'var(--text-secondary)',
-                  }}
-                >
-                  {watching.contextMeta.section}
-                </span>
-              )}
+              {(isBrowser || isDesktop) &&
+                watching.contextMeta?.section &&
+                watching.contextMeta.section !== diff &&
+                watching.contextMeta.section !== 'Browsing' &&
+                watching.contextMeta.section !== 'Messaging' &&
+                watching.contextMeta.section !== 'Distraction' && (
+                  <span
+                    className="rounded-md border px-2 py-0.5 text-[10px] font-semibold"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      backgroundColor: 'var(--bg-surface)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    {watching.contextMeta.section}
+                  </span>
+                )}
 
               <span className="font-mono-stats text-[11px]" style={{ color: 'var(--text-muted)' }}>
                 {isWatching
@@ -402,7 +666,7 @@ function SingleSessionCard({
                   }`}
                   style={{ color: 'var(--text-primary)' }}
                 >
-                  {watching.title}
+                  {displayTitle}
                 </h2>
                 <ExternalLink
                   className="mt-1 h-3.5 w-3.5 shrink-0 opacity-60 group-hover:text-rose-500 group-hover:opacity-100"
@@ -416,7 +680,7 @@ function SingleSessionCard({
                 }`}
                 style={{ color: 'var(--text-primary)' }}
               >
-                {watching.title}
+                {displayTitle}
               </h2>
             )}
 
@@ -437,8 +701,13 @@ function SingleSessionCard({
                 watching.channelName.toLowerCase() !== 'leetcode.com' &&
                 watching.channelName.toLowerCase() !== 'gemini.google.com' &&
                 watching.channelName.toLowerCase() !== 'chatgpt.com' && (
-                  <span className="font-medium">{watching.channelName}</span>
+                  <span className={sourceBucket === 'other' ? 'font-mono text-[11px]' : 'font-medium'}>
+                    {watching.channelName}
+                  </span>
                 )}
+              {!watching.channelName && watching.domain && isBrowser && (
+                <span className="font-mono text-[11px]">{watching.domain}</span>
+              )}
               {watching.playlistTitle && (
                 <span className="truncate max-w-[240px]" style={{ color: 'var(--text-muted)' }}>
                   • {watching.playlistTitle}
@@ -517,6 +786,7 @@ export function LiveWatchingCard({
   watching,
   visibleSessions,
   backgroundMedia,
+  mobileState,
   serverNow,
 }: LiveWatchingCardProps) {
   const sessions =
@@ -525,52 +795,155 @@ export function LiveWatchingCard({
       : watching
         ? [watching]
         : [];
+  const showMobileHero = isMobileActivelyLive(mobileState);
+  const showMobileLockedPill =
+    Boolean(mobileState) && mobileState?.status === 'screen_off';
 
-  if (sessions.length === 0) return null;
-  const isSplitScreen = sessions.length > 1;
+  if (sessions.length === 0 && !showMobileHero && !showMobileLockedPill && (!backgroundMedia || backgroundMedia.length === 0)) {
+    return null;
+  }
+
+  const totalHeroCards = sessions.length + (showMobileHero ? 1 : 0);
+  const isMultiCard = totalHeroCards > 1;
+  const hasBothDevices = sessions.length > 0 && showMobileHero;
 
   return (
-    <div className="space-y-2.5">
-      {isSplitScreen && (
-        <div className="flex items-center gap-2 text-[11px] font-bold tracking-wide uppercase text-red-500 dark:text-red-400">
+    <div className="space-y-3">
+      {isMultiCard && (
+        <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold tracking-wide uppercase text-red-500 dark:text-red-400">
           <span className="live-dot-blink h-2 w-2 rounded-full bg-red-500" />
-          <span>LIVE • {sessions.length} windows side-by-side</span>
+          <span>
+            {hasBothDevices
+              ? `LIVE • Laptop (${sessions.length}) + Mobile Active Simultaneously`
+              : `LIVE • ${sessions.length} windows side-by-side`}
+          </span>
         </div>
       )}
 
-      <AnimatePresence mode="popLayout">
-        <div className={isSplitScreen ? 'grid grid-cols-1 gap-3.5 lg:grid-cols-2' : ''}>
-          {sessions.map((session) => (
-            <SingleSessionCard
-              key={session.clientId ? `${session.clientId}:${session.pageKey ?? session.videoId}` : `${session.source ?? 'hub'}:${session.title}`}
-              status={session.sessionStatus ?? status}
-              watching={session}
-              serverNow={serverNow}
-              compact={isSplitScreen}
-              showSideBySideBadge={isSplitScreen}
-            />
-          ))}
-        </div>
-      </AnimatePresence>
+      {totalHeroCards > 0 && (
+        <AnimatePresence mode="popLayout">
+          <div className={isMultiCard ? 'grid grid-cols-1 gap-3.5 lg:grid-cols-2' : ''}>
+            {sessions.map((session) => (
+              <SingleSessionCard
+                key={session.clientId ? `${session.clientId}:${session.pageKey ?? session.videoId}` : `${session.source ?? 'hub'}:${session.title}`}
+                status={session.sessionStatus ?? status}
+                watching={session}
+                serverNow={serverNow}
+                compact={isMultiCard}
+                showSideBySideBadge={sessions.length > 1}
+                showDeviceBadge={hasBothDevices}
+              />
+            ))}
+            {showMobileHero && mobileState && (
+              <MobileLiveCard mobileState={mobileState} compact={isMultiCard} />
+            )}
+          </div>
+        </AnimatePresence>
+      )}
 
-      {backgroundMedia && backgroundMedia.length > 0 && (
+      {/* Calm Mobile Screen-Off Pill when paired and locked */}
+      {showMobileLockedPill && mobileState && (
         <div
-          className="flex flex-wrap items-center gap-2 rounded-xl border px-3.5 py-2 text-xs"
+          className="inline-flex flex-wrap items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-medium"
           style={{
             borderColor: 'var(--border-subtle)',
             backgroundColor: 'var(--bg-canvas)',
             color: 'var(--text-secondary)',
           }}
         >
-          <Volume2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-          <span className="font-semibold">Also playing in background:</span>
-          {backgroundMedia.map((bg, i) => (
-            <span key={`${bg.clientId ?? i}:${bg.videoId}`} className="truncate max-w-[320px]">
-              {bg.title}
-              {bg.browserName ? ` • ${bg.browserName}` : ''}
-              {i < backgroundMedia.length - 1 ? ',' : ''}
+          <Smartphone className="h-3.5 w-3.5 text-zinc-400" />
+          <span>Mobile • Screen locked (Idle)</span>
+          {mobileState.incognitoOpen && (
+            <span className="inline-flex items-center gap-1 font-semibold text-rose-500">
+              • <EyeOff className="h-3 w-3" /> Incognito open
             </span>
-          ))}
+          )}
+          {typeof mobileState.batteryPercent === 'number' && (
+            <span className="font-mono-stats" style={{ color: 'var(--text-muted)' }}>
+              • {mobileState.batteryPercent}%{mobileState.isCharging ? ' ⚡' : ''}
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Compact "Playing in Background" Strip (same-browser audio tabs + occluded browsers) */}
+      {backgroundMedia && backgroundMedia.length > 0 && (
+        <div className="space-y-2">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+            <Volume2 className="h-3.5 w-3.5 text-emerald-500" />
+            <span>Playing in Background</span>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {backgroundMedia.map((bg, i) => {
+              const bgHref =
+                bg.url ||
+                (bg.videoId
+                  ? `https://www.youtube.com/watch?v=${encodeURIComponent(bg.videoId)}`
+                  : bg.domain
+                    ? `https://${bg.domain}`
+                    : null);
+              const inner = (
+                <>
+                  {bg.thumbnailUrl ? (
+                    <img
+                      src={bg.thumbnailUrl}
+                      alt={bg.title}
+                      loading="lazy"
+                      className="h-10 w-16 shrink-0 rounded-lg object-cover border"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                    />
+                  ) : (
+                    <PlatformLogo
+                      sourceBucket={bg.sourceBucket}
+                      domain={bg.domain}
+                      source={bg.source}
+                      size="sm"
+                    />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className="truncate text-xs font-semibold"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {bg.title}
+                    </p>
+                    <p className="truncate text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      {bg.browserName || 'Browser'}
+                      {bg.domain ? ` • ${bg.domain}` : ''}
+                      {bg.channelName && bg.channelName !== bg.domain ? ` • ${bg.channelName}` : ''}
+                    </p>
+                  </div>
+                  <Volume2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                </>
+              );
+              return bgHref ? (
+                <a
+                  key={`${bg.clientId ?? i}:${bg.videoId || bg.pageKey || bg.url || i}`}
+                  href={bgHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-2.5 rounded-xl border px-3 py-2 transition-colors hover:border-emerald-500/40"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    backgroundColor: 'var(--bg-canvas)',
+                  }}
+                >
+                  {inner}
+                </a>
+              ) : (
+                <div
+                  key={`${bg.clientId ?? i}:${bg.videoId || bg.pageKey || i}`}
+                  className="flex items-center gap-2.5 rounded-xl border px-3 py-2"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    backgroundColor: 'var(--bg-canvas)',
+                  }}
+                >
+                  {inner}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

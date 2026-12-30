@@ -60,7 +60,7 @@ export interface SourceBreakdownSeconds {
 }
 
 export interface BrowserActivityContextMeta {
-  activityType?: 'lecture' | 'assignment' | 'quiz' | 'problem' | 'repo' | 'page' | 'app';
+  activityType?: 'lecture' | 'assignment' | 'quiz' | 'problem' | 'repo' | 'page' | 'app' | 'call';
   courseName?: string | null;
   difficulty?: 'Easy' | 'Medium' | 'Hard' | null;
   repo?: string | null;
@@ -68,12 +68,40 @@ export interface BrowserActivityContextMeta {
   appName?: string | null;
   appClass?: string | null;
   projectName?: string | null;
+  device?: 'laptop' | 'mobile';
+  packageName?: string | null;
+  appCategory?: string | null;
+  callType?: 'voice' | 'video' | 'incoming' | null;
+  callApp?: string | null;
+  incognitoOpen?: boolean;
+  isShort?: boolean;
   videoId?: string | null;
   positionSeconds?: number | null;
   durationSeconds?: number | null;
   isPlaying?: boolean | null;
   playbackRate?: number | null;
   thumbnailUrl?: string | null;
+}
+
+export interface MobileLiveState {
+  status: 'active' | 'call' | 'video_call' | 'incoming_call' | 'screen_off' | 'idle' | 'offline';
+  appName?: string | null;
+  packageName?: string | null;
+  category?: string | null;
+  sourceBucket?: 'mobile_study' | 'mobile_other';
+  classification?: BrowserClassification;
+  callType?: 'voice' | 'video' | 'incoming' | null;
+  callApp?: string | null;
+  callLabel?: string | null;
+  incognitoOpen?: boolean;
+  activeMediaTitle?: string | null;
+  activeMediaApp?: string | null;
+  currentDomain?: string | null;
+  screenOn: boolean;
+  batteryPercent?: number | null;
+  isCharging?: boolean | null;
+  sessionStartedAt?: string | null;
+  syncedAt?: string | null;
 }
 
 export interface WindowBounds {
@@ -138,6 +166,7 @@ export interface ActiveSessionEntry {
   windowFocused: boolean;
   isBackgroundMedia?: boolean;
   windowBounds?: WindowBounds | null;
+  backgroundMedia?: CurrentlyWatchingPayload[] | null;
   visibleWindows?: OsVisibleWindow[] | null;
   focusedAppClass?: string | null;
   focusedBrowserKey?: string | null;
@@ -168,6 +197,8 @@ export interface MonitoredProfileRow {
   ext_last_connected_at: string | null;
   device_online_at: string | null;
   desktop_last_connected_at: string | null;
+  mobile_last_connected_at?: string | null;
+  mobile_state?: MobileLiveState | null;
   active_device_source: 'hub' | 'browser' | 'desktop' | 'mobile' | null;
   leetcode_username: string | null;
   github_username: string | null;

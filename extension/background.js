@@ -4,7 +4,7 @@ const DEFAULT_API_BASE = 'https://my-learning-hub-steel.vercel.app';
 const IDLE_THRESHOLD_SEC = 120; // 2m without mouse/keyboard -> evaluate away (unless AI dictation/audio/video active!)
 const ALARM_NAME = 'mlh_browser_tick';
 const FLUSH_MIN_INTERVAL_MS = 18_000;
-const TAB_SWITCH_DEBOUNCE_MS = 140;
+const TAB_SWITCH_DEBOUNCE_MS = 25; // Sub-second coalescing for instant tab switches!
 
 const EXCLUDED_HOSTS = [
   'my-learning-hub-steel.vercel.app',
@@ -14,7 +14,6 @@ const EXCLUDED_HOSTS = [
   'passwords.google.com',
   'pay.google.com',
   'payments.google.com',
-  'web.whatsapp.com',
   'login.microsoftonline.com',
   'auth0.com',
 ];
@@ -284,6 +283,104 @@ function shouldStayActiveWhileIdle(state, winFocused) {
   return false;
 }
 
+async function collectBackgroundMedia(excludeTabId) {
+  const results = [];
+  const seen = new Set();
+  const seenTabIds = new Set();
+  try {
+    const audibleTabs = await chrome.tabs.query({ audible: true });
+    for (const tab of audibleTabs) {
+      if (!tab || tab.id === excludeTabId || isPrivacyBlocked(tab)) continue;
+      if (results.length >= 3) break;
+      const rawUrl = tab.url || '';
+      let domain = '';
+      let videoId = '';
+      let isShort = false;
+      try {
+        const u = new URL(rawUrl);
+        domain = u.hostname.toLowerCase().replace(/^www\./, '').replace(/^m\./, '');
+        if (domain === 'youtube.com' && u.pathname === '/watch') {
+          videoId = u.searchParams.get('v') || '';
+        } else if (domain === 'youtube.com' && u.pathname.startsWith('/shorts/')) {
+          videoId = (u.pathname.match(/^\/shorts\/([a-zA-Z0-9_-]{6,20})/) || [])[1] || '';
+          isShort = true;
+        }
+      } catch {
+        continue;
+      }
+      const cachedYt = tabYtVideoMap.get(tab.id);
+      const effectiveVid = videoId || (cachedYt ? cachedYt.videoId : '');
+      const dedupeKey = effectiveVid ? `vid:${effectiveVid}` : `tab:${tab.id}:${domain}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      seenTabIds.add(tab.id);
+
+      const cleanTitle = (cachedYt?.title || tab.title || domain)
+        .replace(/^\(\d+\)\s*/, '')
+        .replace(/\s*-\s*YouTube$/i, '')
+        .trim()
+        .slice(0, 180);
+
+      results.push({
+        tabId: tab.id,
+        videoId: effectiveVid,
+        url: effectiveVid
+          ? isShort || cachedYt?.isShort
+            ? `https://www.youtube.com/shorts/${effectiveVid}`
+            : `https://www.youtube.com/watch?v=${effectiveVid}`
+          : rawUrl.slice(0, 300),
+        domain: effectiveVid ? 'youtube.com' : domain,
+        title: domain.includes('whatsapp') ? 'WhatsApp Web' : cleanTitle || domain,
+        channelName: cachedYt?.channelName || null,
+        sourceBucket: effectiveVid
+          ? isShort || cachedYt?.isShort
+            ? 'yt_shorts'
+            : 'yt_entertainment'
+          : domain.includes('spotify') || domain.includes('music')
+            ? 'distraction'
+            : 'other',
+        classification: effectiveVid ? (isShort || cachedYt?.isShort ? 'shorts' : 'entertainment') : 'other',
+        isPlaying: true,
+        isShort: Boolean(isShort || cachedYt?.isShort),
+        thumbnailUrl: effectiveVid ? `https://i.ytimg.com/vi/${effectiveVid}/hqdefault.jpg` : null,
+        positionSeconds: cachedYt?.positionSeconds ?? 0,
+        durationSeconds: cachedYt?.durationSeconds ?? null,
+        playbackRate: cachedYt?.playbackRate ?? 1,
+      });
+    }
+
+    // Also include tracked playing video tabs whose audible flag hasn't settled yet
+    if (results.length < 3) {
+      for (const [tId, yt] of tabYtVideoMap.entries()) {
+        if (results.length >= 3) break;
+        if (tId === excludeTabId || seenTabIds.has(tId) || !yt.isPlaying) continue;
+        const dedupeKey = `vid:${yt.videoId}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        results.push({
+          tabId: tId,
+          videoId: yt.videoId,
+          url: yt.url || `https://www.youtube.com/watch?v=${yt.videoId}`,
+          domain: 'youtube.com',
+          title: yt.title || 'YouTube Video',
+          channelName: yt.channelName || null,
+          sourceBucket: yt.isShort ? 'yt_shorts' : 'yt_entertainment',
+          classification: yt.isShort ? 'shorts' : 'entertainment',
+          isPlaying: true,
+          isShort: Boolean(yt.isShort),
+          thumbnailUrl: `https://i.ytimg.com/vi/${yt.videoId}/hqdefault.jpg`,
+          positionSeconds: yt.positionSeconds ?? 0,
+          durationSeconds: yt.durationSeconds ?? null,
+          playbackRate: yt.playbackRate ?? 1,
+        });
+      }
+    }
+  } catch {
+    // Ignore tab query errors
+  }
+  return results;
+}
+
 async function sendYouTubeHeartbeat(payload, senderTab) {
   const tabId = senderTab?.id;
   if (tabId !== undefined && tabId >= 0) {
@@ -293,8 +390,13 @@ async function sendYouTubeHeartbeat(payload, senderTab) {
       tabYtVideoMap.set(tabId, {
         videoId: payload.videoId,
         title: payload.title || 'YouTube Video',
+        channelName: payload.channelName || null,
         url: payload.url || null,
         isShort: Boolean(payload.isShort),
+        isPlaying: payload.liveStatus === 'watching' && payload.isPlaying !== false,
+        positionSeconds: Number(payload.positionSeconds) || 0,
+        durationSeconds: Number(payload.durationSeconds) > 0 ? Number(payload.durationSeconds) : null,
+        playbackRate: Number(payload.playbackRate) || 1,
       });
     }
   }
@@ -310,11 +412,15 @@ async function sendYouTubeHeartbeat(payload, senderTab) {
     return;
   }
 
+  const backgroundMedia = isForeground ? await collectBackgroundMedia(tabId) : undefined;
+
   const res = await postJson('ext-heartbeat', {
     ...payload,
+    ...(typeof tabId === 'number' && tabId >= 0 ? { tabId } : {}),
     windowFocused: isForeground,
     isBackgroundMedia: !isForeground && isPlayingAudible,
     windowBounds: winSnap.bounds,
+    ...(backgroundMedia !== undefined ? { backgroundMedia } : {}),
   });
 
   if (res.ok) {
@@ -386,11 +492,14 @@ async function flushBrowserState(state, statusOverride, includeDelta = true) {
         ? 'active'
         : 'away');
 
+  const backgroundMedia = await collectBackgroundMedia(isForeground ? state.tabId : -1);
+
   const res = await postJson('ext-browser-heartbeat', {
     liveStatus,
     windowFocused: isForeground,
     isBackgroundMedia: !isForeground && isPlayingVid,
     windowBounds: winSnap.bounds,
+    backgroundMedia,
     url: state.url,
     domain: state.domain,
     title: state.title,
@@ -422,6 +531,22 @@ async function flushBrowserState(state, statusOverride, includeDelta = true) {
   }
 }
 
+async function flushPreviousSecondsOnly(state) {
+  if (!state || !state.lastTickMs) return;
+  const delta = Math.max(0, Math.min(45, Math.round((Date.now() - state.lastTickMs) / 1000)));
+  if (delta <= 0) return;
+  await postJson('ext-browser-heartbeat', {
+    flushOnly: true,
+    url: state.url,
+    domain: state.domain,
+    title: state.title,
+    secondsDelta: delta,
+    studyDate: getLocalDateKey(),
+    tzOffset: new Date().getTimezoneOffset(),
+    contextMeta: tabContextMetaMap.get(state.tabId) || {},
+  });
+}
+
 async function handleActiveTabChange(tab, opts = {}) {
   const winSnap = await getWindowSnapshot(tab?.windowId);
 
@@ -435,9 +560,49 @@ async function handleActiveTabChange(tab, opts = {}) {
   }
 
   if (isYouTubeVideoUrl(tab.url || '')) {
-    if (activeTabState) {
-      await flushBrowserState(activeTabState, 'offline', true);
-      activeTabState = null;
+    const prev = activeTabState;
+    activeTabState = null;
+    // Flush previous tab's seconds WITHOUT wiping active_sessions (zero offline flicker!)
+    if (prev) {
+      void flushPreviousSecondsOnly(prev);
+    }
+    // Immediately send the YouTube tab itself (don't wait for content script!)
+    const cachedYt = tabYtVideoMap.get(tab.id);
+    let vid = cachedYt?.videoId || '';
+    let isShort = Boolean(cachedYt?.isShort);
+    try {
+      const u = new URL(tab.url);
+      if (u.pathname === '/watch') vid = u.searchParams.get('v') || vid;
+      else if (u.pathname.startsWith('/shorts/')) {
+        vid = (u.pathname.match(/^\/shorts\/([a-zA-Z0-9_-]{6,20})/) || [])[1] || vid;
+        isShort = true;
+      }
+    } catch {
+      // ignore
+    }
+    if (vid) {
+      const cleanYtTitle = (cachedYt?.title || tab.title || 'YouTube Video')
+        .replace(/^\(\d+\)\s*/, '')
+        .replace(/\s*-\s*YouTube$/i, '')
+        .trim();
+      await sendYouTubeHeartbeat(
+        {
+          liveStatus: tab.audible || cachedYt?.isPlaying ? 'watching' : 'paused',
+          videoId: vid,
+          title: cleanYtTitle,
+          channelName: cachedYt?.channelName || null,
+          url: isShort ? `https://www.youtube.com/shorts/${vid}` : `https://www.youtube.com/watch?v=${vid}`,
+          isShort,
+          positionSeconds: cachedYt?.positionSeconds ?? 0,
+          durationSeconds: cachedYt?.durationSeconds ?? null,
+          isPlaying: Boolean(tab.audible || cachedYt?.isPlaying),
+          playbackRate: cachedYt?.playbackRate ?? 1,
+          secondsDelta: 0,
+          studyDate: getLocalDateKey(),
+          tzOffset: new Date().getTimezoneOffset(),
+        },
+        tab
+      );
     }
     return;
   }
@@ -471,10 +636,7 @@ async function handleActiveTabChange(tab, opts = {}) {
     return;
   }
 
-  if (activeTabState) {
-    await flushBrowserState(activeTabState, 'offline', true);
-  }
-
+  const prev = activeTabState;
   activeTabState = {
     tabId: tab.id,
     windowId: tab.windowId,
@@ -487,11 +649,20 @@ async function handleActiveTabChange(tab, opts = {}) {
     lastFlushMs: 0,
   };
 
-  if ((winSnap.focused && (currentIdleState === 'active' || shouldStayActiveWhileIdle(activeTabState, true))) || isTabVideoPlaying(tab.id)) {
-    await flushBrowserState(activeTabState, 'active', false);
-  } else if (winSnap.focused) {
-    await flushBrowserState(activeTabState, 'away', false);
+  // Push NEW tab FIRST (atomic replace -> ~150-350ms, ZERO offline flicker!)
+  const newTabPromise =
+    (winSnap.focused && (currentIdleState === 'active' || shouldStayActiveWhileIdle(activeTabState, true))) ||
+    isTabVideoPlaying(tab.id)
+      ? flushBrowserState(activeTabState, 'active', false)
+      : winSnap.focused
+        ? flushBrowserState(activeTabState, 'away', false)
+        : Promise.resolve();
+
+  // Flush previous tab's accumulated seconds in parallel without wiping active_sessions!
+  if (prev) {
+    void flushPreviousSecondsOnly(prev);
   }
+  await newTabPromise;
 }
 
 async function syncCurrentActiveTab(opts = {}) {
@@ -576,9 +747,26 @@ chrome.tabs.onActivated.addListener(() => {
 });
 
 chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
-  if (!tab.active) return;
-  if (changeInfo.url || changeInfo.status === 'complete' || changeInfo.title || changeInfo.audible !== undefined) {
-    scheduleImmediateTabSync({ forceFlush: Boolean(changeInfo.url || changeInfo.audible !== undefined) });
+  if (!tab.active) {
+    // Background tab started/stopped playing audio -> refresh backgroundMedia strip immediately!
+    if (changeInfo.audible !== undefined) {
+      if (activeTabState) {
+        void flushBrowserState(activeTabState, undefined, true);
+      } else {
+        void (async () => {
+          const bg = await collectBackgroundMedia(-1);
+          await postJson('ext-browser-heartbeat', {
+            eventType: 'keep_alive',
+            windowFocused: false,
+            backgroundMedia: bg,
+          });
+        })();
+      }
+    }
+    return;
+  }
+  if (changeInfo.url || changeInfo.title || changeInfo.audible !== undefined) {
+    scheduleImmediateTabSync({ forceFlush: true });
   }
 });
 
@@ -634,6 +822,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     void postJson('ext-heartbeat', {
       liveStatus: 'offline',
       windowFocused: false,
+      tabId,
       videoId: prevYt.videoId,
       title: prevYt.title,
       url: prevYt.url,

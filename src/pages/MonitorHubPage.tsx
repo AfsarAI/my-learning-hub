@@ -840,10 +840,10 @@ export function MonitorHubPage() {
                   <Puzzle className="h-4 w-4 text-rose-500 shrink-0" />
                   <div>
                     <h2 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                      Laptop &amp; Browser Monitor (Extension v2.2 + Ubuntu Desktop Agent)
+                      Multi-Device Monitor (Ext v2.3 + Desktop + Android APK)
                     </h2>
                     <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                      Always-on sync for YouTube, IITM Portal, LeetCode, GitHub, AI tools, and Ubuntu desktop apps (AntiGravity, VS Code, Terminal, PDFs) using the same token.
+                      One token powers Chrome/Brave Extension v2.3, Ubuntu Desktop Agent, and the Android Mobile Companion APK with sub-second Realtime sync.
                     </p>
                   </div>
                 </div>
@@ -885,6 +885,14 @@ export function MonitorHubPage() {
                         {profile.desktopLastConnectedAt
                           ? `Active • ${formatRelativeTime(profile.desktopLastConnectedAt)}`
                           : 'Not configured yet'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span style={{ color: 'var(--text-muted)' }}>Android Mobile APK</span>
+                      <span className="font-mono-stats font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {profile.mobileLastConnectedAt
+                          ? `Connected • ${formatRelativeTime(profile.mobileLastConnectedAt)}`
+                          : 'Not paired yet'}
                       </span>
                     </div>
                     {profile.extTokenPrefix && (
@@ -949,8 +957,19 @@ export function MonitorHubPage() {
                   </div>
 
                   <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                    <strong>Upgrading to v2.2?</strong> Click <strong>Reload (↻)</strong> in <code className="font-mono">brave://extensions</code> and <code className="font-mono">chrome://extensions</code> — your existing <code className="font-mono">mlh_ext_...</code> token stays connected!
+                    <strong>Upgrading to v2.3?</strong> Click <strong>Reload (↻)</strong> in <code className="font-mono">brave://extensions</code> and <code className="font-mono">chrome://extensions</code> — your existing <code className="font-mono">mlh_ext_...</code> token stays connected!
                   </p>
+                  <div
+                    className="rounded-xl border p-3 text-[11px] space-y-1.5"
+                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                  >
+                    <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      Android Mobile Companion APK (Motorola / Android 8–15)
+                    </p>
+                    <p style={{ color: 'var(--text-muted)' }}>
+                      Download <code className="font-mono">mlh-mobile-monitor.apk</code> from your repo&apos;s <strong>GitHub Actions → Build Mobile Companion APK</strong> artifact, grant Usage Access + Notification Access, and paste the same <code className="font-mono">mlh_ext_...</code> token. See <code className="font-mono">mobile-agent/README.md</code>.
+                    </p>
+                  </div>
                   <div
                     className="rounded-xl border p-3 text-[11px] space-y-1.5"
                     style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}

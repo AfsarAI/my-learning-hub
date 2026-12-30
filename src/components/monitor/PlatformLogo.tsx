@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Globe, FileText, Terminal, Monitor } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Globe, FileText, Terminal, Monitor, Phone, Smartphone } from 'lucide-react';
 
 interface PlatformLogoProps {
   sourceBucket?: string | null;
@@ -47,6 +47,10 @@ export function PlatformLogo({
   const dom = (domain || appKey || '').toLowerCase();
   const isHero = size === 'hero';
   const iconCls = isHero ? 'h-10 w-10' : size === 'md' ? 'h-6 w-6' : 'h-5 w-5';
+
+  useEffect(() => {
+    setFaviconFailed(false);
+  }, [dom]);
 
   let bgClass = 'bg-zinc-900 border-zinc-800';
   let tileLabel = label || '';
@@ -222,10 +226,107 @@ export function PlatformLogo({
     bgClass = 'bg-[#1c1026] border-violet-500/35';
     tileLabel = tileLabel || 'PDF Viewer';
     mark = <FileText className={`${iconCls} text-violet-400`} />;
+  } else if (dom.includes('whatsapp')) {
+    bgClass = 'bg-[#072917] border-emerald-500/45';
+    tileLabel = tileLabel || 'WhatsApp';
+    mark = (
+      <svg viewBox="0 0 24 24" className={iconCls} aria-hidden="true">
+        <path
+          fill="#25D366"
+          d="M12.04 2a9.94 9.94 0 0 0-8.49 15.14L2 22l5-1.48A9.94 9.94 0 1 0 12.04 2Zm5.78 14.08c-.24.68-1.42 1.3-1.97 1.38-.51.08-1.15.11-1.85-.12a16.8 16.8 0 0 1-1.69-.62c-2.97-1.28-4.9-4.29-5.05-4.49-.15-.2-1.2-1.6-1.2-3.05 0-1.46.76-2.17 1.03-2.46.27-.29.59-.37.78-.37h.57c.18 0 .42-.07.66.5.24.59.83 2.02.9 2.17.07.15.12.32.02.52-.1.2-.15.32-.3.5-.15.17-.31.38-.44.51-.15.15-.3.31-.13.6.17.29.76 1.25 1.63 2.03 1.12 1 2.06 1.31 2.36 1.46.29.15.46.12.63-.07.17-.2.73-.85.93-1.14.2-.29.39-.24.66-.15.27.1 1.71.81 2 .95.29.15.49.22.56.34.07.12.07.71-.17 1.39Z"
+        />
+      </svg>
+    );
+  } else if (dom.includes('telegram')) {
+    bgClass = 'bg-[#0a1f2e] border-sky-400/40';
+    tileLabel = tileLabel || 'Telegram';
+    mark = (
+      <svg viewBox="0 0 24 24" className={iconCls} aria-hidden="true">
+        <path
+          fill="#26A5E4"
+          d="M21.9 4.7 18.7 19.8c-.24 1.07-.87 1.33-1.76.83l-4.88-3.6-2.35 2.26c-.26.26-.48.48-.98.48l.35-4.96 9.03-8.16c.39-.35-.09-.54-.61-.2L6.34 13.48l-4.81-1.5c-1.05-.33-1.07-1.05.22-1.55L20.56 3.2c.87-.32 1.63.2 1.34 1.5Z"
+        />
+      </svg>
+    );
+  } else if (dom.includes('discord')) {
+    bgClass = 'bg-[#17192e] border-indigo-400/40';
+    tileLabel = tileLabel || 'Discord';
+    mark = (
+      <svg viewBox="0 0 24 24" className={iconCls} aria-hidden="true">
+        <path
+          fill="#5865F2"
+          d="M20.32 4.37A19.8 19.8 0 0 0 15.44 2.86a.07.07 0 0 0-.08.04c-.21.38-.44.87-.61 1.25a18.3 18.3 0 0 0-5.49 0 12.6 12.6 0 0 0-.62-1.25.08.08 0 0 0-.08-.04A19.7 19.7 0 0 0 3.68 4.37a.07.07 0 0 0-.03.03C.53 9.05-.32 13.58.1 18.06a.08.08 0 0 0 .03.05 19.9 19.9 0 0 0 5.99 3.03.08.08 0 0 0 .08-.03c.46-.63.87-1.3 1.23-2a.08.08 0 0 0-.04-.1 13.1 13.1 0 0 1-1.87-.9.08.08 0 0 1-.01-.12c.13-.1.25-.2.37-.29a.07.07 0 0 1 .08-.01c3.93 1.79 8.18 1.79 12.06 0a.07.07 0 0 1 .08.01c.12.1.24.2.37.29a.08.08 0 0 1 0 .13c-.6.35-1.22.64-1.87.9a.08.08 0 0 0-.04.1c.36.7.77 1.37 1.22 2a.08.08 0 0 0 .09.03 19.8 19.8 0 0 0 6-3.03.08.08 0 0 0 .03-.05c.5-5.18-.84-9.68-3.55-13.66a.06.06 0 0 0-.03-.03ZM8.02 15.33c-1.18 0-2.16-1.08-2.16-2.42 0-1.33.96-2.42 2.16-2.42 1.21 0 2.18 1.1 2.16 2.42 0 1.34-.96 2.42-2.16 2.42Zm7.97 0c-1.18 0-2.15-1.08-2.15-2.42 0-1.33.95-2.42 2.15-2.42 1.21 0 2.18 1.1 2.16 2.42 0 1.34-.95 2.42-2.16 2.42Z"
+        />
+      </svg>
+    );
+  } else if (dom.includes('instagram')) {
+    bgClass = 'bg-gradient-to-br from-[#2d0b2d] via-[#3a1222] to-[#3b200c] border-pink-500/40';
+    tileLabel = tileLabel || 'Instagram';
+    mark = (
+      <svg viewBox="0 0 24 24" className={iconCls} fill="none" stroke="#F472B6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="18" rx="5" />
+        <circle cx="12" cy="12" r="4" />
+        <circle cx="17.5" cy="6.5" r="1" fill="#F472B6" stroke="none" />
+      </svg>
+    );
+  } else if (dom === 'x.com' || dom.includes('twitter')) {
+    bgClass = 'bg-black border-zinc-700/80';
+    tileLabel = tileLabel || 'X';
+    mark = (
+      <svg viewBox="0 0 24 24" className={iconCls} fill="#FFFFFF" aria-hidden="true">
+        <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231Zm-1.161 17.52h1.833L7.084 4.126H5.117Z" />
+      </svg>
+    );
+  } else if (dom.includes('reddit')) {
+    bgClass = 'bg-[#2a120a] border-orange-500/40';
+    tileLabel = tileLabel || 'Reddit';
+    mark = (
+      <svg viewBox="0 0 24 24" className={iconCls} aria-hidden="true">
+        <circle cx="12" cy="12" r="9.5" fill="#FF4500" />
+        <circle cx="9.2" cy="12.2" r="1.4" fill="#FFFFFF" />
+        <circle cx="14.8" cy="12.2" r="1.4" fill="#FFFFFF" />
+        <path d="M9 15.8c1 .9 5 .9 6 0" stroke="#FFFFFF" strokeWidth="1.4" strokeLinecap="round" fill="none" />
+        <circle cx="17.2" cy="7.2" r="1.3" fill="#FFFFFF" />
+      </svg>
+    );
+  } else if (dom.includes('netflix')) {
+    bgClass = 'bg-[#1a0507] border-red-600/45';
+    tileLabel = tileLabel || 'Netflix';
+    mark = (
+      <span className={`${isHero ? 'text-3xl' : 'text-lg'} font-black text-red-600 tracking-tighter`}>
+        N
+      </span>
+    );
+  } else if (dom.includes('spotify')) {
+    bgClass = 'bg-[#081f12] border-emerald-500/40';
+    tileLabel = tileLabel || 'Spotify';
+    mark = (
+      <svg viewBox="0 0 24 24" className={iconCls} aria-hidden="true">
+        <circle cx="12" cy="12" r="10" fill="#1DB954" />
+        <path d="M7.5 9.5c3.5-1 7-.7 9.8.8M8 12.6c2.8-.8 5.7-.5 8 .7M8.8 15.5c2.2-.6 4.4-.4 6.2.5" stroke="#081f12" strokeWidth="1.7" strokeLinecap="round" fill="none" />
+      </svg>
+    );
+  } else if (dom.includes('dialer') || dom.includes('telecom') || dom.includes('incallui') || key === 'call' || dom === 'phone') {
+    bgClass = 'bg-[#07261a] border-emerald-500/45';
+    tileLabel = tileLabel || 'Phone Call';
+    mark = <Phone className={`${iconCls} text-emerald-400`} />;
+  } else if (dom.includes('meetings') || dom.includes('meet.google')) {
+    bgClass = 'bg-[#091f24] border-teal-500/40';
+    tileLabel = tileLabel || 'Google Meet';
+    mark = (
+      <svg viewBox="0 0 24 24" className={iconCls} aria-hidden="true">
+        <rect x="3" y="6" width="13" height="12" rx="2.5" fill="#00AC47" />
+        <path d="M16 10l5-3v10l-5-3Z" fill="#00832D" />
+      </svg>
+    );
   } else if (key === 'desktop_other' || source === 'desktop') {
     bgClass = 'bg-zinc-900 border-zinc-700/70';
     tileLabel = tileLabel || 'Desktop App';
     mark = <Monitor className={`${iconCls} text-zinc-300`} />;
+  } else if ((key === 'mobile_other' || key === 'mobile_study' || source === 'mobile') && !extractSafeBareDomain(domain)) {
+    bgClass = key === 'mobile_study' ? 'bg-[#0a1f1b] border-emerald-500/35' : 'bg-zinc-900 border-zinc-700/70';
+    tileLabel = tileLabel || 'Mobile App';
+    mark = <Smartphone className={`${iconCls} ${key === 'mobile_study' ? 'text-emerald-400' : 'text-zinc-300'}`} />;
   } else {
     const bareDomain = extractSafeBareDomain(domain);
     if (bareDomain && !faviconFailed) {

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MLH Monitor</string>
+    <string name="notif_listener_label">MLH Call &amp; Incognito Status</string>
+    <string name="a11y_service_label">MLH Browser Domain / Shorts (Optional)</string>
+    <string name="a11y_service_description">Optional privacy-safe helper that reads only the active bare domain in Chrome/Brave and detects YouTube Shorts feed. Never reads passwords, forms, or chat messages.</string>
+</resources>
