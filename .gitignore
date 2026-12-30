@@ -21,6 +21,10 @@ dist-ssr/
 # Vercel
 .vercel/
 
+# Python cache
+__pycache__/
+*.pyc
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
