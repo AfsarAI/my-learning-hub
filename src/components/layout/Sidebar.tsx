@@ -15,11 +15,13 @@ import {
   Plus,
   Radio,
   Settings,
+  ShieldCheck,
   Tv,
   X,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { useLearning } from '../../context/LearningContext';
+import { useMonitor } from '../../context/MonitorContext';
 import {
   loadSidebarSectionPrefs,
   saveSidebarSectionPrefs,
@@ -44,6 +46,7 @@ interface NavItem {
 
 export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: SidebarProps) {
   const { data, sortedCategories, getCategoryCounts } = useLearning();
+  const { isAllowed, showMonitorNav } = useMonitor();
   const { t, tf } = useLanguage();
   const collapsed = data.settings.sidebarCollapsed;
 
@@ -56,6 +59,16 @@ export function Sidebar({ mobileOpen, onCloseMobile, onOpenAddCategory }: Sideba
 
   const libraryNav: NavItem[] = [
     { to: '/dashboard', label: t.nav.studyDashboard, shortLabel: 'Dashboard', icon: BarChart3 },
+    ...(showMonitorNav
+      ? [
+          {
+            to: '/monitor',
+            label: isAllowed ? t.nav.studyMonitor : t.nav.sharedProfiles,
+            shortLabel: isAllowed ? 'Monitor' : 'Shared',
+            icon: ShieldCheck,
+          },
+        ]
+      : []),
     { to: '/watch-later', label: t.nav.watchLater, shortLabel: 'Later', icon: Clock },
     { to: '/recent', label: t.nav.recentlyWatched, shortLabel: 'Recent', icon: History },
     { to: '/favorites', label: t.nav.favorites, shortLabel: 'Favorites', icon: Heart },

@@ -1,4 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { isMonitorConfigured } from './_lib/monitor/supabase.js';
 import { getProviderAvailability } from './_lib/providers/index.js';
 import { hasDisallowedExplicitOrigin, sendJsonError } from './_lib/security.js';
 
@@ -20,7 +21,10 @@ export default function handler(req: VercelRequest, res: VercelResponse): void {
     ''
   ).trim();
 
-  const providers = getProviderAvailability();
+  const providers = {
+    ...getProviderAvailability(),
+    monitor: isMonitorConfigured(),
+  };
 
   res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=3600');
   res.setHeader('Vary', 'Origin');

@@ -29,11 +29,20 @@ import { toast } from 'sonner';
 import { CategorySelectWithCreate } from '../components/common/CategorySelectWithCreate';
 import { EmptyState } from '../components/common/EmptyState';
 import { YouTubePlayer } from '../components/player/YouTubePlayer';
+import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useLearning } from '../context/LearningContext';
+import { useMonitor } from '../context/MonitorContext';
+import { sendMonitorHeartbeat } from '../services/monitorService';
 import { fetchPlaylistWithItems, fetchVideoMetadata } from '../services/youtubeApiService';
 import type { PlaylistItem } from '../types';
-import { formatPublishedRelative, formatTimestamp, formatViewCount } from '../utils/format';
+import {
+  formatPublishedRelative,
+  formatTimestamp,
+  formatViewCount,
+  getLocalDateKey,
+} from '../utils/format';
+import { calculateStreakStats } from '../utils/streaks';
 import {
   getVideoThumbnailUrl,
   getYouTubePlaylistUrl,
@@ -85,6 +94,8 @@ export function PlayerPage() {
     addPlaylist,
     updateSettings,
   } = useLearning();
+  const { authMode, getValidToken } = useAuth();
+  const { isAllowed: isMonitorAllowed, profile: monitorProfile } = useMonitor();
   const { t, tf } = useLanguage();
 
   // Support both saved routes (`/watch/video/:id`, `/watch/playlist/:id`)
@@ -638,6 +649,208 @@ export function PlayerPage() {
     playerDurationSeconds,
   ]);
 
+  // ── Phase 12: Lightweight Optional Study Monitor Telemetry ────────────────
+  // Strictly gated to allowlisted owners with monitoring enabled (never runs in Guest Mode
+  // and never touches LearningContext or triggers Google Drive sync).
+  const isTelemetryEnabled = Boolean(
+    authMode === 'authenticated' &&
+      isMonitorAllowed &&
+      monitorProfile?.monitoringEnabled &&
+      isPlayableRoute &&
+      embedType === 'video' &&
+      embedId
+  );
+
+  const telemetryMetaRef = useRef({
+    videoId: embedId,
+    title: playerTitle,
+    channelName: playerChannel,
+    subjectName: category?.name ?? 'General',
+    playlistTitle: isSavedPlaylist ? savedPlaylist?.title ?? null : null,
+    thumbnailUrl: ambientThumb || (embedId ? getVideoThumbnailUrl(embedId, 'mqdefault') : ''),
+    durationSeconds: playerDurationSeconds,
+    activityLog: data.activityLog,
+  });
+  telemetryMetaRef.current = {
+    videoId: embedId,
+    title: playerTitle || `YouTube Video (${embedId})`,
+    channelName: playerChannel,
+    subjectName: category?.name ?? 'General',
+    playlistTitle: isSavedPlaylist ? savedPlaylist?.title ?? null : null,
+    thumbnailUrl: ambientThumb || (embedId ? getVideoThumbnailUrl(embedId, 'mqdefault') : ''),
+    durationSeconds: playerDurationSeconds,
+    activityLog: data.activityLog,
+  };
+
+  const sessionStartedAtRef = useRef<string>(new Date().toISOString());
+  const telemetryPlayingRef = useRef<boolean>(false);
+  const telemetryAccumMsRef = useRef<number>(0);
+  const telemetryActiveSinceRef = useRef<number | null>(null);
+  const getValidTokenRef = useRef(getValidToken);
+  getValidTokenRef.current = getValidToken;
+
+  const flushMonitorHeartbeat = useCallback(
+    (opts: {
+      liveStatus: 'watching' | 'idle' | 'offline';
+      minutesDelta?: number;
+      completed?: boolean;
+      explicitCompleted?: boolean;
+      keepalive?: boolean;
+      overrideVideo?: {
+        videoId: string;
+        title: string;
+        durationSeconds?: number;
+      };
+    }) => {
+      if (!isTelemetryEnabled) return;
+      const meta = telemetryMetaRef.current;
+      const vid = opts.overrideVideo?.videoId || meta.videoId;
+      const title = opts.overrideVideo?.title || meta.title;
+      if (!vid || !title) return;
+
+      void getValidTokenRef.current().then((token) => {
+        if (!token) return;
+        const streakStats = calculateStreakStats(meta.activityLog);
+        void sendMonitorHeartbeat(
+          token,
+          {
+            liveStatus: opts.liveStatus,
+            currentlyWatching:
+              opts.liveStatus === 'watching'
+                ? {
+                    videoId: vid,
+                    title,
+                    channelName: meta.channelName || null,
+                    subjectName: meta.subjectName || 'General',
+                    playlistTitle: meta.playlistTitle,
+                    thumbnailUrl: meta.thumbnailUrl || null,
+                    startedAt: sessionStartedAtRef.current,
+                  }
+                : null,
+            videoId: vid,
+            title,
+            channelName: meta.channelName || null,
+            subjectName: meta.subjectName || 'General',
+            playlistTitle: meta.playlistTitle,
+            thumbnailUrl: meta.thumbnailUrl || null,
+            studyDate: getLocalDateKey(),
+            minutesDelta: opts.minutesDelta ?? 0,
+            durationSeconds: opts.overrideVideo?.durationSeconds ?? meta.durationSeconds,
+            ...(opts.completed !== undefined ? { completed: opts.completed } : {}),
+            ...(opts.explicitCompleted ? { explicitCompleted: true } : {}),
+            currentStreak: streakStats.currentStreak,
+            longestStreak: streakStats.longestStreak,
+          },
+          { keepalive: opts.keepalive }
+        ).catch(() => {});
+      });
+    },
+    [isTelemetryEnabled]
+  );
+
+  const handlePlaybackStateChange = useCallback(
+    (state: 'playing' | 'paused' | 'ended') => {
+      if (!isTelemetryEnabled) return;
+      const now = Date.now();
+      if (state === 'playing') {
+        const wasPlaying = telemetryPlayingRef.current;
+        telemetryPlayingRef.current = true;
+        if (document.visibilityState === 'visible') {
+          telemetryActiveSinceRef.current = now;
+        }
+        if (!wasPlaying) {
+          flushMonitorHeartbeat({ liveStatus: 'watching', minutesDelta: 0 });
+        }
+      } else {
+        if (telemetryActiveSinceRef.current !== null) {
+          telemetryAccumMsRef.current += Math.max(0, now - telemetryActiveSinceRef.current);
+          telemetryActiveSinceRef.current = null;
+        }
+        telemetryPlayingRef.current = false;
+        const deltaMin = Math.floor(telemetryAccumMsRef.current / 60_000);
+        if (deltaMin > 0) telemetryAccumMsRef.current -= deltaMin * 60_000;
+        flushMonitorHeartbeat({ liveStatus: 'idle', minutesDelta: deltaMin });
+      }
+    },
+    [isTelemetryEnabled, flushMonitorHeartbeat]
+  );
+
+  useEffect(() => {
+    if (!isTelemetryEnabled || !embedId) return;
+    sessionStartedAtRef.current = new Date().toISOString();
+    telemetryAccumMsRef.current = 0;
+    telemetryPlayingRef.current = true;
+    telemetryActiveSinceRef.current =
+      document.visibilityState === 'visible' ? Date.now() : null;
+
+    // Opening heartbeat
+    flushMonitorHeartbeat({ liveStatus: 'watching', minutesDelta: 0 });
+
+    const harvest = (isClosing = false) => {
+      const now = Date.now();
+      if (telemetryActiveSinceRef.current !== null) {
+        telemetryAccumMsRef.current += Math.max(0, now - telemetryActiveSinceRef.current);
+        telemetryActiveSinceRef.current =
+          document.visibilityState === 'visible' && !isClosing && telemetryPlayingRef.current
+            ? now
+            : null;
+      }
+
+      let wholeMinutes = Math.floor(telemetryAccumMsRef.current / 60_000);
+      if (wholeMinutes > 0) {
+        telemetryAccumMsRef.current -= wholeMinutes * 60_000;
+      } else if (isClosing && telemetryAccumMsRef.current >= 30_000) {
+        telemetryAccumMsRef.current = 0;
+        wholeMinutes = 1;
+      }
+
+      if (isClosing) {
+        flushMonitorHeartbeat({
+          liveStatus: 'offline',
+          minutesDelta: wholeMinutes,
+          keepalive: true,
+        });
+      } else if (wholeMinutes >= 2) {
+        flushMonitorHeartbeat({
+          liveStatus: telemetryPlayingRef.current ? 'watching' : 'idle',
+          minutesDelta: wholeMinutes,
+        });
+      }
+    };
+
+    const intervalId = window.setInterval(() => harvest(false), 120_000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        if (telemetryPlayingRef.current) {
+          telemetryActiveSinceRef.current = Date.now();
+        }
+      } else {
+        if (telemetryActiveSinceRef.current !== null) {
+          telemetryAccumMsRef.current += Math.max(0, Date.now() - telemetryActiveSinceRef.current);
+          telemetryActiveSinceRef.current = null;
+        }
+        const deltaMin = Math.floor(telemetryAccumMsRef.current / 60_000);
+        if (deltaMin > 0) {
+          telemetryAccumMsRef.current -= deltaMin * 60_000;
+          flushMonitorHeartbeat({ liveStatus: 'idle', minutesDelta: deltaMin, keepalive: true });
+        }
+      }
+    };
+
+    const handlePageHide = () => harvest(true);
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+      harvest(true);
+    };
+  }, [isTelemetryEnabled, embedId, flushMonitorHeartbeat]);
+
   // Validate route
   if (
     (!isSavedVideo && !isSavedPlaylist && !isExternalVideo && !isExternalPlaylist) ||
@@ -914,6 +1127,7 @@ export function PlayerPage() {
             ambientThumbnailUrl={ambientThumb}
             onProgress={handlePlayerProgress}
             onEnded={handlePlayerEnded}
+            onPlaybackStateChange={handlePlaybackStateChange}
           />
 
           {/* Action Bar Card */}
@@ -1022,16 +1236,28 @@ export function PlayerPage() {
                     type="button"
                     onClick={() => {
                       if (isSavedVideo && savedVideo) {
+                        const nextCompleted = !savedVideo.completed;
                         toggleVideoCompleted(savedVideo.id);
+                        flushMonitorHeartbeat({
+                          liveStatus: telemetryPlayingRef.current ? 'watching' : 'idle',
+                          completed: nextCompleted,
+                          explicitCompleted: true,
+                        });
                         toast.success(
                           savedVideo.completed ? 'Marked as incomplete' : 'Video marked as completed'
                         );
                       } else if (isSavedPlaylist && savedPlaylist && activePlaylistItem) {
+                        const nextCompleted = !activePlaylistItem.completed;
                         const willCompleteCourse =
-                          !activePlaylistItem.completed &&
+                          nextCompleted &&
                           completedInPlaylist + 1 === playlistItems.length &&
                           playlistItems.length > 0;
                         togglePlaylistItemCompleted(savedPlaylist.id, activePlaylistItem.videoId);
+                        flushMonitorHeartbeat({
+                          liveStatus: telemetryPlayingRef.current ? 'watching' : 'idle',
+                          completed: nextCompleted,
+                          explicitCompleted: true,
+                        });
                         if (willCompleteCourse) {
                           toast.success('Course 100% completed! Every lesson mastered.');
                         } else {
@@ -1375,7 +1601,20 @@ export function PlayerPage() {
                           {isSavedPlaylist && savedPlaylist && (
                             <button
                               type="button"
-                              onClick={() => togglePlaylistItemCompleted(savedPlaylist.id, item.videoId)}
+                              onClick={() => {
+                                const nextCompleted = !item.completed;
+                                togglePlaylistItemCompleted(savedPlaylist.id, item.videoId);
+                                flushMonitorHeartbeat({
+                                  liveStatus: telemetryPlayingRef.current ? 'watching' : 'idle',
+                                  completed: nextCompleted,
+                                  explicitCompleted: true,
+                                  overrideVideo: {
+                                    videoId: item.videoId,
+                                    title: item.title,
+                                    durationSeconds: item.durationSeconds,
+                                  },
+                                });
+                              }}
                               title={item.completed ? 'Mark incomplete' : 'Mark completed'}
                               aria-label={`Toggle completion for ${item.title}`}
                               className={`shrink-0 rounded-md p-1.5 transition-colors cursor-pointer ${

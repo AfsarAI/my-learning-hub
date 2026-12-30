@@ -232,6 +232,50 @@ export function loginWithAccountPicker(): Promise<GoogleTokenGrant> {
   return requestGoogleToken({ prompt: 'select_account' });
 }
 
+/**
+ * Lightweight identity-only OAuth popup (NO Drive scope prompt).
+ * Used when an invited viewer unlocks a shared Study Monitor profile via Gmail.
+ */
+export async function requestGoogleIdentityToken(): Promise<GoogleTokenGrant> {
+  const clientId = await resolveGoogleClientId();
+  if (!clientId) {
+    throw new Error('Google Sign-In is not configured yet.');
+  }
+  await ensureGisLoaded();
+  const oauth2 = window.google?.accounts?.oauth2;
+  if (!oauth2) {
+    throw new Error('Google OAuth client unavailable in this browser.');
+  }
+
+  return new Promise<GoogleTokenGrant>((resolve, reject) => {
+    const client = oauth2.initTokenClient({
+      client_id: clientId,
+      scope: 'openid email profile',
+      callback: (res) => {
+        if (res.error || !res.access_token) {
+          reject(new Error(res.error_description || res.error || 'Google sign-in was cancelled.'));
+          return;
+        }
+        const expiresInSec = typeof res.expires_in === 'number' ? res.expires_in : 3600;
+        resolve({
+          accessToken: res.access_token,
+          expiresAt: Date.now() + expiresInSec * 1000,
+        });
+      },
+      error_callback: (err) => {
+        reject(
+          new Error(
+            err?.type === 'popup_closed'
+              ? 'Google sign-in popup was closed.'
+              : err?.message || 'Google sign-in popup could not be opened.'
+          )
+        );
+      },
+    });
+    client.requestAccessToken({ prompt: 'select_account' });
+  });
+}
+
 export async function fetchGoogleUserProfile(accessToken: string): Promise<GoogleUserProfile> {
   const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
     headers: {

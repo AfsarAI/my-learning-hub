@@ -14,6 +14,7 @@ import {
   Plus,
   Search,
   Settings,
+  ShieldCheck,
   Tv,
   User,
   X,
@@ -22,6 +23,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useLearning } from '../../context/LearningContext';
+import { useMonitor } from '../../context/MonitorContext';
 import { LanguageSwitcher } from '../common/LanguageSwitcher';
 import { SyncStatusPill } from '../common/SyncStatusPill';
 
@@ -43,6 +45,7 @@ export function Header({
   onOpenAddChannel,
 }: HeaderProps) {
   const { authMode, user, isAuthenticating, signInWithGoogle, exitGuestMode, signOut } = useAuth();
+  const { isAllowed, showMonitorNav } = useMonitor();
   const { t } = useLanguage();
   const {
     firstName,
@@ -415,6 +418,22 @@ export function Header({
                   <BarChart3 className="h-4 w-4 text-rose-500" />
                   {t.nav.studyDashboard}
                 </button>
+
+                {showMonitorNav && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      navigate('/monitor');
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm font-semibold transition-colors hover:bg-black/5 dark:hover:bg-white/6 cursor-pointer"
+                    style={{ color: 'var(--text-primary)' }}
+                    role="menuitem"
+                  >
+                    <ShieldCheck className="h-4 w-4 text-emerald-500" />
+                    {isAllowed ? t.nav.studyMonitor : t.nav.sharedProfiles}
+                  </button>
+                )}
 
                 <div
                   className="my-1 border-t"

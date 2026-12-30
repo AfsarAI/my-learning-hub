@@ -1,0 +1,445 @@
+export type LiveStatus = 'watching' | 'idle' | 'offline';
+export type MonitorRange = 'today' | 'yesterday' | '7d' | '30d' | 'date';
+
+export interface CurrentlyWatchingInfo {
+  videoId: string;
+  title: string;
+  channelName?: string | null;
+  subjectName?: string | null;
+  playlistTitle?: string | null;
+  thumbnailUrl?: string | null;
+  startedAt: string;
+}
+
+export interface MonitorOwnerProfile {
+  id: string;
+  handle: string;
+  displayName: string;
+  avatarUrl: string | null;
+  bio: string | null;
+  monitoringEnabled: boolean;
+  shareLectureTitles: boolean;
+  dailyGoalMinutes: number;
+  pinEnabled: boolean;
+  hasPin: boolean;
+  pinVersion: number;
+  leetcodeUsername: string | null;
+  githubUsername: string | null;
+  codolioUsername: string | null;
+  liveStatus: LiveStatus;
+  currentlyWatching: CurrentlyWatchingInfo | null;
+  currentStreak: number;
+  longestStreak: number;
+  lastActiveAt: string | null;
+  updatedAt: string;
+}
+
+export interface MonitorViewer {
+  id: string;
+  email: string;
+  label: string | null;
+  createdAt: string;
+}
+
+export interface SharedProfileSummary {
+  handle: string;
+  displayName: string;
+  avatarUrl: string | null;
+  label: string | null;
+  liveStatus: LiveStatus;
+  currentlyWatchingTitle: string | null;
+  todayMinutes: number;
+  dailyGoalMinutes: number;
+  currentStreak: number;
+  lastActiveAt: string | null;
+  hasCoding: boolean;
+}
+
+export interface MonitorMeResponse {
+  isAllowed: boolean;
+  profile: MonitorOwnerProfile | null;
+  viewers: MonitorViewer[];
+  sharedWithMe: SharedProfileSummary[];
+}
+
+export interface SetupProfilePayload {
+  handle: string;
+  displayName?: string;
+  bio?: string | null;
+  dailyGoalMinutes?: number;
+  monitoringEnabled?: boolean;
+  shareLectureTitles?: boolean;
+  pinEnabled?: boolean;
+  newPin?: string;
+  leetcodeUsername?: string | null;
+  githubUsername?: string | null;
+  codolioUsername?: string | null;
+}
+
+export interface HeartbeatPayload {
+  liveStatus: LiveStatus;
+  currentlyWatching?: CurrentlyWatchingInfo | null;
+  videoId?: string;
+  title?: string;
+  channelName?: string | null;
+  subjectName?: string | null;
+  playlistTitle?: string | null;
+  thumbnailUrl?: string | null;
+  studyDate?: string;
+  tzOffset?: number;
+  minutesDelta?: number;
+  durationSeconds?: number;
+  completed?: boolean;
+  explicitCompleted?: boolean;
+  currentStreak?: number;
+  longestStreak?: number;
+}
+
+export interface LeetCodeStatsData {
+  username: string;
+  realName: string | null;
+  avatarUrl: string | null;
+  ranking: number | null;
+  reputation: number;
+  totalSolved: number;
+  easySolved: number;
+  mediumSolved: number;
+  hardSolved: number;
+  totalQuestions: number;
+  easyTotal: number;
+  mediumTotal: number;
+  hardTotal: number;
+  activeDays: number;
+  currentStreak: number;
+  longestStreak: number;
+  submissionCalendar: Record<string, number>;
+  recentSubmissions: Array<{
+    title: string;
+    titleSlug: string;
+    timestamp: number;
+    lang: string;
+  }>;
+}
+
+export interface GitHubStatsData {
+  username: string;
+  name: string | null;
+  avatarUrl: string | null;
+  bio: string | null;
+  profileUrl: string;
+  publicRepos: number;
+  followers: number;
+  following: number;
+  totalStars: number;
+  topLanguages: Array<{
+    name: string;
+    count: number;
+    percent: number;
+  }>;
+  recentRepos: Array<{
+    name: string;
+    fullName: string;
+    htmlUrl: string;
+    description: string | null;
+    language: string | null;
+    stars: number;
+    updatedAt: string;
+  }>;
+  recentActivity: Array<{
+    id: string;
+    type: string;
+    repo: string;
+    summary: string;
+    createdAt: string;
+  }>;
+}
+
+export interface MonitorSnapshotEnvelope<T> {
+  username: string;
+  stats: T;
+  syncedAt: string;
+  cached?: boolean;
+}
+
+export interface LectureLogView {
+  id: string;
+  studyDate: string;
+  videoId: string | null;
+  title: string;
+  channelName: string | null;
+  subjectName: string;
+  playlistTitle: string | null;
+  thumbnailUrl: string | null;
+  minutesWatched: number;
+  durationSeconds: number | null;
+  completed: boolean;
+  startedAt: string;
+  lastWatchedAt: string;
+}
+
+export interface QuizLogView {
+  id: string;
+  studyDate: string;
+  subjectName: string | null;
+  quizTitle: string;
+  score: number | null;
+  maxScore: number | null;
+  durationSeconds: number | null;
+  createdAt: string;
+}
+
+export interface MonitorViewResponse {
+  access: {
+    isOwner: boolean;
+    grantType: 'owner' | 'email' | 'pin' | null;
+  };
+  profile: {
+    handle: string;
+    displayName: string;
+    avatarUrl: string | null;
+    bio: string | null;
+    dailyGoalMinutes: number;
+    shareLectureTitles: boolean;
+    liveStatus: LiveStatus;
+    currentlyWatching: CurrentlyWatchingInfo | null;
+    currentStreak: number;
+    longestStreak: number;
+    lastActiveAt: string | null;
+    leetcodeUsername: string | null;
+    githubUsername: string | null;
+    codolioUsername: string | null;
+  };
+  window: {
+    range: MonitorRange;
+    startDate: string;
+    endDate: string;
+    todayKey: string;
+  };
+  kpis: {
+    totalMinutes: number;
+    todayMinutes: number;
+    dailyGoalMinutes: number;
+    goalTargetMinutes: number;
+    goalPercent: number;
+    lecturesWatched: number;
+    lecturesCompleted: number;
+    currentStreak: number;
+    longestStreak: number;
+  };
+  subjectBreakdown: Array<{
+    subject: string;
+    minutes: number;
+    lectures: number;
+    completed: number;
+  }>;
+  dailyTrend: Array<{
+    date: string;
+    minutes: number;
+    lectures: number;
+    completed: number;
+  }>;
+  heatmap: Record<string, { minutes: number; lectures: number; completed: number }>;
+  lectureLogs: LectureLogView[];
+  quizLogs: QuizLogView[];
+  coding: {
+    hasCoding: boolean;
+    codolioUsername: string | null;
+    leetcodeUsername: string | null;
+    githubUsername: string | null;
+    leetcode: MonitorSnapshotEnvelope<LeetCodeStatsData> | null;
+    github: MonitorSnapshotEnvelope<GitHubStatsData> | null;
+  };
+}
+
+export class MonitorApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly profileMeta?: {
+    handle: string;
+    pinEnabled: boolean;
+  };
+
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    profileMeta?: { handle: string; pinEnabled: boolean }
+  ) {
+    super(message);
+    this.name = 'MonitorApiError';
+    this.status = status;
+    this.code = code;
+    this.profileMeta = profileMeta;
+  }
+}
+
+async function requestMonitorJson<T>(
+  query: string,
+  options: {
+    method?: 'GET' | 'POST';
+    token?: string | null;
+    body?: unknown;
+    keepalive?: boolean;
+  } = {}
+): Promise<T> {
+  const method = options.method ?? 'GET';
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+
+  if (options.token) {
+    headers.Authorization = `Bearer ${options.token}`;
+  }
+
+  let bodyStr: string | undefined;
+  if (method !== 'GET' && options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    bodyStr = JSON.stringify(options.body);
+  }
+
+  const res = await fetch(`/api/monitor?${query}`, {
+    method,
+    headers,
+    credentials: 'same-origin',
+    keepalive: options.keepalive,
+    ...(bodyStr !== undefined ? { body: bodyStr } : {}),
+  });
+
+  const contentType = res.headers.get('content-type') ?? '';
+  if (!contentType.toLowerCase().includes('application/json')) {
+    throw new MonitorApiError(
+      res.status || 502,
+      'API_UNAVAILABLE',
+      'Study Monitor API is unavailable in local Vite dev. Deploy to Vercel or run "vercel dev".'
+    );
+  }
+
+  const json = (await res.json()) as Record<string, unknown>;
+  if (!res.ok) {
+    const errObj =
+      json.error && typeof json.error === 'object'
+        ? (json.error as { code?: string; message?: string })
+        : undefined;
+    const metaObj =
+      json.profileMeta && typeof json.profileMeta === 'object'
+        ? (json.profileMeta as { handle?: string; pinEnabled?: boolean })
+        : undefined;
+    throw new MonitorApiError(
+      res.status,
+      errObj?.code || 'MONITOR_ERROR',
+      errObj?.message || `Monitor request failed (${res.status}).`,
+      metaObj?.handle
+        ? { handle: metaObj.handle, pinEnabled: Boolean(metaObj.pinEnabled) }
+        : undefined
+    );
+  }
+
+  return json as T;
+}
+
+export function fetchMonitorMe(token: string): Promise<MonitorMeResponse> {
+  const tzOffset = new Date().getTimezoneOffset();
+  return requestMonitorJson<MonitorMeResponse>(`action=me&tzOffset=${encodeURIComponent(tzOffset)}`, {
+    method: 'GET',
+    token,
+  });
+}
+
+export function setupMonitorProfile(
+  token: string,
+  payload: SetupProfilePayload
+): Promise<{ profile: MonitorOwnerProfile; viewers: MonitorViewer[] }> {
+  return requestMonitorJson('action=setup-profile', {
+    method: 'POST',
+    token,
+    body: payload,
+  });
+}
+
+export function manageMonitorViewers(
+  token: string,
+  payload:
+    | { operation: 'add'; email: string; label?: string }
+    | { operation: 'remove'; viewerId?: string; email?: string }
+): Promise<{ viewers: MonitorViewer[] }> {
+  return requestMonitorJson('action=manage-viewers', {
+    method: 'POST',
+    token,
+    body: payload,
+  });
+}
+
+export function sendMonitorHeartbeat(
+  token: string,
+  payload: HeartbeatPayload,
+  options?: { keepalive?: boolean }
+): Promise<{ ok: boolean; skipped?: boolean }> {
+  return requestMonitorJson('action=heartbeat', {
+    method: 'POST',
+    token,
+    body: {
+      ...payload,
+      tzOffset: payload.tzOffset ?? new Date().getTimezoneOffset(),
+    },
+    keepalive: options?.keepalive,
+  });
+}
+
+export function unlockMonitorProfile(
+  handle: string,
+  params: { method: 'pin'; pin: string } | { method: 'google'; token: string }
+): Promise<{ unlocked: boolean; grantType: 'pin' | 'email' | 'owner' }> {
+  if (params.method === 'google') {
+    return requestMonitorJson('action=unlock', {
+      method: 'POST',
+      token: params.token,
+      body: { handle, method: 'google' },
+    });
+  }
+  return requestMonitorJson('action=unlock', {
+    method: 'POST',
+    body: { handle, method: 'pin', pin: params.pin },
+  });
+}
+
+export function fetchMonitorProfileView(
+  handle: string,
+  options: {
+    range: MonitorRange;
+    date?: string;
+    token?: string | null;
+  }
+): Promise<MonitorViewResponse> {
+  const qs = new URLSearchParams({
+    action: 'view',
+    handle,
+    range: options.range,
+    tzOffset: String(new Date().getTimezoneOffset()),
+  });
+  if (options.range === 'date' && options.date) {
+    qs.set('date', options.date);
+  }
+  return requestMonitorJson<MonitorViewResponse>(qs.toString(), {
+    method: 'GET',
+    token: options.token,
+  });
+}
+
+export function syncExternalCodingStats(options: {
+  handle?: string;
+  token?: string | null;
+  force?: boolean;
+}): Promise<{
+  leetcode: MonitorSnapshotEnvelope<LeetCodeStatsData> | null;
+  github: MonitorSnapshotEnvelope<GitHubStatsData> | null;
+  warnings: string[];
+}> {
+  return requestMonitorJson('action=sync-external', {
+    method: 'POST',
+    token: options.token,
+    body: {
+      ...(options.handle ? { handle: options.handle } : {}),
+      ...(options.force ? { force: true } : {}),
+    },
+  });
+}

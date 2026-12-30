@@ -6,6 +6,7 @@ import { Toaster } from 'sonner';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider } from './context/LanguageContext';
 import { LearningProvider, useLearning } from './context/LearningContext';
+import { MonitorProvider } from './context/MonitorContext';
 
 const AuthPage = lazy(() =>
   import('./pages/AuthPage').then((m) => ({ default: m.AuthPage }))
@@ -62,6 +63,12 @@ const UserDashboardPage = lazy(() =>
 const WatchLaterPage = lazy(() =>
   import('./pages/WatchLaterPage').then((m) => ({ default: m.WatchLaterPage }))
 );
+const MonitorHubPage = lazy(() =>
+  import('./pages/MonitorHubPage').then((m) => ({ default: m.MonitorHubPage }))
+);
+const PublicMonitorProfilePage = lazy(() =>
+  import('./pages/PublicMonitorProfilePage').then((m) => ({ default: m.PublicMonitorProfilePage }))
+);
 
 function RouteLoadingFallback() {
   return (
@@ -105,6 +112,7 @@ function ProtectedWorkspace() {
             <Route path="/favorites" element={<FavoritesPage />} />
             <Route path="/search" element={<SearchPage />} />
             <Route path="/watch/:type/:id" element={<PlayerPage />} />
+            <Route path="/monitor" element={<MonitorHubPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
@@ -128,6 +136,7 @@ function AppRoutes() {
       <BrowserRouter>
         <Suspense fallback={<RouteLoadingFallback />}>
           <Routes>
+            <Route path="/u/:handle" element={<PublicMonitorProfilePage />} />
             <Route path="/privacy" element={<PrivacyPolicyPage />} />
             <Route path="/terms" element={<TermsPage />} />
             <Route path="*" element={<ProtectedWorkspace />} />
@@ -153,11 +162,13 @@ export function App() {
   return (
     <MotionConfig reducedMotion="user">
       <AuthProvider>
-        <LearningProvider>
-          <LanguageProvider>
-            <AppRoutes />
-          </LanguageProvider>
-        </LearningProvider>
+        <MonitorProvider>
+          <LearningProvider>
+            <LanguageProvider>
+              <AppRoutes />
+            </LanguageProvider>
+          </LearningProvider>
+        </MonitorProvider>
       </AuthProvider>
     </MotionConfig>
   );

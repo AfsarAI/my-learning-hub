@@ -17,6 +17,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  ShieldCheck,
   Sun,
   Tv,
 } from 'lucide-react';
@@ -24,6 +25,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useLearning, useSyncStatus } from '../../context/LearningContext';
+import { useMonitor } from '../../context/MonitorContext';
 
 interface CommandPaletteProps {
   onOpenAddPlaylist: () => void;
@@ -41,6 +43,7 @@ interface PaletteItem {
 
 export function CommandPalette({ onOpenAddPlaylist, onOpenAddVideo }: CommandPaletteProps) {
   const { authMode } = useAuth();
+  const { isAllowed, showMonitorNav } = useMonitor();
   const {
     data,
     sortedCategories,
@@ -137,6 +140,15 @@ export function CommandPalette({ onOpenAddPlaylist, onOpenAddVideo }: CommandPal
     const navRoutes: { path: string; title: string; icon: typeof LayoutDashboard }[] = [
       { path: '/', title: 'Home', icon: LayoutDashboard },
       { path: '/dashboard', title: 'Study Dashboard', icon: BarChart3 },
+      ...(showMonitorNav
+        ? [
+            {
+              path: '/monitor',
+              title: isAllowed ? 'Study Monitor & Profile' : 'Shared Study Profiles',
+              icon: ShieldCheck,
+            },
+          ]
+        : []),
       { path: '/search', title: 'Search YouTube & Library', icon: Search },
       { path: '/categories', title: 'All Learning Categories', icon: FolderOpen },
       { path: '/playlists', title: 'My Playlists', icon: ListVideo },
@@ -206,6 +218,8 @@ export function CommandPalette({ onOpenAddPlaylist, onOpenAddVideo }: CommandPal
     return items;
   }, [
     authMode,
+    isAllowed,
+    showMonitorNav,
     data.channels,
     data.playlists,
     data.videos,

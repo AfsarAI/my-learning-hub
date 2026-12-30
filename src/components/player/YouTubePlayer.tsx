@@ -20,6 +20,7 @@ interface YouTubePlayerProps {
   ambientThumbnailUrl?: string;
   onProgress?: (positionSeconds: number, durationSeconds?: number) => void;
   onEnded?: () => void;
+  onPlaybackStateChange?: (state: 'playing' | 'paused' | 'ended') => void;
 }
 
 const PROGRESS_POLL_INTERVAL_MS = 10_000;
@@ -35,15 +36,18 @@ export function YouTubePlayer({
   ambientThumbnailUrl,
   onProgress,
   onEnded,
+  onPlaybackStateChange,
 }: YouTubePlayerProps) {
   const mountRef = useRef<HTMLDivElement>(null);
   const onProgressRef = useRef(onProgress);
   const onEndedRef = useRef(onEnded);
+  const onPlaybackStateChangeRef = useRef(onPlaybackStateChange);
   const startSecondsRef = useRef(startSeconds);
   const titleRef = useRef(title);
 
   onProgressRef.current = onProgress;
   onEndedRef.current = onEnded;
+  onPlaybackStateChangeRef.current = onPlaybackStateChange;
   startSecondsRef.current = startSeconds;
   titleRef.current = title;
 
@@ -139,14 +143,17 @@ export function YouTubePlayer({
               const state = ev.data;
               if (state === playingCode) {
                 hasStartedPlaying = true;
+                onPlaybackStateChangeRef.current?.('playing');
                 stopPolling();
                 pollTimer = window.setInterval(() => {
                   emitCurrentTime(true);
                 }, PROGRESS_POLL_INTERVAL_MS);
               } else if (state === pausedCode) {
+                onPlaybackStateChangeRef.current?.('paused');
                 stopPolling();
                 emitCurrentTime(true);
               } else if (state === endedCode) {
+                onPlaybackStateChangeRef.current?.('ended');
                 stopPolling();
                 onEndedRef.current?.();
               } else {
