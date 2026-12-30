@@ -1,6 +1,14 @@
 export type LiveStatus = 'watching' | 'paused' | 'idle' | 'offline';
+export type WatchSource = 'learning_hub' | 'youtube_com';
+export type VideoClassification = 'study' | 'entertainment' | 'shorts';
 
 export interface CurrentlyWatchingPayload {
+  source?: WatchSource;
+  classification?: VideoClassification;
+  isShort?: boolean;
+  youtubeCategoryName?: string | null;
+  classificationReason?: string | null;
+  url?: string | null;
   videoId: string;
   title: string;
   channelName?: string | null;
@@ -30,6 +38,9 @@ export interface MonitoredProfileRow {
   pin_enabled: boolean;
   pin_hash: string | null;
   pin_version: number;
+  ext_token_hash: string | null;
+  ext_token_prefix: string | null;
+  ext_last_connected_at: string | null;
   leetcode_username: string | null;
   github_username: string | null;
   codolio_username: string | null;
@@ -66,6 +77,38 @@ export interface LectureLogRow {
   completed: boolean;
   started_at: string;
   last_watched_at: string;
+}
+
+export interface YouTubeActivityLogRow {
+  id: string;
+  profile_id: string;
+  study_date: string;
+  video_id: string;
+  title: string;
+  channel_name: string | null;
+  thumbnail_url: string | null;
+  url: string | null;
+  is_short: boolean;
+  classification: VideoClassification;
+  youtube_category_id: string | null;
+  youtube_category_name: string | null;
+  classification_reason: string | null;
+  seconds_watched: number;
+  minutes_watched: number;
+  duration_seconds: number | null;
+  started_at: string;
+  last_watched_at: string;
+}
+
+export interface VideoClassificationCacheRow {
+  video_id: string;
+  youtube_category_id: string | null;
+  youtube_category_name: string | null;
+  classification: VideoClassification;
+  classification_reason: string | null;
+  channel_title: string | null;
+  resolved_title: string | null;
+  cached_at: string;
 }
 
 export interface DailyActivityLogRow {

@@ -22,6 +22,7 @@ import {
   Sun,
   Target,
   TrendingUp,
+  Tv,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
@@ -37,6 +38,7 @@ import {
 import { CodingStatsTab } from '../components/monitor/CodingStatsTab';
 import { LiveWatchingCard } from '../components/monitor/LiveWatchingCard';
 import { StudyHeatmap, type ActivityHeatmapDatum } from '../components/monitor/StudyHeatmap';
+import { YouTubeActivityTab } from '../components/monitor/YouTubeActivityTab';
 import { useAuth } from '../context/AuthContext';
 import { requestGoogleIdentityToken } from '../services/googleAuthService';
 import {
@@ -61,7 +63,7 @@ function formatWatchDuration(seconds?: number, minutes?: number): string {
   return formatStudyMinutes(Math.round(s / 60));
 }
 
-type ReportTab = 'study' | 'coding' | 'quizzes';
+type ReportTab = 'study' | 'youtube' | 'coding' | 'quizzes';
 
 const RANGE_OPTIONS: Array<{ id: MonitorRange; label: string }> = [
   { id: 'today', label: 'Today' },
@@ -288,8 +290,8 @@ export function PublicMonitorProfilePage() {
           };
         });
 
-        // Silently refresh full report (KPIs, Subject Breakdown, Lecture Log) when state changes meaningfully
-        const sig = `${live.currentlyWatching?.videoId ?? ''}|${live.lecturesCountToday}|${live.completedCountToday}|${Math.floor(live.totalSecondsToday / 15)}`;
+        // Silently refresh full report (KPIs, Subject Breakdown, Lecture Log, YouTube tab) when state changes meaningfully
+        const sig = `${live.currentlyWatching?.source ?? ''}|${live.currentlyWatching?.videoId ?? ''}|${live.lecturesCountToday}|${live.completedCountToday}|${Math.floor(live.totalSecondsToday / 15)}|${Math.floor((live.ytDistractionSecondsToday ?? 0) / 15)}`;
         if (lastLiveSigRef.current && sig !== lastLiveSigRef.current) {
           void loadReport({ silent: true });
         }
@@ -855,6 +857,29 @@ export function PublicMonitorProfilePage() {
                   Study Report
                 </button>
 
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'youtube'}
+                  onClick={() => setActiveTab('youtube')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    activeTab === 'youtube'
+                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                      : 'hover:bg-black/5 dark:hover:bg-white/5'
+                  }`}
+                  style={activeTab === 'youtube' ? undefined : { color: 'var(--text-secondary)' }}
+                >
+                  <Tv className="h-3.5 w-3.5" />
+                  YouTube.com
+                  {(report.profile.liveStatus === 'watching' || report.profile.liveStatus === 'paused') &&
+                    report.profile.currentlyWatching?.source === 'youtube_com' && (
+                      <span
+                        className="live-dot-blink h-1.5 w-1.5 rounded-full bg-red-500"
+                        aria-label="Live on YouTube.com"
+                      />
+                    )}
+                </button>
+
                 {report.coding.hasCoding && (
                   <button
                     type="button"
@@ -895,7 +920,7 @@ export function PublicMonitorProfilePage() {
                 </button>
               </div>
 
-              {activeTab === 'study' && (
+              {(activeTab === 'study' || activeTab === 'youtube') && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   {RANGE_OPTIONS.map((opt) => (
                     <button
@@ -946,9 +971,11 @@ export function PublicMonitorProfilePage() {
                       {formatWatchDuration(report.kpis.totalSeconds, report.kpis.totalMinutes)}
                     </p>
                     <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                      {report.window.startDate === report.window.endDate
-                        ? report.window.startDate
-                        : `${report.window.startDate} → ${report.window.endDate}`}
+                      {report.kpis.studyBreakdown && report.kpis.studyBreakdown.youtubeStudySeconds > 0
+                        ? `${formatWatchDuration(report.kpis.studyBreakdown.hubSeconds)} Hub • ${formatWatchDuration(report.kpis.studyBreakdown.youtubeStudySeconds)} YT Study`
+                        : report.window.startDate === report.window.endDate
+                          ? report.window.startDate
+                          : `${report.window.startDate} → ${report.window.endDate}`}
                     </p>
                   </div>
 
@@ -1129,6 +1156,9 @@ export function PublicMonitorProfilePage() {
                     </div>
                   </div>
                   <StudyHeatmap data={studyHeatmapData} weeks={20} accent="study" unitLabel="m studied" />
+                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    Includes My Learning Hub lectures and educational YouTube.com videos only. Entertainment, songs, and Shorts are tracked separately in the <strong>YouTube.com</strong> tab and excluded from study hours.
+                  </p>
                 </section>
 
                 {/* Detailed Lecture Activity Log */}
@@ -1241,6 +1271,15 @@ export function PublicMonitorProfilePage() {
                   )}
                 </section>
               </div>
+            )}
+
+            {/* YOUTUBE.COM ACCOUNTABILITY TAB */}
+            {activeTab === 'youtube' && (
+              <YouTubeActivityTab
+                data={report.youtubeActivity}
+                shareLectureTitles={report.profile.shareLectureTitles}
+                isOwner={report.access.isOwner}
+              />
             )}
 
             {/* CODING & DEV TAB (ONLY IF CONFIGURED!) */}

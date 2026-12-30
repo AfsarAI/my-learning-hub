@@ -11,6 +11,7 @@ import {
   Lock,
   Mail,
   Plus,
+  Puzzle,
   RefreshCw,
   ShieldCheck,
   Trash2,
@@ -24,11 +25,13 @@ import { useLearning } from '../context/LearningContext';
 import { useMonitor } from '../context/MonitorContext';
 import {
   backfillMonitorHistory,
+  generateExtensionToken,
   manageMonitorViewers,
+  revokeExtensionToken,
   setupMonitorProfile,
   syncExternalCodingStats,
 } from '../services/monitorService';
-import { formatStudyMinutes } from '../utils/format';
+import { formatRelativeTime, formatStudyMinutes } from '../utils/format';
 import {
   buildBackfillPayload,
   computeBackfillFingerprint,
@@ -86,6 +89,11 @@ export function MonitorHubPage() {
   const [viewerEmail, setViewerEmail] = useState('');
   const [viewerLabel, setViewerLabel] = useState('');
   const [updatingViewers, setUpdatingViewers] = useState(false);
+
+  // Extension pairing token management (token shown ONCE in memory only)
+  const [extBusy, setExtBusy] = useState(false);
+  const [freshExtToken, setFreshExtToken] = useState<string | null>(null);
+  const [extCopied, setExtCopied] = useState(false);
 
   useEffect(() => {
     if (profile) {
@@ -253,6 +261,64 @@ export function MonitorHubPage() {
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
       toast.error('Could not copy link.');
+    }
+  };
+
+  const handleGenerateExtToken = async () => {
+    if (!profile) {
+      toast.error('Create your profile first to pair the companion extension.');
+      return;
+    }
+    setExtBusy(true);
+    try {
+      const token = await ensureToken();
+      if (!token) return;
+      const res = await generateExtensionToken(token);
+      setFreshExtToken(res.token);
+      setLocalProfile({
+        ...profile,
+        extTokenConfigured: true,
+        extTokenPrefix: res.extTokenPrefix,
+        extLastConnectedAt: res.extLastConnectedAt,
+      });
+      toast.success('Sync Token generated — copy it now (shown only once).');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to generate token.');
+    } finally {
+      setExtBusy(false);
+    }
+  };
+
+  const handleRevokeExtToken = async () => {
+    if (!profile) return;
+    setExtBusy(true);
+    try {
+      const token = await ensureToken();
+      if (!token) return;
+      await revokeExtensionToken(token);
+      setFreshExtToken(null);
+      setLocalProfile({
+        ...profile,
+        extTokenConfigured: false,
+        extTokenPrefix: null,
+      });
+      toast.success('Companion extension token revoked.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to revoke token.');
+    } finally {
+      setExtBusy(false);
+    }
+  };
+
+  const handleCopyExtToken = async () => {
+    if (!freshExtToken) return;
+    try {
+      await navigator.clipboard.writeText(freshExtToken);
+      setExtCopied(true);
+      toast.success('Extension Sync Token copied!');
+      window.setTimeout(() => setExtCopied(false), 2000);
+    } catch {
+      toast.error('Could not copy token.');
     }
   };
 
@@ -763,6 +829,128 @@ export function MonitorHubPage() {
                       ))
                     )}
                   </div>
+                </>
+              )}
+            </section>
+
+            {/* YouTube.com Companion Extension Pairing Card */}
+            <section className="surface-card rounded-2xl p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Puzzle className="h-4 w-4 text-rose-500 shrink-0" />
+                  <div>
+                    <h2 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                      YouTube.com Companion Extension
+                    </h2>
+                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                      Streams live youtube.com videos, songs, and Shorts into your private report transparently.
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
+                    profile?.extTokenConfigured
+                      ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-500'
+                      : 'border-zinc-500/25 bg-zinc-500/10'
+                  }`}
+                  style={profile?.extTokenConfigured ? undefined : { color: 'var(--text-muted)' }}
+                >
+                  {profile?.extTokenConfigured ? 'Paired' : 'Not connected'}
+                </span>
+              </div>
+
+              {!profile ? (
+                <div className="rounded-xl border border-dashed p-4 text-center text-xs" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}>
+                  Create your profile on the left first to generate an extension token.
+                </div>
+              ) : (
+                <>
+                  <div
+                    className="rounded-xl border p-3 text-xs space-y-1"
+                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span style={{ color: 'var(--text-muted)' }}>Connection Status</span>
+                      <span className="font-mono-stats font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {profile.extTokenConfigured
+                          ? profile.extLastConnectedAt
+                            ? `Connected • ${formatRelativeTime(profile.extLastConnectedAt)}`
+                            : 'Token ready • awaiting sync'
+                          : 'Not connected yet'}
+                      </span>
+                    </div>
+                    {profile.extTokenPrefix && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span style={{ color: 'var(--text-muted)' }}>Active Token</span>
+                        <span className="font-mono text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                          {profile.extTokenPrefix}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {freshExtToken && (
+                    <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-2">
+                      <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-300">
+                        Copy this Sync Token now — it is hashed on the server and shown only once.
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <code
+                          className="font-mono flex-1 truncate rounded-lg border px-2.5 py-1.5 text-[11px]"
+                          style={{
+                            borderColor: 'var(--border-subtle)',
+                            backgroundColor: 'var(--bg-canvas)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          {freshExtToken}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyExtToken()}
+                          className="btn-primary inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
+                        >
+                          {extCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                          {extCopied ? 'Copied' : 'Copy'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={extBusy}
+                      onClick={() => void handleGenerateExtToken()}
+                      className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      {extBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
+                      {profile.extTokenConfigured ? 'Regenerate Token' : 'Generate Sync Token'}
+                    </button>
+                    {profile.extTokenConfigured && (
+                      <button
+                        type="button"
+                        disabled={extBusy}
+                        onClick={() => void handleRevokeExtToken()}
+                        className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-rose-500 cursor-pointer disabled:opacity-60"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Revoke Token
+                      </button>
+                    )}
+                  </div>
+
+                  <ol className="list-decimal space-y-1 pl-4 text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    <li>
+                      Open <code className="font-mono">chrome://extensions</code> or <code className="font-mono">brave://extensions</code> and enable <strong>Developer mode</strong>.
+                    </li>
+                    <li>
+                      Click <strong>Load unpacked</strong> and select the repo&apos;s <code className="font-mono">extension/</code> folder.
+                    </li>
+                    <li>
+                      Click the extension icon, paste your <code className="font-mono">mlh_ext_...</code> token, and press <strong>Connect &amp; Verify</strong>.
+                    </li>
+                  </ol>
                 </>
               )}
             </section>

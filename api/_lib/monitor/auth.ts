@@ -32,6 +32,30 @@ export function isEmailAllowlisted(email: string): boolean {
   return allowed.has(email.trim().toLowerCase());
 }
 
+export function hashExtensionToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken.trim()).digest('hex');
+}
+
+export function extractExtensionToken(req: VercelRequest): string | null {
+  const raw = firstHeader(req.headers['x-extension-token']).trim();
+  return raw.length >= 24 && raw.startsWith('mlh_ext_') ? raw : null;
+}
+
+export function isExtensionOrigin(req: VercelRequest): boolean {
+  const origin = firstHeader(req.headers.origin).trim().toLowerCase();
+  return origin.startsWith('chrome-extension://');
+}
+
+export function applyExtensionCors(req: VercelRequest, res: VercelResponse): void {
+  const origin = firstHeader(req.headers.origin).trim();
+  if (origin && origin.toLowerCase().startsWith('chrome-extension://')) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Extension-Token');
+    res.setHeader('Access-Control-Max-Age', '86400');
+  }
+}
+
 export function extractBearerToken(req: VercelRequest): string | null {
   const header = firstHeader(req.headers.authorization).trim();
   if (!header.toLowerCase().startsWith('bearer ')) return null;

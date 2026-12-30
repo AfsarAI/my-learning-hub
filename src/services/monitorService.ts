@@ -1,7 +1,15 @@
 export type LiveStatus = 'watching' | 'paused' | 'idle' | 'offline';
+export type WatchSource = 'learning_hub' | 'youtube_com';
+export type VideoClassification = 'study' | 'entertainment' | 'shorts';
 export type MonitorRange = 'today' | 'yesterday' | '7d' | '30d' | 'date';
 
 export interface CurrentlyWatchingInfo {
+  source?: WatchSource;
+  classification?: VideoClassification;
+  isShort?: boolean;
+  youtubeCategoryName?: string | null;
+  classificationReason?: string | null;
+  url?: string | null;
   videoId: string;
   title: string;
   channelName?: string | null;
@@ -29,6 +37,9 @@ export interface MonitorOwnerProfile {
   pinEnabled: boolean;
   hasPin: boolean;
   pinVersion: number;
+  extTokenConfigured?: boolean;
+  extTokenPrefix?: string | null;
+  extLastConnectedAt?: string | null;
   leetcodeUsername: string | null;
   githubUsername: string | null;
   codolioUsername: string | null;
@@ -108,9 +119,15 @@ export interface MonitorLiveResponse {
   effectiveStatus: LiveStatus;
   currentlyWatching: CurrentlyWatchingInfo | null;
   lastActiveAt: string | null;
+  extLastConnectedAt?: string | null;
   currentStreak: number;
   longestStreak: number;
   totalSecondsToday: number;
+  totalStudySecondsToday?: number;
+  hubSecondsToday?: number;
+  ytStudySecondsToday?: number;
+  ytDistractionSecondsToday?: number;
+  ytShortsCountToday?: number;
   totalMinutesToday: number;
   lecturesCountToday: number;
   completedCountToday: number;
@@ -232,6 +249,47 @@ export interface LectureLogView {
   lastWatchedAt: string;
 }
 
+export interface YouTubeActivityLogView {
+  id: string;
+  studyDate: string;
+  videoId: string | null;
+  title: string;
+  channelName: string | null;
+  thumbnailUrl: string | null;
+  url: string | null;
+  isShort: boolean;
+  classification: VideoClassification;
+  youtubeCategoryName: string | null;
+  classificationReason: string | null;
+  secondsWatched: number;
+  minutesWatched: number;
+  durationSeconds: number | null;
+  startedAt: string;
+  lastWatchedAt: string;
+}
+
+export interface YouTubeActivityData {
+  extConnected: boolean;
+  extLastConnectedAt: string | null;
+  summary: {
+    totalSeconds: number;
+    studySeconds: number;
+    entertainmentSeconds: number;
+    shortsSeconds: number;
+    totalVideos: number;
+    studyVideos: number;
+    entertainmentVideos: number;
+    shortsCount: number;
+  };
+  dailyBreakdown: Array<{
+    date: string;
+    studyMinutes: number;
+    entertainmentMinutes: number;
+    shortsMinutes: number;
+  }>;
+  logs: YouTubeActivityLogView[];
+}
+
 export interface QuizLogView {
   id: string;
   studyDate: string;
@@ -283,6 +341,11 @@ export interface MonitorViewResponse {
     lecturesCompleted: number;
     currentStreak: number;
     longestStreak: number;
+    studyBreakdown?: {
+      hubSeconds: number;
+      youtubeStudySeconds: number;
+      totalStudySeconds: number;
+    };
   };
   subjectBreakdown: Array<{
     subject: string;
@@ -298,6 +361,7 @@ export interface MonitorViewResponse {
   }>;
   heatmap: Record<string, { minutes: number; lectures: number; completed: number }>;
   lectureLogs: LectureLogView[];
+  youtubeActivity?: YouTubeActivityData;
   quizLogs: QuizLogView[];
   coding: {
     hasCoding: boolean;
@@ -552,6 +616,31 @@ export function backfillMonitorHistory(
       ...payload,
       tzOffset: payload.tzOffset ?? new Date().getTimezoneOffset(),
     },
+  });
+}
+
+export function generateExtensionToken(token: string): Promise<{
+  token: string;
+  extTokenConfigured: boolean;
+  extTokenPrefix: string;
+  extLastConnectedAt: string | null;
+}> {
+  return requestMonitorJson('action=generate-ext-token', {
+    method: 'POST',
+    token,
+    body: {},
+  });
+}
+
+export function revokeExtensionToken(token: string): Promise<{
+  ok: boolean;
+  extTokenConfigured: boolean;
+  extTokenPrefix: null;
+}> {
+  return requestMonitorJson('action=revoke-ext-token', {
+    method: 'POST',
+    token,
+    body: {},
   });
 }
 

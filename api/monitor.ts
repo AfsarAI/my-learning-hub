@@ -1,11 +1,16 @@
+import crypto from 'node:crypto';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import {
+  applyExtensionCors,
   clearPinAttempts,
   delayMs,
+  extractExtensionToken,
   getClientIp,
+  hashExtensionToken,
   hashPin,
   hasSigningSecret,
   isEmailAllowlisted,
+  isExtensionOrigin,
   isPinRateLimited,
   readViewerSessionCookie,
   recordFailedPinAttempt,
@@ -29,7 +34,9 @@ import type {
   MonitoredProfileRow,
   QuizLogRow,
   VerifiedGoogleUser,
+  YouTubeActivityLogRow,
 } from './_lib/monitor/types.js';
+import { classifyYouTubeVideo } from './_lib/monitor/videoClassifier.js';
 import {
   getClientTodayKey,
   isValidDateKey,
@@ -110,10 +117,25 @@ function buildSafeCurrentlyWatching(
   const sessionStartedAt = cw.sessionStartedAt || cw.startedAt || profile.last_active_at || new Date().toISOString();
   const syncedAt = cw.syncedAt || profile.last_active_at || new Date().toISOString();
 
+  const source = cw.source === 'youtube_com' ? 'youtube_com' : 'learning_hub';
+  const classification =
+    cw.classification === 'shorts' || cw.classification === 'entertainment' || cw.classification === 'study'
+      ? cw.classification
+      : cw.isShort
+        ? 'shorts'
+        : 'study';
+  const isShort = Boolean(cw.isShort || classification === 'shorts');
+
   if (!showTitles) {
     return {
+      source,
+      classification,
+      isShort,
+      youtubeCategoryName: cw.youtubeCategoryName ?? null,
+      classificationReason: cw.classificationReason ?? null,
+      url: null,
       videoId: '',
-      title: 'Study Session in Progress',
+      title: source === 'youtube_com' ? (isShort ? 'YouTube Short' : 'YouTube Video') : 'Study Session in Progress',
       channelName: null,
       subjectName: cw.subjectName ?? null,
       playlistTitle: null,
@@ -129,6 +151,12 @@ function buildSafeCurrentlyWatching(
   }
 
   return {
+    source,
+    classification,
+    isShort,
+    youtubeCategoryName: cw.youtubeCategoryName ?? null,
+    classificationReason: cw.classificationReason ?? null,
+    url: cw.url ?? null,
     videoId: cw.videoId,
     title: cw.title,
     channelName: cw.channelName ?? null,
@@ -165,6 +193,9 @@ function sanitizeOwnerProfile(profile: MonitoredProfileRow) {
     pinEnabled: profile.pin_enabled,
     hasPin: Boolean(profile.pin_hash),
     pinVersion: profile.pin_version,
+    extTokenConfigured: Boolean(profile.ext_token_hash),
+    extTokenPrefix: profile.ext_token_prefix ?? null,
+    extLastConnectedAt: profile.ext_last_connected_at ?? null,
     leetcodeUsername: profile.leetcode_username,
     githubUsername: profile.github_username,
     codolioUsername: profile.codolio_username,
@@ -190,6 +221,14 @@ async function getProfileByEmailOrSub(user: VerifiedGoogleUser): Promise<Monitor
   const filter = `or=(user_sub.eq.${encodeURIComponent(user.sub)},email.eq.${encodeURIComponent(user.email)})`;
   const rows = await supabaseRest<MonitoredProfileRow[]>(
     `monitored_profiles?${filter}&select=*&limit=1`
+  );
+  return rows[0] ?? null;
+}
+
+async function getProfileByExtensionToken(rawToken: string): Promise<MonitoredProfileRow | null> {
+  const hash = hashExtensionToken(rawToken);
+  const rows = await supabaseRest<MonitoredProfileRow[]>(
+    `monitored_profiles?ext_token_hash=eq.${encodeURIComponent(hash)}&select=*&limit=1`
   );
   return rows[0] ?? null;
 }
@@ -361,13 +400,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Vary', 'Origin, Cookie, Authorization');
 
-  if (hasDisallowedExplicitOrigin(req)) {
+  const action = readQuery(req, 'action');
+  const method = (req.method ?? 'GET').toUpperCase();
+  const isExtAction = action === 'ext-heartbeat' || action === 'ext-verify';
+
+  if (isExtAction && (method === 'OPTIONS' || isExtensionOrigin(req))) {
+    applyExtensionCors(req, res);
+    if (method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+  } else if (hasDisallowedExplicitOrigin(req)) {
     sendJsonError(res, 403, 'FORBIDDEN_ORIGIN', 'Origin is not permitted.');
     return;
   }
-
-  const action = readQuery(req, 'action');
-  const method = (req.method ?? 'GET').toUpperCase();
 
   if (!isMonitorConfigured()) {
     sendJsonError(
@@ -708,15 +754,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const videoId = sanitizeText(body.videoId, 64);
       const title = sanitizeText(body.title, 240);
 
-      // Guard against stale unmount/offline requests from a previously opened video overwriting a newer video!
+      // Guard against stale unmount/offline requests from a previously opened video or different source!
+      const isDifferentSource =
+        profile.currently_watching?.source === 'youtube_com';
       if (
         (liveStatus === 'offline' || liveStatus === 'idle') &&
-        body.ifVideoIdMatches === true &&
-        videoId &&
-        profile.currently_watching?.videoId &&
-        profile.currently_watching.videoId !== videoId
+        ((body.ifVideoIdMatches === true &&
+          videoId &&
+          profile.currently_watching?.videoId &&
+          profile.currently_watching.videoId !== videoId) ||
+          isDifferentSource)
       ) {
-        // Still allow lecture_logs accumulation below without wiping current live_status
+        // Still allow lecture_logs accumulation below without wiping active youtube.com live_status
       } else {
         let currentlyWatching: CurrentlyWatchingPayload | null = null;
         if (
@@ -740,6 +789,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             const thumbFallback = `https://i.ytimg.com/vi/${encodeURIComponent(cwVid)}/hqdefault.jpg`;
 
             currentlyWatching = {
+              source: 'learning_hub',
+              classification: 'study',
+              isShort: false,
+              youtubeCategoryName: null,
+              classificationReason: 'My Learning Hub',
+              url: `https://www.youtube.com/watch?v=${encodeURIComponent(cwVid)}`,
               videoId: cwVid,
               title: cwTitle,
               channelName: sanitizeText(cw.channelName, 120),
@@ -1181,6 +1236,340 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       return;
     }
 
+    // ── POST ?action=generate-ext-token (Allowlisted Owner via Google Bearer) ─
+    if (action === 'generate-ext-token') {
+      if (method !== 'POST') {
+        res.setHeader('Allow', 'POST');
+        sendJsonError(res, 405, 'METHOD_NOT_ALLOWED', 'Use POST for action=generate-ext-token.');
+        return;
+      }
+      const googleUser = await verifyGoogleBearer(req);
+      if (!googleUser) {
+        sendJsonError(res, 401, 'UNAUTHORIZED', 'Valid Google sign-in token required.');
+        return;
+      }
+      if (!isEmailAllowlisted(googleUser.email)) {
+        sendJsonError(res, 403, 'FORBIDDEN', 'This account is not enabled for Study Monitor.');
+        return;
+      }
+      const profile = await getProfileByEmailOrSub(googleUser);
+      if (!profile) {
+        sendJsonError(res, 404, 'PROFILE_REQUIRED', 'Create your monitor profile first.');
+        return;
+      }
+
+      const rawToken = `mlh_ext_${crypto.randomBytes(24).toString('hex')}`;
+      const tokenHash = hashExtensionToken(rawToken);
+      const tokenPrefix = `${rawToken.slice(0, 14)}...`;
+
+      await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: {
+          ext_token_hash: tokenHash,
+          ext_token_prefix: tokenPrefix,
+        },
+      });
+
+      res.status(200).json({
+        token: rawToken,
+        extTokenConfigured: true,
+        extTokenPrefix: tokenPrefix,
+        extLastConnectedAt: profile.ext_last_connected_at ?? null,
+      });
+      return;
+    }
+
+    // ── POST ?action=revoke-ext-token (Allowlisted Owner via Google Bearer) ───
+    if (action === 'revoke-ext-token') {
+      if (method !== 'POST') {
+        res.setHeader('Allow', 'POST');
+        sendJsonError(res, 405, 'METHOD_NOT_ALLOWED', 'Use POST for action=revoke-ext-token.');
+        return;
+      }
+      const googleUser = await verifyGoogleBearer(req);
+      if (!googleUser) {
+        sendJsonError(res, 401, 'UNAUTHORIZED', 'Valid Google sign-in token required.');
+        return;
+      }
+      if (!isEmailAllowlisted(googleUser.email)) {
+        sendJsonError(res, 403, 'FORBIDDEN', 'This account is not enabled for Study Monitor.');
+        return;
+      }
+      const profile = await getProfileByEmailOrSub(googleUser);
+      if (!profile) {
+        sendJsonError(res, 404, 'PROFILE_REQUIRED', 'Create your monitor profile first.');
+        return;
+      }
+
+      await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: {
+          ext_token_hash: null,
+          ext_token_prefix: null,
+        },
+      });
+
+      res.status(200).json({
+        ok: true,
+        extTokenConfigured: false,
+        extTokenPrefix: null,
+      });
+      return;
+    }
+
+    // ── POST ?action=ext-verify (Chrome/Brave Extension Pairing Check) ────────
+    if (action === 'ext-verify') {
+      if (method !== 'POST') {
+        res.setHeader('Allow', 'POST');
+        sendJsonError(res, 405, 'METHOD_NOT_ALLOWED', 'Use POST for action=ext-verify.');
+        return;
+      }
+      const rawToken = extractExtensionToken(req);
+      if (!rawToken) {
+        sendJsonError(res, 401, 'INVALID_EXT_TOKEN', 'Valid extension sync token required.');
+        return;
+      }
+      const profile = await getProfileByExtensionToken(rawToken);
+      if (!profile) {
+        sendJsonError(res, 401, 'INVALID_EXT_TOKEN', 'Sync token is invalid or has been revoked.');
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: { ext_last_connected_at: nowIso },
+      });
+
+      res.status(200).json({
+        ok: true,
+        handle: profile.handle,
+        displayName: profile.display_name,
+        monitoringEnabled: profile.monitoring_enabled,
+        serverNow: nowIso,
+      });
+      return;
+    }
+
+    // ── POST ?action=ext-heartbeat (Direct YouTube.com MV3 Extension Sync) ────
+    if (action === 'ext-heartbeat') {
+      if (method !== 'POST') {
+        res.setHeader('Allow', 'POST');
+        sendJsonError(res, 405, 'METHOD_NOT_ALLOWED', 'Use POST for action=ext-heartbeat.');
+        return;
+      }
+      const rawToken = extractExtensionToken(req);
+      if (!rawToken) {
+        sendJsonError(res, 401, 'INVALID_EXT_TOKEN', 'Valid extension sync token required.');
+        return;
+      }
+      const profile = await getProfileByExtensionToken(rawToken);
+      if (!profile) {
+        sendJsonError(res, 401, 'INVALID_EXT_TOKEN', 'Sync token is invalid or has been revoked.');
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      if (!profile.monitoring_enabled) {
+        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: { ext_last_connected_at: nowIso },
+        });
+        res.status(200).json({ ok: true, skipped: true, serverNow: nowIso });
+        return;
+      }
+
+      const body = parseJsonBody(req);
+      const rawStatus = body.liveStatus;
+      const liveStatus: LiveStatus =
+        rawStatus === 'watching' ||
+        rawStatus === 'paused' ||
+        rawStatus === 'offline'
+          ? rawStatus
+          : 'watching';
+
+      const videoId = sanitizeText(body.videoId, 64);
+      const rawTitle = sanitizeText(body.title, 240);
+      const channelName = sanitizeText(body.channelName, 120);
+      const rawUrl = sanitizeHttpUrl(body.url);
+      const isShort = Boolean(body.isShort === true || (rawUrl && /\/shorts\//i.test(rawUrl)));
+      const safeUrl =
+        rawUrl ||
+        (videoId
+          ? isShort
+            ? `https://www.youtube.com/shorts/${encodeURIComponent(videoId)}`
+            : `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`
+          : null);
+
+      const cls =
+        videoId && (rawTitle || isShort)
+          ? await classifyYouTubeVideo({
+              videoId,
+              title: rawTitle || (isShort ? 'YouTube Short' : 'YouTube Video'),
+              channelName,
+              url: safeUrl,
+              isShort,
+            })
+          : null;
+
+      const effectiveTitle = cls?.resolvedTitle || rawTitle || (isShort ? 'YouTube Short' : 'YouTube Video');
+      const effectiveChannel = cls?.channelTitle || channelName;
+      const effectiveClassification = cls?.classification ?? (isShort ? 'shorts' : 'entertainment');
+      const effectiveCategoryName = cls?.youtubeCategoryName ?? (isShort ? 'Shorts' : null);
+      const effectiveReason = cls?.reason ?? (isShort ? 'YouTube Short' : 'Entertainment');
+      const thumbFallback = videoId
+        ? `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`
+        : null;
+
+      // Guard against stale offline events wiping an active My Learning Hub lecture or newer YouTube video!
+      const currentSrc = profile.currently_watching?.source;
+      const currentVid = profile.currently_watching?.videoId;
+      const isSameSource = currentSrc === 'youtube_com';
+      const skipOfflineClear =
+        liveStatus === 'offline' &&
+        (!isSameSource ||
+          (body.ifVideoIdMatches === true && Boolean(videoId) && Boolean(currentVid) && currentVid !== videoId));
+
+      if (skipOfflineClear) {
+        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: { ext_last_connected_at: nowIso },
+        });
+      } else {
+        let currentlyWatching: CurrentlyWatchingPayload | null = null;
+        if ((liveStatus === 'watching' || liveStatus === 'paused') && videoId) {
+          const rawPos = Number(body.positionSeconds ?? 0);
+          const rawDur = Number(body.durationSeconds);
+          const rawRate = Number(body.playbackRate ?? 1);
+          const sessionStarted =
+            typeof body.sessionStartedAt === 'string' && !Number.isNaN(Date.parse(body.sessionStartedAt))
+              ? body.sessionStartedAt
+              : nowIso;
+
+          currentlyWatching = {
+            source: 'youtube_com',
+            classification: effectiveClassification,
+            isShort,
+            youtubeCategoryName: effectiveCategoryName,
+            classificationReason: effectiveReason,
+            url: safeUrl,
+            videoId,
+            title: effectiveTitle,
+            channelName: effectiveChannel,
+            subjectName: effectiveCategoryName || (isShort ? 'Shorts' : 'YouTube'),
+            playlistTitle: null,
+            thumbnailUrl: thumbFallback,
+            positionSeconds:
+              Number.isFinite(rawPos) && rawPos >= 0 ? Math.min(86_400, Math.round(rawPos * 10) / 10) : 0,
+            durationSeconds:
+              Number.isFinite(rawDur) && rawDur > 0 ? Math.min(86_400, Math.round(rawDur)) : null,
+            isPlaying: liveStatus === 'watching' && body.isPlaying !== false,
+            playbackRate:
+              Number.isFinite(rawRate) && rawRate >= 0.25 && rawRate <= 4 ? rawRate : 1,
+            sessionStartedAt: sessionStarted,
+            startedAt: sessionStarted,
+            syncedAt: nowIso,
+          };
+        }
+
+        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: {
+            live_status: liveStatus,
+            currently_watching: currentlyWatching,
+            last_active_at: nowIso,
+            ext_last_connected_at: nowIso,
+          },
+        });
+      }
+
+      // Accumulate 100% of direct youtube.com watch history in youtube_activity_logs (ZERO filtering!)
+      if (videoId) {
+        const studyDate = isValidDateKey(body.studyDate)
+          ? body.studyDate
+          : getClientTodayKey(Number(body.tzOffset) || -330);
+        const rawSecDelta = Number(body.secondsDelta ?? 0);
+        const secondsDelta =
+          Number.isFinite(rawSecDelta) && rawSecDelta > 0
+            ? Math.min(1800, Math.round(rawSecDelta))
+            : 0;
+        const rawDur = Number(body.durationSeconds);
+        const durationSeconds =
+          Number.isFinite(rawDur) && rawDur > 0 ? Math.min(86_400, Math.round(rawDur)) : null;
+
+        const existingRows = await supabaseRest<YouTubeActivityLogRow[]>(
+          `youtube_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&video_id=eq.${encodeURIComponent(videoId)}&select=id,seconds_watched,minutes_watched,duration_seconds&limit=1`
+        );
+        const existingLog = existingRows[0];
+
+        if (existingLog) {
+          const prevSecs = Math.max(existingLog.seconds_watched ?? 0, (existingLog.minutes_watched ?? 0) * 60);
+          const nextSecs = prevSecs + secondsDelta;
+          const nextMins = secondsToDisplayMinutes(nextSecs, existingLog.minutes_watched ?? 0);
+
+          await supabaseRest(`youtube_activity_logs?id=eq.${encodeURIComponent(existingLog.id)}`, {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: {
+              title: effectiveTitle,
+              channel_name: effectiveChannel,
+              thumbnail_url: thumbFallback,
+              url: safeUrl,
+              is_short: isShort,
+              classification: effectiveClassification,
+              youtube_category_id: cls?.youtubeCategoryId ?? null,
+              youtube_category_name: effectiveCategoryName,
+              classification_reason: effectiveReason,
+              seconds_watched: nextSecs,
+              minutes_watched: nextMins,
+              duration_seconds: durationSeconds ?? existingLog.duration_seconds,
+              last_watched_at: nowIso,
+            },
+          });
+        } else {
+          const nextMins = secondsToDisplayMinutes(secondsDelta, 0);
+          await supabaseRest('youtube_activity_logs', {
+            method: 'POST',
+            prefer: 'return=minimal',
+            body: {
+              profile_id: profile.id,
+              study_date: studyDate,
+              video_id: videoId,
+              title: effectiveTitle,
+              channel_name: effectiveChannel,
+              thumbnail_url: thumbFallback,
+              url: safeUrl,
+              is_short: isShort,
+              classification: effectiveClassification,
+              youtube_category_id: cls?.youtubeCategoryId ?? null,
+              youtube_category_name: effectiveCategoryName,
+              classification_reason: effectiveReason,
+              seconds_watched: secondsDelta,
+              minutes_watched: nextMins,
+              duration_seconds: durationSeconds,
+              started_at: nowIso,
+              last_watched_at: nowIso,
+            },
+          });
+        }
+      }
+
+      res.status(200).json({
+        ok: true,
+        serverNow: nowIso,
+        classification: effectiveClassification,
+        youtubeCategoryName: effectiveCategoryName,
+        classificationReason: effectiveReason,
+      });
+      return;
+    }
+
     // ── POST ?action=unlock ───────────────────────────────────────────────────
     if (action === 'unlock') {
       if (method !== 'POST') {
@@ -1324,7 +1713,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
       const tzRaw = Number(readQuery(req, 'tzOffset'));
       const todayKey = getClientTodayKey(Number.isFinite(tzRaw) ? tzRaw : -330);
-      const [todayLogs, todayActivity] = await Promise.all([
+      const [todayLogs, todayActivity, todayYtLogs] = await Promise.all([
         supabaseRest<
           Array<{
             id: string;
@@ -1339,15 +1728,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         supabaseRest<Array<Pick<DailyActivityLogRow, 'minutes_watched' | 'lessons_completed'>>>(
           `daily_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${todayKey}&select=minutes_watched,lessons_completed&limit=1`
         ),
+        supabaseRest<
+          Array<Pick<YouTubeActivityLogRow, 'classification' | 'seconds_watched' | 'minutes_watched' | 'is_short' | 'last_watched_at'>>
+        >(
+          `youtube_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${todayKey}&select=classification,seconds_watched,minutes_watched,is_short,last_watched_at`
+        ),
       ]);
 
-      let lecSecondsToday = 0;
+      let hubSecondsToday = 0;
       let lecMinutesToday = 0;
       let lecCompletedToday = 0;
       let latestLogUpdatedAt: string | null = null;
       for (const row of todayLogs) {
         const secs = Math.max(row.seconds_watched ?? 0, (row.minutes_watched ?? 0) * 60);
-        lecSecondsToday += secs;
+        hubSecondsToday += secs;
         lecMinutesToday += row.minutes_watched ?? 0;
         if (row.completed) lecCompletedToday += 1;
         if (!latestLogUpdatedAt || row.last_watched_at > latestLogUpdatedAt) {
@@ -1355,14 +1749,33 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         }
       }
 
+      let ytStudySecondsToday = 0;
+      let ytDistractionSecondsToday = 0;
+      let ytShortsCountToday = 0;
+      for (const ytRow of todayYtLogs) {
+        const secs = Math.max(ytRow.seconds_watched ?? 0, (ytRow.minutes_watched ?? 0) * 60);
+        if (ytRow.classification === 'study') {
+          ytStudySecondsToday += secs;
+        } else {
+          ytDistractionSecondsToday += secs;
+          if (ytRow.is_short || ytRow.classification === 'shorts') ytShortsCountToday += 1;
+        }
+        if (!latestLogUpdatedAt || ytRow.last_watched_at > latestLogUpdatedAt) {
+          latestLogUpdatedAt = ytRow.last_watched_at;
+        }
+      }
+
       const backToday = todayActivity[0];
-      const totalSecondsToday = Math.max(
-        lecSecondsToday,
+      const totalStudySecondsToday = Math.max(
+        hubSecondsToday + ytStudySecondsToday,
         (backToday?.minutes_watched ?? 0) * 60
       );
       const totalMinutesToday = secondsToDisplayMinutes(
-        totalSecondsToday,
-        Math.max(lecMinutesToday, backToday?.minutes_watched ?? 0)
+        totalStudySecondsToday,
+        Math.max(
+          lecMinutesToday + Math.round(ytStudySecondsToday / 60),
+          backToday?.minutes_watched ?? 0
+        )
       );
       const completedCountToday = Math.max(lecCompletedToday, backToday?.lessons_completed ?? 0);
       const lecturesCountToday = Math.max(todayLogs.length, completedCountToday);
@@ -1374,9 +1787,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         effectiveStatus,
         currentlyWatching: buildSafeCurrentlyWatching(profile, effectiveStatus, showTitles),
         lastActiveAt: profile.last_active_at,
+        extLastConnectedAt: profile.ext_last_connected_at ?? null,
         currentStreak: profile.current_streak,
         longestStreak: profile.longest_streak,
-        totalSecondsToday,
+        totalSecondsToday: totalStudySecondsToday,
+        totalStudySecondsToday,
+        hubSecondsToday,
+        ytStudySecondsToday,
+        ytDistractionSecondsToday,
+        ytShortsCountToday,
         totalMinutesToday,
         lecturesCountToday,
         completedCountToday,
@@ -1437,7 +1856,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const heatmapStart = shiftDateKey(windowInfo.todayKey, -139);
       const queryStart = heatmapStart < windowInfo.trendStart ? heatmapStart : windowInfo.trendStart;
 
-      const [allLogs, allDailyActivity, allQuizzes, snapshots] = await Promise.all([
+      const [allLogs, allDailyActivity, allYtLogs, allQuizzes, snapshots] = await Promise.all([
         supabaseRest<LectureLogRow[]>(
           `lecture_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=gte.${queryStart}&select=*&order=last_watched_at.desc`
         ),
@@ -1445,6 +1864,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           Array<Pick<DailyActivityLogRow, 'study_date' | 'minutes_watched' | 'lessons_completed'>>
         >(
           `daily_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=gte.${queryStart}&select=study_date,minutes_watched,lessons_completed`
+        ),
+        supabaseRest<YouTubeActivityLogRow[]>(
+          `youtube_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=gte.${queryStart}&select=*&order=last_watched_at.desc`
         ),
         supabaseRest<QuizLogRow[]>(
           `quiz_logs?profile_id=eq.${encodeURIComponent(profile.id)}&select=*&order=study_date.desc,created_at.desc&limit=100`
@@ -1457,11 +1879,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const showTitles = access.isOwner || profile.share_lecture_titles;
       const effectiveLiveStatus = getEffectiveLiveStatus(profile);
 
-      // Aggregate lecture_logs per date first, then merge with daily_activity_logs via MAX (zero double-counting!)
+      // Aggregate lecture_logs (My Learning Hub) and youtube_activity_logs (Study only for official study hours!)
       const heatmap: Record<string, { minutes: number; lectures: number; completed: number }> = {};
       const lectureAggByDate = new Map<
         string,
         { seconds: number; minutes: number; lectures: number; completed: number }
+      >();
+      const ytStudySecondsByDate = new Map<string, number>();
+      const ytDailyMap = new Map<
+        string,
+        { studySeconds: number; entertainmentSeconds: number; shortsSeconds: number }
       >();
       const dailyBackfillByDate = new Map<
         string,
@@ -1486,6 +1913,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         lastWatchedAt: string;
       }> = [];
 
+      let rangeHubSeconds = 0;
+
       for (const row of allLogs) {
         const rowSecs = Math.max(row.seconds_watched ?? 0, (row.minutes_watched ?? 0) * 60);
         const rowMins = secondsToDisplayMinutes(rowSecs, row.minutes_watched ?? 0);
@@ -1502,6 +1931,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         lectureAggByDate.set(row.study_date, agg);
 
         if (row.study_date >= windowInfo.startDate && row.study_date <= windowInfo.endDate) {
+          rangeHubSeconds += rowSecs;
           const subj = row.subject_name?.trim() || 'General';
           const prevSubj = subjectMap.get(subj) ?? { minutes: 0, lectures: 0, completed: 0 };
           prevSubj.minutes += rowMins;
@@ -1528,6 +1958,101 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         }
       }
 
+      // Dedicated YouTube.com activity aggregation (ZERO filtering — 100% logged!)
+      let ytTotalSeconds = 0;
+      let ytStudySeconds = 0;
+      let ytEntertainmentSeconds = 0;
+      let ytShortsSeconds = 0;
+      let ytTotalVideos = 0;
+      let ytStudyVideos = 0;
+      let ytEntertainmentVideos = 0;
+      let ytShortsCount = 0;
+
+      const filteredYtLogs: Array<{
+        id: string;
+        studyDate: string;
+        videoId: string | null;
+        title: string;
+        channelName: string | null;
+        thumbnailUrl: string | null;
+        url: string | null;
+        isShort: boolean;
+        classification: 'study' | 'entertainment' | 'shorts';
+        youtubeCategoryName: string | null;
+        classificationReason: string | null;
+        secondsWatched: number;
+        minutesWatched: number;
+        durationSeconds: number | null;
+        startedAt: string;
+        lastWatchedAt: string;
+      }> = [];
+
+      for (const ytRow of allYtLogs) {
+        const secs = Math.max(ytRow.seconds_watched ?? 0, (ytRow.minutes_watched ?? 0) * 60);
+        const mins = secondsToDisplayMinutes(secs, ytRow.minutes_watched ?? 0);
+
+        const dayBucket = ytDailyMap.get(ytRow.study_date) ?? {
+          studySeconds: 0,
+          entertainmentSeconds: 0,
+          shortsSeconds: 0,
+        };
+        if (ytRow.classification === 'study') {
+          dayBucket.studySeconds += secs;
+          ytStudySecondsByDate.set(
+            ytRow.study_date,
+            (ytStudySecondsByDate.get(ytRow.study_date) ?? 0) + secs
+          );
+        } else if (ytRow.classification === 'shorts' || ytRow.is_short) {
+          dayBucket.shortsSeconds += secs;
+        } else {
+          dayBucket.entertainmentSeconds += secs;
+        }
+        ytDailyMap.set(ytRow.study_date, dayBucket);
+
+        if (ytRow.study_date >= windowInfo.startDate && ytRow.study_date <= windowInfo.endDate) {
+          ytTotalSeconds += secs;
+          ytTotalVideos += 1;
+          if (ytRow.classification === 'study') {
+            ytStudySeconds += secs;
+            ytStudyVideos += 1;
+            const subj = ytRow.youtube_category_name?.trim() || 'YouTube Study';
+            const prevSubj = subjectMap.get(subj) ?? { minutes: 0, lectures: 0, completed: 0 };
+            prevSubj.minutes += mins;
+            prevSubj.lectures += 1;
+            subjectMap.set(subj, prevSubj);
+          } else if (ytRow.classification === 'shorts' || ytRow.is_short) {
+            ytShortsSeconds += secs;
+            ytShortsCount += 1;
+          } else {
+            ytEntertainmentSeconds += secs;
+            ytEntertainmentVideos += 1;
+          }
+
+          filteredYtLogs.push({
+            id: ytRow.id,
+            studyDate: ytRow.study_date,
+            videoId: showTitles ? ytRow.video_id : null,
+            title: showTitles
+              ? ytRow.title
+              : ytRow.is_short || ytRow.classification === 'shorts'
+                ? 'YouTube Short'
+                : 'YouTube Video',
+            channelName: showTitles ? ytRow.channel_name : null,
+            thumbnailUrl: showTitles ? ytRow.thumbnail_url : null,
+            url: showTitles ? ytRow.url : null,
+            isShort: Boolean(ytRow.is_short || ytRow.classification === 'shorts'),
+            classification: ytRow.classification,
+            youtubeCategoryName: ytRow.youtube_category_name,
+            classificationReason: ytRow.classification_reason,
+            secondsWatched: secs,
+            minutesWatched: mins,
+            durationSeconds: ytRow.duration_seconds,
+            startedAt: ytRow.started_at,
+            lastWatchedAt: ytRow.last_watched_at,
+          });
+        }
+      }
+
       for (const back of allDailyActivity) {
         dailyBackfillByDate.set(back.study_date, {
           minutes: back.minutes_watched ?? 0,
@@ -1537,6 +2062,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
       const allDates = new Set<string>([
         ...lectureAggByDate.keys(),
+        ...ytStudySecondsByDate.keys(),
         ...dailyBackfillByDate.keys(),
       ]);
 
@@ -1549,11 +2075,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
       for (const dateKey of allDates) {
         const lec = lectureAggByDate.get(dateKey);
+        const ytStudySecs = ytStudySecondsByDate.get(dateKey) ?? 0;
         const back = dailyBackfillByDate.get(dateKey);
-        const effectiveSeconds = Math.max(lec?.seconds ?? 0, (back?.minutes ?? 0) * 60);
+        const effectiveSeconds = Math.max(
+          (lec?.seconds ?? 0) + ytStudySecs,
+          (back?.minutes ?? 0) * 60
+        );
         const effectiveMinutes = secondsToDisplayMinutes(
           effectiveSeconds,
-          Math.max(lec?.minutes ?? 0, back?.minutes ?? 0)
+          Math.max((lec?.minutes ?? 0) + Math.round(ytStudySecs / 60), back?.minutes ?? 0)
         );
         const effectiveCompleted = Math.max(lec?.completed ?? 0, back?.completed ?? 0);
         const effectiveLectures = Math.max(lec?.lectures ?? 0, effectiveCompleted);
@@ -1588,6 +2118,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         lectures: number;
         completed: number;
       }> = [];
+      const ytDailyBreakdown: Array<{
+        date: string;
+        studyMinutes: number;
+        entertainmentMinutes: number;
+        shortsMinutes: number;
+      }> = [];
       let cursor = windowInfo.trendStart;
       let guard = 0;
       while (cursor <= trendEnd && guard < 60) {
@@ -1597,6 +2133,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           minutes: entry.minutes,
           lectures: entry.lectures,
           completed: entry.completed,
+        });
+        const ytBucket = ytDailyMap.get(cursor);
+        ytDailyBreakdown.push({
+          date: cursor,
+          studyMinutes: ytBucket ? secondsToDisplayMinutes(ytBucket.studySeconds, 0) : 0,
+          entertainmentMinutes: ytBucket ? secondsToDisplayMinutes(ytBucket.entertainmentSeconds, 0) : 0,
+          shortsMinutes: ytBucket ? secondsToDisplayMinutes(ytBucket.shortsSeconds, 0) : 0,
         });
         cursor = shiftDateKey(cursor, 1);
         guard += 1;
@@ -1674,11 +2217,32 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           lecturesCompleted: rangeCompleted,
           currentStreak: profile.current_streak,
           longestStreak: profile.longest_streak,
+          studyBreakdown: {
+            hubSeconds: rangeHubSeconds,
+            youtubeStudySeconds: ytStudySeconds,
+            totalStudySeconds: rangeSeconds,
+          },
         },
         subjectBreakdown,
         dailyTrend,
         heatmap,
         lectureLogs: filteredLogs,
+        youtubeActivity: {
+          extConnected: Boolean(profile.ext_token_hash),
+          extLastConnectedAt: profile.ext_last_connected_at ?? null,
+          summary: {
+            totalSeconds: ytTotalSeconds,
+            studySeconds: ytStudySeconds,
+            entertainmentSeconds: ytEntertainmentSeconds,
+            shortsSeconds: ytShortsSeconds,
+            totalVideos: ytTotalVideos,
+            studyVideos: ytStudyVideos,
+            entertainmentVideos: ytEntertainmentVideos,
+            shortsCount: ytShortsCount,
+          },
+          dailyBreakdown: ytDailyBreakdown,
+          logs: filteredYtLogs,
+        },
         quizLogs: allQuizzes.map((q) => ({
           id: q.id,
           studyDate: q.study_date,

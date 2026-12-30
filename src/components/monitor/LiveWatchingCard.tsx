@@ -1,5 +1,14 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { ExternalLink, Pause, Play, Radio } from 'lucide-react';
+import {
+  AlertTriangle,
+  ExternalLink,
+  Film,
+  GraduationCap,
+  Pause,
+  Play,
+  Radio,
+  Tv,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { CurrentlyWatchingInfo, LiveStatus } from '../../services/monitorService';
 import { formatStudyMinutes, formatTimestamp } from '../../utils/format';
@@ -13,6 +22,18 @@ interface LiveWatchingCardProps {
 export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCardProps) {
   const isWatching = status === 'watching' && watching.isPlaying !== false;
   const isPaused = status === 'paused' || (status === 'watching' && watching.isPlaying === false);
+
+  const isYouTubeCom = watching.source === 'youtube_com';
+  const isShort = Boolean(watching.isShort || watching.classification === 'shorts');
+  const classification =
+    watching.classification === 'shorts' ||
+    watching.classification === 'entertainment' ||
+    watching.classification === 'study'
+      ? watching.classification
+      : isShort
+        ? 'shorts'
+        : 'study';
+  const isDistraction = isYouTubeCom && (classification === 'entertainment' || classification === 'shorts');
 
   const duration =
     typeof watching.durationSeconds === 'number' && watching.durationSeconds > 0
@@ -88,26 +109,32 @@ export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCa
   );
 
   const ytUrl = watching.videoId
-    ? `https://www.youtube.com/watch?v=${encodeURIComponent(watching.videoId)}&t=${Math.floor(livePos)}s`
-    : null;
+    ? isShort
+      ? `https://www.youtube.com/shorts/${encodeURIComponent(watching.videoId)}`
+      : `https://www.youtube.com/watch?v=${encodeURIComponent(watching.videoId)}&t=${Math.floor(livePos)}s`
+    : watching.url || null;
 
   const thumbUrl =
     watching.thumbnailUrl ||
     (watching.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(watching.videoId)}/hqdefault.jpg` : null);
 
+  const cardSurfaceClass = isDistraction
+    ? classification === 'shorts'
+      ? 'border-rose-500/45 bg-rose-500/[0.06] dark:bg-rose-500/[0.08]'
+      : 'border-amber-500/45 bg-amber-500/[0.06] dark:bg-amber-500/[0.08]'
+    : isWatching
+      ? 'border-red-500/35 bg-red-500/[0.04] dark:bg-red-500/[0.06]'
+      : 'border-amber-500/35 bg-amber-500/[0.04] dark:bg-amber-500/[0.05]';
+
   return (
     <AnimatePresence mode="wait">
       <motion.div
-        key={watching.videoId || watching.title}
+        key={`${watching.source ?? 'hub'}:${watching.videoId || watching.title}`}
         initial={{ opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
         exit={{ opacity: 0, y: -4 }}
         transition={{ duration: 0.2 }}
-        className={`rounded-2xl border p-3.5 sm:p-4 transition-colors ${
-          isWatching
-            ? 'border-red-500/35 bg-red-500/[0.04] dark:bg-red-500/[0.06]'
-            : 'border-amber-500/35 bg-amber-500/[0.04] dark:bg-amber-500/[0.05]'
-        }`}
+        className={`rounded-2xl border p-3.5 sm:p-4 transition-colors ${cardSurfaceClass}`}
       >
         <div className="flex flex-col gap-4 md:flex-row md:items-center">
           {/* 16:9 Thumbnail + LIVE Overlay + Live Red Progress Bar */}
@@ -140,6 +167,11 @@ export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCa
                   PAUSED
                 </span>
               )}
+              {isShort && (
+                <span className="rounded-md bg-rose-600/90 px-1.5 py-0.5 text-[10px] font-bold text-white uppercase">
+                  Short
+                </span>
+              )}
               {playbackRate !== 1 && (
                 <span className="font-mono-stats rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold text-white">
                   {playbackRate}x
@@ -153,12 +185,18 @@ export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCa
               {duration ? ` / ${formatTimestamp(duration)}` : ''}
             </span>
 
-            {/* Bottom Edge Live YouTube Progress Bar */}
+            {/* Bottom Edge Live Progress Bar */}
             {duration && (
               <div className="absolute inset-x-0 bottom-0 h-1 bg-white/25">
                 <div
                   className={`h-full transition-[width] duration-700 ease-linear ${
-                    isWatching ? 'bg-red-500' : 'bg-amber-400'
+                    isWatching
+                      ? isDistraction
+                        ? classification === 'shorts'
+                          ? 'bg-rose-500'
+                          : 'bg-amber-500'
+                        : 'bg-red-500'
+                      : 'bg-amber-400'
                   }`}
                   style={{ width: `${progressPct}%` }}
                 />
@@ -166,7 +204,7 @@ export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCa
             )}
           </div>
 
-          {/* Right: Lecture Metadata + Live Metrics Strip */}
+          {/* Right: Metadata + Source & Accountability Badges + Live Ticker */}
           <div className="flex flex-1 flex-col justify-between gap-3 min-w-0">
             <div className="space-y-2 min-w-0">
               <div className="flex flex-wrap items-center gap-2">
@@ -180,6 +218,48 @@ export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCa
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-amber-600 dark:text-amber-400 uppercase">
                     <Pause className="h-3 w-3" />
                     {isPaused ? 'Paused' : 'Idle'}
+                  </span>
+                )}
+
+                {/* Source Pill */}
+                {isYouTubeCom ? (
+                  <span
+                    className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold"
+                    style={{
+                      borderColor: 'var(--border-strong)',
+                      backgroundColor: 'var(--bg-surface)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <Tv className="h-3 w-3 text-red-500" />
+                    On YouTube.com
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-rose-500">
+                    <GraduationCap className="h-3 w-3" />
+                    On My Learning Hub
+                  </span>
+                )}
+
+                {/* Accountability Classification Pill for YouTube.com */}
+                {isYouTubeCom && classification === 'study' && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-0.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                    <GraduationCap className="h-3 w-3" />
+                    Study{watching.youtubeCategoryName ? ` • ${watching.youtubeCategoryName}` : ''}
+                  </span>
+                )}
+
+                {isYouTubeCom && classification === 'entertainment' && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                    <AlertTriangle className="h-3 w-3" />
+                    Entertainment • YouTube.com
+                  </span>
+                )}
+
+                {isYouTubeCom && classification === 'shorts' && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/45 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-bold text-rose-500">
+                    <Film className="h-3 w-3" />
+                    YouTube Short
                   </span>
                 )}
 
@@ -249,7 +329,17 @@ export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCa
                   {duration && (
                     <>
                       <span style={{ color: 'var(--text-muted)' }}>/ {formatTimestamp(duration)}</span>
-                      <span className={`font-semibold ${isWatching ? 'text-red-500' : 'text-amber-500'}`}>
+                      <span
+                        className={`font-semibold ${
+                          isWatching
+                            ? isDistraction
+                              ? classification === 'shorts'
+                                ? 'text-rose-500'
+                                : 'text-amber-500'
+                              : 'text-red-500'
+                            : 'text-amber-500'
+                        }`}
+                      >
                         ({Math.round(progressPct)}%)
                       </span>
                     </>
@@ -263,7 +353,7 @@ export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCa
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 hover:underline"
                   >
-                    Open at {formatTimestamp(livePos)}
+                    {isShort ? 'Open Short' : `Open at ${formatTimestamp(livePos)}`}
                     <ExternalLink className="h-3 w-3" />
                   </a>
                 )}
@@ -276,7 +366,13 @@ export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCa
                 >
                   <div
                     className={`h-full rounded-full transition-[width] duration-700 ease-linear ${
-                      isWatching ? 'bg-red-500' : 'bg-amber-400'
+                      isWatching
+                        ? isDistraction
+                          ? classification === 'shorts'
+                            ? 'bg-rose-500'
+                            : 'bg-amber-500'
+                          : 'bg-red-500'
+                        : 'bg-amber-400'
                     }`}
                     style={{ width: `${progressPct}%` }}
                   />
