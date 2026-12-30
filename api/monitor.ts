@@ -42,9 +42,10 @@ import {
 } from './_lib/monitor/validation.js';
 import { hasDisallowedExplicitOrigin, sendJsonError } from './_lib/security.js';
 
-const LIVE_STALE_MS = 12 * 60 * 1000;
-const VIEWER_SYNC_COOLDOWN_MS = 30 * 60 * 1000;
-const OWNER_SYNC_COOLDOWN_MS = 2 * 60 * 1000;
+const LIVE_STALE_MS = 90 * 1000; // 90s auto-stale safety so ghost LIVE badges never stick
+const AUTO_SYNC_STALE_MS = 15 * 60 * 1000; // 15m auto-sync threshold on profile open
+const VIEWER_SYNC_COOLDOWN_MS = 5 * 60 * 1000; // 5m viewer manual sync cooldown
+const OWNER_SYNC_COOLDOWN_MS = 2 * 60 * 1000; // 2m owner manual sync cooldown
 
 function readQuery(req: VercelRequest, name: string): string {
   const raw = req.query[name];
@@ -71,11 +72,83 @@ function parseJsonBody(req: VercelRequest): Record<string, unknown> {
 }
 
 function getEffectiveLiveStatus(profile: MonitoredProfileRow): LiveStatus {
-  if (profile.live_status !== 'watching') return profile.live_status;
+  if (profile.live_status === 'offline' || profile.live_status === 'idle') {
+    return profile.live_status;
+  }
   if (!profile.last_active_at) return 'offline';
   const lastMs = Date.parse(profile.last_active_at);
   if (Number.isNaN(lastMs) || Date.now() - lastMs > LIVE_STALE_MS) return 'offline';
-  return 'watching';
+  if (profile.live_status === 'watching' && profile.currently_watching?.isPlaying === false) {
+    return 'paused';
+  }
+  return profile.live_status;
+}
+
+function buildSafeCurrentlyWatching(
+  profile: MonitoredProfileRow,
+  effectiveStatus: LiveStatus,
+  showTitles: boolean
+): CurrentlyWatchingPayload | null {
+  const cw = profile.currently_watching;
+  if ((effectiveStatus !== 'watching' && effectiveStatus !== 'paused') || !cw) {
+    return null;
+  }
+  const positionSeconds =
+    typeof cw.positionSeconds === 'number' && Number.isFinite(cw.positionSeconds) && cw.positionSeconds >= 0
+      ? cw.positionSeconds
+      : 0;
+  const durationSeconds =
+    typeof cw.durationSeconds === 'number' && Number.isFinite(cw.durationSeconds) && cw.durationSeconds > 0
+      ? cw.durationSeconds
+      : null;
+  const playbackRate =
+    typeof cw.playbackRate === 'number' && Number.isFinite(cw.playbackRate) && cw.playbackRate >= 0.25 && cw.playbackRate <= 4
+      ? cw.playbackRate
+      : 1;
+  const isPlaying = effectiveStatus === 'watching' && cw.isPlaying !== false;
+  const sessionStartedAt = cw.sessionStartedAt || cw.startedAt || profile.last_active_at || new Date().toISOString();
+  const syncedAt = cw.syncedAt || profile.last_active_at || new Date().toISOString();
+
+  if (!showTitles) {
+    return {
+      videoId: '',
+      title: 'Study Session in Progress',
+      channelName: null,
+      subjectName: cw.subjectName ?? null,
+      playlistTitle: null,
+      thumbnailUrl: null,
+      positionSeconds,
+      durationSeconds,
+      isPlaying,
+      playbackRate,
+      sessionStartedAt,
+      startedAt: sessionStartedAt,
+      syncedAt,
+    };
+  }
+
+  return {
+    videoId: cw.videoId,
+    title: cw.title,
+    channelName: cw.channelName ?? null,
+    subjectName: cw.subjectName ?? null,
+    playlistTitle: cw.playlistTitle ?? null,
+    thumbnailUrl:
+      cw.thumbnailUrl ||
+      (cw.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(cw.videoId)}/hqdefault.jpg` : null),
+    positionSeconds,
+    durationSeconds,
+    isPlaying,
+    playbackRate,
+    sessionStartedAt,
+    startedAt: sessionStartedAt,
+    syncedAt,
+  };
+}
+
+function secondsToDisplayMinutes(seconds: number, existingMinutes = 0): number {
+  const fromSeconds = seconds >= 30 ? Math.max(1, Math.round(seconds / 60)) : 0;
+  return Math.max(existingMinutes, fromSeconds);
 }
 
 function sanitizeOwnerProfile(profile: MonitoredProfileRow) {
@@ -285,7 +358,8 @@ function resolveDateWindow(
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
-  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  res.setHeader('Pragma', 'no-cache');
   res.setHeader('Vary', 'Origin, Cookie, Authorization');
 
   if (hasDisallowedExplicitOrigin(req)) {
@@ -338,6 +412,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
       res.status(200).json({
         isAllowed,
+        githubTokenEnabled: Boolean(process.env.GITHUB_TOKEN?.trim()),
         profile: profile ? sanitizeOwnerProfile(profile) : null,
         viewers: viewers.map(sanitizeViewerRow),
         sharedWithMe,
@@ -620,81 +695,125 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const body = parseJsonBody(req);
       const rawStatus = body.liveStatus;
       const liveStatus: LiveStatus =
-        rawStatus === 'watching' || rawStatus === 'idle' || rawStatus === 'offline'
+        rawStatus === 'watching' ||
+        rawStatus === 'paused' ||
+        rawStatus === 'idle' ||
+        rawStatus === 'offline'
           ? rawStatus
           : 'watching';
 
-      let currentlyWatching: CurrentlyWatchingPayload | null = null;
-      if (liveStatus === 'watching' && body.currentlyWatching && typeof body.currentlyWatching === 'object') {
-        const cw = body.currentlyWatching as Record<string, unknown>;
-        const videoId = sanitizeText(cw.videoId, 64);
-        const title = sanitizeText(cw.title, 240);
-        if (videoId && title) {
-          currentlyWatching = {
-            videoId,
-            title,
-            channelName: sanitizeText(cw.channelName, 120),
-            subjectName: sanitizeText(cw.subjectName, 80),
-            playlistTitle: sanitizeText(cw.playlistTitle, 160),
-            thumbnailUrl: sanitizeHttpUrl(cw.thumbnailUrl),
-            startedAt:
-              typeof cw.startedAt === 'string' && !Number.isNaN(Date.parse(cw.startedAt))
-                ? cw.startedAt
-                : new Date().toISOString(),
-          };
-        }
-      }
-
       const nowIso = new Date().toISOString();
-      const rawCurStreak = Number(body.currentStreak);
-      const rawMaxStreak = Number(body.longestStreak);
+      const videoId = sanitizeText(body.videoId, 64);
+      const title = sanitizeText(body.title, 240);
 
-      const profilePatch: Record<string, unknown> = {
-        live_status: liveStatus,
-        currently_watching: liveStatus === 'watching' ? currentlyWatching : null,
-        last_active_at: nowIso,
-      };
-      if (Number.isFinite(rawCurStreak) && rawCurStreak >= 0) {
-        profilePatch.current_streak = Math.min(3650, Math.floor(rawCurStreak));
-      }
-      if (Number.isFinite(rawMaxStreak) && rawMaxStreak >= 0) {
-        profilePatch.longest_streak = Math.max(
-          profile.longest_streak,
-          Math.min(3650, Math.floor(rawMaxStreak))
+      // Guard against stale unmount/offline requests from a previously opened video overwriting a newer video!
+      if (
+        (liveStatus === 'offline' || liveStatus === 'idle') &&
+        body.ifVideoIdMatches === true &&
+        videoId &&
+        profile.currently_watching?.videoId &&
+        profile.currently_watching.videoId !== videoId
+      ) {
+        // Still allow lecture_logs accumulation below without wiping current live_status
+      } else {
+        let currentlyWatching: CurrentlyWatchingPayload | null = null;
+        if (
+          (liveStatus === 'watching' || liveStatus === 'paused') &&
+          body.currentlyWatching &&
+          typeof body.currentlyWatching === 'object'
+        ) {
+          const cw = body.currentlyWatching as Record<string, unknown>;
+          const cwVid = sanitizeText(cw.videoId, 64);
+          const cwTitle = sanitizeText(cw.title, 240);
+          if (cwVid && cwTitle) {
+            const rawPos = Number(cw.positionSeconds ?? 0);
+            const rawDur = Number(cw.durationSeconds);
+            const rawRate = Number(cw.playbackRate ?? 1);
+            const sessionStarted =
+              typeof cw.sessionStartedAt === 'string' && !Number.isNaN(Date.parse(cw.sessionStartedAt))
+                ? cw.sessionStartedAt
+                : typeof cw.startedAt === 'string' && !Number.isNaN(Date.parse(cw.startedAt))
+                  ? cw.startedAt
+                  : nowIso;
+            const thumbFallback = `https://i.ytimg.com/vi/${encodeURIComponent(cwVid)}/hqdefault.jpg`;
+
+            currentlyWatching = {
+              videoId: cwVid,
+              title: cwTitle,
+              channelName: sanitizeText(cw.channelName, 120),
+              subjectName: sanitizeText(cw.subjectName, 80),
+              playlistTitle: sanitizeText(cw.playlistTitle, 160),
+              thumbnailUrl: sanitizeHttpUrl(cw.thumbnailUrl) || thumbFallback,
+              positionSeconds:
+                Number.isFinite(rawPos) && rawPos >= 0 ? Math.min(86_400, Math.round(rawPos * 10) / 10) : 0,
+              durationSeconds:
+                Number.isFinite(rawDur) && rawDur > 0 ? Math.min(86_400, Math.round(rawDur)) : null,
+              isPlaying: liveStatus === 'watching' && cw.isPlaying !== false,
+              playbackRate:
+                Number.isFinite(rawRate) && rawRate >= 0.25 && rawRate <= 4 ? rawRate : 1,
+              sessionStartedAt: sessionStarted,
+              startedAt: sessionStarted,
+              syncedAt: nowIso,
+            };
+          }
+        }
+
+        const rawCurStreak = Number(body.currentStreak);
+        const rawMaxStreak = Number(body.longestStreak);
+
+        const profilePatch: Record<string, unknown> = {
+          live_status: liveStatus,
+          currently_watching:
+            liveStatus === 'watching' || liveStatus === 'paused' ? currentlyWatching : null,
+          last_active_at: nowIso,
+        };
+        if (Number.isFinite(rawCurStreak) && rawCurStreak >= 0) {
+          profilePatch.current_streak = Math.min(3650, Math.floor(rawCurStreak));
+        }
+        if (Number.isFinite(rawMaxStreak) && rawMaxStreak >= 0) {
+          profilePatch.longest_streak = Math.max(
+            profile.longest_streak,
+            Math.min(3650, Math.floor(rawMaxStreak))
+          );
+        }
+
+        await supabaseRest(
+          `monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`,
+          {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: profilePatch,
+          }
         );
       }
 
-      await supabaseRest(
-        `monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`,
-        {
-          method: 'PATCH',
-          prefer: 'return=minimal',
-          body: profilePatch,
-        }
-      );
-
-      // Optional lecture_logs upsert when videoId is present
-      const videoId = sanitizeText(body.videoId, 64);
-      const title = sanitizeText(body.title, 240);
+      // Optional lecture_logs upsert with exact second-level tracking
       const studyDate = isValidDateKey(body.studyDate)
         ? body.studyDate
         : getClientTodayKey(Number(body.tzOffset) || 0);
 
       if (videoId && title) {
-        const rawDelta = Number(body.minutesDelta ?? 0);
-        const minutesDelta = Number.isFinite(rawDelta)
-          ? Math.max(0, Math.min(30, Math.round(rawDelta)))
-          : 0;
+        const rawSecDelta = Number(body.secondsDelta);
+        const rawMinDelta = Number(body.minutesDelta ?? 0);
+        const secondsDelta = Number.isFinite(rawSecDelta) && rawSecDelta > 0
+          ? Math.min(1800, Math.round(rawSecDelta))
+          : Number.isFinite(rawMinDelta) && rawMinDelta > 0
+            ? Math.min(1800, Math.round(rawMinDelta * 60))
+            : 0;
         const rawDur = Number(body.durationSeconds);
         const durationSeconds =
           Number.isFinite(rawDur) && rawDur > 0 ? Math.min(86_400, Math.round(rawDur)) : null;
 
         const existingRows = await supabaseRest<LectureLogRow[]>(
-          `lecture_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&video_id=eq.${encodeURIComponent(videoId)}&select=id,minutes_watched,completed,duration_seconds&limit=1`
+          `lecture_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&video_id=eq.${encodeURIComponent(videoId)}&select=id,minutes_watched,seconds_watched,completed,duration_seconds&limit=1`
         );
         const existingLog = existingRows[0];
+        const thumbFallback = `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`;
 
         if (existingLog) {
+          const prevSeconds = Math.max(existingLog.seconds_watched ?? 0, (existingLog.minutes_watched ?? 0) * 60);
+          const nextSeconds = prevSeconds + secondsDelta;
+          const nextMinutes = secondsToDisplayMinutes(nextSeconds, existingLog.minutes_watched ?? 0);
           const nextCompleted =
             body.explicitCompleted === true && typeof body.completed === 'boolean'
               ? body.completed
@@ -710,8 +829,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
                 channel_name: sanitizeText(body.channelName, 120),
                 subject_name: sanitizeText(body.subjectName, 80),
                 playlist_title: sanitizeText(body.playlistTitle, 160),
-                thumbnail_url: sanitizeHttpUrl(body.thumbnailUrl),
-                minutes_watched: existingLog.minutes_watched + minutesDelta,
+                thumbnail_url: sanitizeHttpUrl(body.thumbnailUrl) || thumbFallback,
+                seconds_watched: nextSeconds,
+                minutes_watched: nextMinutes,
                 duration_seconds: durationSeconds ?? existingLog.duration_seconds,
                 completed: nextCompleted,
                 last_watched_at: nowIso,
@@ -719,6 +839,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             }
           );
         } else {
+          const nextMinutes = secondsToDisplayMinutes(secondsDelta, 0);
           await supabaseRest('lecture_logs', {
             method: 'POST',
             prefer: 'return=minimal',
@@ -730,8 +851,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
               channel_name: sanitizeText(body.channelName, 120),
               subject_name: sanitizeText(body.subjectName, 80),
               playlist_title: sanitizeText(body.playlistTitle, 160),
-              thumbnail_url: sanitizeHttpUrl(body.thumbnailUrl),
-              minutes_watched: minutesDelta,
+              thumbnail_url: sanitizeHttpUrl(body.thumbnailUrl) || thumbFallback,
+              seconds_watched: secondsDelta,
+              minutes_watched: nextMinutes,
               duration_seconds: durationSeconds,
               completed: body.completed === true,
               started_at: nowIso,
@@ -741,7 +863,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         }
       }
 
-      res.status(200).json({ ok: true });
+      res.status(200).json({ ok: true, serverNow: nowIso });
       return;
     }
 
@@ -851,6 +973,88 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       return;
     }
 
+    // ── GET ?action=live&handle=... (Ultra-Light Polling Endpoint) ────────────
+    if (action === 'live') {
+      if (method !== 'GET') {
+        res.setHeader('Allow', 'GET');
+        sendJsonError(res, 405, 'METHOD_NOT_ALLOWED', 'Use GET for action=live.');
+        return;
+      }
+
+      const handle = normalizeHandle(readQuery(req, 'handle'));
+      if (!handle) {
+        sendJsonError(res, 400, 'INVALID_HANDLE', 'Invalid profile handle.');
+        return;
+      }
+
+      const profile = await getProfileByHandle(handle);
+      if (!profile) {
+        sendJsonError(res, 404, 'PROFILE_NOT_FOUND', 'Study profile not found.');
+        return;
+      }
+
+      const access = await resolveViewerAccess(req, profile);
+      if (!access.authorized) {
+        res.status(401).json({
+          error: {
+            code: 'LOCKED',
+            message: 'This study profile is private.',
+          },
+          profileMeta: {
+            handle: profile.handle,
+            pinEnabled: profile.pin_enabled && Boolean(profile.pin_hash),
+          },
+        });
+        return;
+      }
+
+      const tzRaw = Number(readQuery(req, 'tzOffset'));
+      const todayKey = getClientTodayKey(Number.isFinite(tzRaw) ? tzRaw : -330);
+      const todayLogs = await supabaseRest<
+        Array<{
+          id: string;
+          seconds_watched: number;
+          minutes_watched: number;
+          completed: boolean;
+          last_watched_at: string;
+        }>
+      >(
+        `lecture_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${todayKey}&select=id,seconds_watched,minutes_watched,completed,last_watched_at`
+      );
+
+      let totalSecondsToday = 0;
+      let totalMinutesToday = 0;
+      let completedCountToday = 0;
+      let latestLogUpdatedAt: string | null = null;
+      for (const row of todayLogs) {
+        const secs = Math.max(row.seconds_watched ?? 0, (row.minutes_watched ?? 0) * 60);
+        totalSecondsToday += secs;
+        totalMinutesToday += row.minutes_watched ?? 0;
+        if (row.completed) completedCountToday += 1;
+        if (!latestLogUpdatedAt || row.last_watched_at > latestLogUpdatedAt) {
+          latestLogUpdatedAt = row.last_watched_at;
+        }
+      }
+
+      const showTitles = access.isOwner || profile.share_lecture_titles;
+      const effectiveStatus = getEffectiveLiveStatus(profile);
+
+      res.status(200).json({
+        effectiveStatus,
+        currentlyWatching: buildSafeCurrentlyWatching(profile, effectiveStatus, showTitles),
+        lastActiveAt: profile.last_active_at,
+        currentStreak: profile.current_streak,
+        longestStreak: profile.longest_streak,
+        totalSecondsToday,
+        totalMinutesToday: Math.max(totalMinutesToday, totalSecondsToday >= 30 ? Math.round(totalSecondsToday / 60) : 0),
+        lecturesCountToday: todayLogs.length,
+        completedCountToday,
+        latestLogUpdatedAt,
+        serverNow: new Date().toISOString(),
+      });
+      return;
+    }
+
     // ── GET ?action=view&handle=... ───────────────────────────────────────────
     if (action === 'view') {
       if (method !== 'GET') {
@@ -922,7 +1126,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const subjectMap = new Map<string, { minutes: number; lectures: number; completed: number }>();
 
       let todayMinutes = 0;
+      let todaySeconds = 0;
       let rangeMinutes = 0;
+      let rangeSeconds = 0;
       let rangeLectures = 0;
       let rangeCompleted = 0;
 
@@ -936,6 +1142,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         playlistTitle: string | null;
         thumbnailUrl: string | null;
         minutesWatched: number;
+        secondsWatched: number;
         durationSeconds: number | null;
         completed: boolean;
         startedAt: string;
@@ -943,24 +1150,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       }> = [];
 
       for (const row of allLogs) {
+        const rowSecs = Math.max(row.seconds_watched ?? 0, (row.minutes_watched ?? 0) * 60);
+        const rowMins = secondsToDisplayMinutes(rowSecs, row.minutes_watched ?? 0);
         const day = heatmap[row.study_date] ?? { minutes: 0, lectures: 0, completed: 0 };
-        day.minutes += row.minutes_watched;
+        day.minutes += rowMins;
         day.lectures += 1;
         if (row.completed) day.completed += 1;
         heatmap[row.study_date] = day;
 
         if (row.study_date === windowInfo.todayKey) {
-          todayMinutes += row.minutes_watched;
+          todayMinutes += rowMins;
+          todaySeconds += rowSecs;
         }
 
         if (row.study_date >= windowInfo.startDate && row.study_date <= windowInfo.endDate) {
-          rangeMinutes += row.minutes_watched;
+          rangeMinutes += rowMins;
+          rangeSeconds += rowSecs;
           rangeLectures += 1;
           if (row.completed) rangeCompleted += 1;
 
           const subj = row.subject_name?.trim() || 'General';
           const prevSubj = subjectMap.get(subj) ?? { minutes: 0, lectures: 0, completed: 0 };
-          prevSubj.minutes += row.minutes_watched;
+          prevSubj.minutes += rowMins;
           prevSubj.lectures += 1;
           if (row.completed) prevSubj.completed += 1;
           subjectMap.set(subj, prevSubj);
@@ -974,7 +1185,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             subjectName: subj,
             playlistTitle: showTitles ? row.playlist_title : null,
             thumbnailUrl: showTitles ? row.thumbnail_url : null,
-            minutesWatched: row.minutes_watched,
+            minutesWatched: rowMins,
+            secondsWatched: rowSecs,
             durationSeconds: row.duration_seconds,
             completed: row.completed,
             startedAt: row.started_at,
@@ -1016,21 +1228,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         .sort((a, b) => b.minutes - a.minutes || b.lectures - a.lectures);
 
       // Mask currentlyWatching title if shareLectureTitles is disabled for viewers
-      const cw = profile.currently_watching;
-      const safeCurrentlyWatching =
-        effectiveLiveStatus === 'watching' && cw
-          ? showTitles
-            ? cw
-            : {
-                videoId: '',
-                title: 'Study Session in Progress',
-                channelName: null,
-                subjectName: cw.subjectName ?? null,
-                playlistTitle: null,
-                thumbnailUrl: null,
-                startedAt: cw.startedAt,
-              }
-          : null;
+      const safeCurrentlyWatching = buildSafeCurrentlyWatching(
+        profile,
+        effectiveLiveStatus,
+        showTitles
+      );
 
       // External coding snapshots strictly gated by configured usernames
       const leetcodeSnap = profile.leetcode_username
@@ -1051,6 +1253,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const goalPercent = goalTarget > 0 ? Math.min(100, Math.round((rangeMinutes / goalTarget) * 100)) : 0;
 
       res.status(200).json({
+        serverNow: new Date().toISOString(),
         access: {
           isOwner: access.isOwner,
           grantType: access.grantType,
@@ -1079,7 +1282,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         },
         kpis: {
           totalMinutes: rangeMinutes,
+          totalSeconds: rangeSeconds,
           todayMinutes,
+          todaySeconds,
           dailyGoalMinutes: profile.daily_goal_minutes,
           goalTargetMinutes: goalTarget,
           goalPercent,
@@ -1173,8 +1378,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const existingSnaps = await supabaseRest<ExternalPlatformSnapshotRow[]>(
         `external_platform_snapshots?profile_id=eq.${encodeURIComponent(profile.id)}&select=*`
       );
-      const cooldownMs =
-        isOwner && body.force === true ? OWNER_SYNC_COOLDOWN_MS : VIEWER_SYNC_COOLDOWN_MS;
+      const isAuto = body.auto === true;
+      const cooldownMs = isAuto
+        ? AUTO_SYNC_STALE_MS
+        : isOwner && body.force === true
+          ? OWNER_SYNC_COOLDOWN_MS
+          : VIEWER_SYNC_COOLDOWN_MS;
+      const tzRaw = Number(body.tzOffset);
+      const tzOffset = Number.isFinite(tzRaw) ? tzRaw : -330;
       const now = Date.now();
       const warnings: string[] = [];
 
@@ -1196,7 +1407,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           tasks.push(
             (async () => {
               try {
-                const fresh = await fetchLeetCodeStats(lcUser);
+                const fresh = await fetchLeetCodeStats(lcUser, tzOffset);
                 const saved = await supabaseRest<ExternalPlatformSnapshotRow[]>(
                   'external_platform_snapshots?on_conflict=profile_id,platform',
                   {
@@ -1215,7 +1426,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
               } catch (err) {
                 leetcodeCached = Boolean(leetcodeSnap);
                 warnings.push(
-                  `LeetCode sync delayed: ${err instanceof Error ? err.message : 'temporarily unavailable'}`
+                  err instanceof Error ? err.message : 'LeetCode is temporarily unavailable.'
                 );
               }
             })()
@@ -1236,7 +1447,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           tasks.push(
             (async () => {
               try {
-                const fresh = await fetchGitHubStats(ghUser);
+                const fresh = await fetchGitHubStats(ghUser, tzOffset);
                 const saved = await supabaseRest<ExternalPlatformSnapshotRow[]>(
                   'external_platform_snapshots?on_conflict=profile_id,platform',
                   {
@@ -1255,7 +1466,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
               } catch (err) {
                 githubCached = Boolean(githubSnap);
                 warnings.push(
-                  `GitHub sync delayed: ${err instanceof Error ? err.message : 'temporarily unavailable'}`
+                  err instanceof Error ? err.message : 'GitHub is temporarily unavailable.'
                 );
               }
             })()

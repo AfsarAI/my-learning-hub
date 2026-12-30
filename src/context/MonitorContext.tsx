@@ -24,6 +24,7 @@ import { useAuth } from './AuthContext';
 interface MonitorContextValue {
   isMonitorBackendReady: boolean;
   isAllowed: boolean;
+  githubTokenEnabled: boolean;
   profile: MonitorOwnerProfile | null;
   viewers: MonitorViewer[];
   sharedWithMe: SharedProfileSummary[];
@@ -44,6 +45,7 @@ export function MonitorProvider({ children }: { children: ReactNode }) {
     Boolean(getCachedRuntimeConfig().providers.monitor)
   );
   const [isAllowed, setIsAllowed] = useState(false);
+  const [githubTokenEnabled, setGithubTokenEnabled] = useState(false);
   const [profile, setProfile] = useState<MonitorOwnerProfile | null>(null);
   const [viewers, setViewers] = useState<MonitorViewer[]>([]);
   const [sharedWithMe, setSharedWithMe] = useState<SharedProfileSummary[]>([]);
@@ -82,6 +84,7 @@ export function MonitorProvider({ children }: { children: ReactNode }) {
     try {
       const me = await fetchMonitorMe(token);
       setIsAllowed(Boolean(me.isAllowed));
+      setGithubTokenEnabled(Boolean(me.githubTokenEnabled));
       setProfile(me.profile);
       setViewers(me.viewers ?? []);
       setSharedWithMe(me.sharedWithMe ?? []);
@@ -123,6 +126,7 @@ export function MonitorProvider({ children }: { children: ReactNode }) {
     () => ({
       isMonitorBackendReady,
       isAllowed,
+      githubTokenEnabled,
       profile,
       viewers,
       sharedWithMe,
@@ -136,6 +140,7 @@ export function MonitorProvider({ children }: { children: ReactNode }) {
     [
       isMonitorBackendReady,
       isAllowed,
+      githubTokenEnabled,
       profile,
       viewers,
       sharedWithMe,

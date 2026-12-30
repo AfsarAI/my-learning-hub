@@ -1,5 +1,5 @@
 import { AlertCircle, ExternalLink } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type MutableRefObject } from 'react';
 import { loadYouTubeIframeApi, type YTPlayerInstance } from '../../utils/youtubeIframeApi';
 import {
   getVideoThumbnailUrl,
@@ -8,6 +8,13 @@ import {
   getYouTubeVideoEmbedUrl,
   getYouTubeVideoUrl,
 } from '../../utils/youtubeUrlParser';
+
+export interface YouTubeLiveSnapshot {
+  positionSeconds: number;
+  durationSeconds?: number;
+  playbackRate: number;
+  isPlaying: boolean;
+}
 
 interface YouTubePlayerProps {
   type: 'video' | 'playlist';
@@ -20,10 +27,18 @@ interface YouTubePlayerProps {
   ambientThumbnailUrl?: string;
   onProgress?: (positionSeconds: number, durationSeconds?: number) => void;
   onEnded?: () => void;
-  onPlaybackStateChange?: (state: 'playing' | 'paused' | 'ended') => void;
+  onPlaybackStateChange?: (
+    state: 'playing' | 'paused' | 'ended',
+    snapshot?: YouTubeLiveSnapshot
+  ) => void;
+  onSeek?: (snapshot: YouTubeLiveSnapshot) => void;
+  snapshotGetterRef?: MutableRefObject<(() => YouTubeLiveSnapshot | null) | null>;
 }
 
 const PROGRESS_POLL_INTERVAL_MS = 10_000;
+const SEEK_CHECK_INTERVAL_MS = 1_500;
+const SEEK_THRESHOLD_SECONDS = 4;
+const SEEK_DEBOUNCE_MS = 850;
 
 export function YouTubePlayer({
   type,
@@ -37,17 +52,21 @@ export function YouTubePlayer({
   onProgress,
   onEnded,
   onPlaybackStateChange,
+  onSeek,
+  snapshotGetterRef,
 }: YouTubePlayerProps) {
   const mountRef = useRef<HTMLDivElement>(null);
   const onProgressRef = useRef(onProgress);
   const onEndedRef = useRef(onEnded);
   const onPlaybackStateChangeRef = useRef(onPlaybackStateChange);
+  const onSeekRef = useRef(onSeek);
   const startSecondsRef = useRef(startSeconds);
   const titleRef = useRef(title);
 
   onProgressRef.current = onProgress;
   onEndedRef.current = onEnded;
   onPlaybackStateChangeRef.current = onPlaybackStateChange;
+  onSeekRef.current = onSeek;
   startSecondsRef.current = startSeconds;
   titleRef.current = title;
 
@@ -58,7 +77,12 @@ export function YouTubePlayer({
     let cancelled = false;
     let player: YTPlayerInstance | null = null;
     let pollTimer: number | null = null;
+    let seekTimer: number | null = null;
+    let seekDebounceTimer: number | null = null;
     let hasStartedPlaying = false;
+    let isCurrentlyPlaying = false;
+    let lastSamplePos: number | null = null;
+    let lastSampleAtMs = 0;
 
     const initialStart = Math.max(0, Math.floor(startSecondsRef.current || 0));
     const origin =
@@ -80,29 +104,84 @@ export function YouTubePlayer({
     iframe.allowFullscreen = true;
     container.appendChild(iframe);
 
+    const readLiveSnapshot = (forcePlaying?: boolean): YouTubeLiveSnapshot | null => {
+      if (!player || typeof player.getCurrentTime !== 'function') return null;
+      try {
+        const currentTime = player.getCurrentTime();
+        if (!Number.isFinite(currentTime) || currentTime < 0) return null;
+        const duration =
+          typeof player.getDuration === 'function' ? player.getDuration() : undefined;
+        const rawRate =
+          typeof player.getPlaybackRate === 'function' ? player.getPlaybackRate() : 1;
+        const playbackRate =
+          Number.isFinite(rawRate) && rawRate >= 0.25 && rawRate <= 4 ? rawRate : 1;
+        return {
+          positionSeconds: Math.round(currentTime * 10) / 10,
+          durationSeconds:
+            duration && Number.isFinite(duration) && duration > 0 ? Math.round(duration) : undefined,
+          playbackRate,
+          isPlaying: forcePlaying !== undefined ? forcePlaying : isCurrentlyPlaying,
+        };
+      } catch {
+        return null;
+      }
+    };
+
+    if (snapshotGetterRef) {
+      snapshotGetterRef.current = () => readLiveSnapshot();
+    }
+
     const stopPolling = () => {
       if (pollTimer !== null) {
         window.clearInterval(pollTimer);
         pollTimer = null;
       }
+      if (seekTimer !== null) {
+        window.clearInterval(seekTimer);
+        seekTimer = null;
+      }
+      if (seekDebounceTimer !== null) {
+        window.clearTimeout(seekDebounceTimer);
+        seekDebounceTimer = null;
+      }
     };
 
     const emitCurrentTime = (forceIfStarted = false) => {
-      if (!player || typeof player.getCurrentTime !== 'function') return;
-      try {
-        const currentTime = player.getCurrentTime();
-        const duration =
-          typeof player.getDuration === 'function' ? player.getDuration() : undefined;
-        if (!Number.isFinite(currentTime)) return;
-        if (currentTime > 1 || (forceIfStarted && hasStartedPlaying)) {
-          onProgressRef.current?.(
-            currentTime,
-            duration && Number.isFinite(duration) && duration > 0 ? duration : undefined
-          );
-        }
-      } catch {
-        // Ignore cross-origin / destroyed player errors
+      const snap = readLiveSnapshot();
+      if (!snap) return;
+      if (snap.positionSeconds > 1 || (forceIfStarted && hasStartedPlaying)) {
+        onProgressRef.current?.(snap.positionSeconds, snap.durationSeconds);
       }
+    };
+
+    const scheduleSeekEmit = (snap: YouTubeLiveSnapshot) => {
+      if (seekDebounceTimer !== null) {
+        window.clearTimeout(seekDebounceTimer);
+      }
+      seekDebounceTimer = window.setTimeout(() => {
+        seekDebounceTimer = null;
+        if (!cancelled) {
+          onSeekRef.current?.(readLiveSnapshot() ?? snap);
+        }
+      }, SEEK_DEBOUNCE_MS);
+    };
+
+    const checkForSeekJump = () => {
+      if (document.visibilityState !== 'visible') return;
+      const snap = readLiveSnapshot();
+      if (!snap) return;
+      const now = Date.now();
+      if (lastSamplePos !== null && lastSampleAtMs > 0) {
+        const elapsedSec = Math.max(0, (now - lastSampleAtMs) / 1000);
+        const expected = isCurrentlyPlaying
+          ? lastSamplePos + elapsedSec * snap.playbackRate
+          : lastSamplePos;
+        if (Math.abs(snap.positionSeconds - expected) > SEEK_THRESHOLD_SECONDS) {
+          scheduleSeekEmit(snap);
+        }
+      }
+      lastSamplePos = snap.positionSeconds;
+      lastSampleAtMs = now;
     };
 
     const handleVisibilityChange = () => {
@@ -137,27 +216,51 @@ export function YouTubePlayer({
                   // Ignore
                 }
               }
+              const snap = readLiveSnapshot(false);
+              if (snap) {
+                lastSamplePos = snap.positionSeconds;
+                lastSampleAtMs = Date.now();
+              }
             },
             onStateChange: (ev) => {
               if (cancelled) return;
               const state = ev.data;
               if (state === playingCode) {
                 hasStartedPlaying = true;
-                onPlaybackStateChangeRef.current?.('playing');
+                isCurrentlyPlaying = true;
+                const snap = readLiveSnapshot(true) ?? undefined;
+                if (snap) {
+                  lastSamplePos = snap.positionSeconds;
+                  lastSampleAtMs = Date.now();
+                }
+                onPlaybackStateChangeRef.current?.('playing', snap);
                 stopPolling();
                 pollTimer = window.setInterval(() => {
                   emitCurrentTime(true);
                 }, PROGRESS_POLL_INTERVAL_MS);
+                seekTimer = window.setInterval(checkForSeekJump, SEEK_CHECK_INTERVAL_MS);
               } else if (state === pausedCode) {
-                onPlaybackStateChangeRef.current?.('paused');
+                isCurrentlyPlaying = false;
+                const snap = readLiveSnapshot(false) ?? undefined;
+                if (snap) {
+                  lastSamplePos = snap.positionSeconds;
+                  lastSampleAtMs = Date.now();
+                }
+                onPlaybackStateChangeRef.current?.('paused', snap);
                 stopPolling();
                 emitCurrentTime(true);
               } else if (state === endedCode) {
-                onPlaybackStateChangeRef.current?.('ended');
+                isCurrentlyPlaying = false;
+                const snap = readLiveSnapshot(false) ?? undefined;
+                onPlaybackStateChangeRef.current?.('ended', snap);
                 stopPolling();
                 onEndedRef.current?.();
               } else {
-                stopPolling();
+                // Buffering / unstarted — keep last known state without clobbering playing
+                if (pollTimer !== null) {
+                  window.clearInterval(pollTimer);
+                  pollTimer = null;
+                }
               }
             },
           },
@@ -172,6 +275,9 @@ export function YouTubePlayer({
       stopPolling();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       emitCurrentTime(true);
+      if (snapshotGetterRef) {
+        snapshotGetterRef.current = null;
+      }
       try {
         player?.destroy?.();
       } catch {
@@ -181,7 +287,7 @@ export function YouTubePlayer({
         container.innerHTML = '';
       }
     };
-  }, [type, externalId, autoplay]);
+  }, [type, externalId, autoplay, snapshotGetterRef]);
 
   if (!externalId) {
     return (

@@ -35,6 +35,7 @@ export function MonitorHubPage() {
   const {
     isMonitorBackendReady,
     isAllowed,
+    githubTokenEnabled,
     profile,
     viewers,
     sharedWithMe,
@@ -586,6 +587,11 @@ export function MonitorHubPage() {
                   />
                 </div>
               </div>
+              {!githubTokenEnabled && githubUsername.trim() && (
+                <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                  Tip: Adding an optional free <code className="font-mono">GITHUB_TOKEN</code> in Vercel Environment Variables unlocks the full 1-year GitHub contribution heatmap.
+                </p>
+              )}
             </div>
 
             <div className="flex justify-end">

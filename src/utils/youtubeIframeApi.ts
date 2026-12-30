@@ -1,6 +1,7 @@
 export interface YTPlayerInstance {
   getCurrentTime?: () => number;
   getDuration?: () => number;
+  getPlaybackRate?: () => number;
   getPlayerState?: () => number;
   seekTo?: (seconds: number, allowSeekAhead: boolean) => void;
   destroy?: () => void;

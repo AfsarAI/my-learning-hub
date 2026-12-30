@@ -1,4 +1,4 @@
-export type LiveStatus = 'watching' | 'idle' | 'offline';
+export type LiveStatus = 'watching' | 'paused' | 'idle' | 'offline';
 
 export interface CurrentlyWatchingPayload {
   videoId: string;
@@ -7,7 +7,13 @@ export interface CurrentlyWatchingPayload {
   subjectName?: string | null;
   playlistTitle?: string | null;
   thumbnailUrl?: string | null;
+  positionSeconds: number;
+  durationSeconds?: number | null;
+  isPlaying: boolean;
+  playbackRate: number;
+  sessionStartedAt: string;
   startedAt: string;
+  syncedAt: string;
 }
 
 export interface MonitoredProfileRow {
@@ -55,6 +61,7 @@ export interface LectureLogRow {
   playlist_title: string | null;
   thumbnail_url: string | null;
   minutes_watched: number;
+  seconds_watched: number;
   duration_seconds: number | null;
   completed: boolean;
   started_at: string;

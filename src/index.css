@@ -176,6 +176,10 @@
     animation: mlh-shimmer 1.5s infinite linear;
   }
 
+  .live-dot-blink {
+    animation: mlh-live-blink 1.25s ease-in-out infinite;
+  }
+
   .no-scrollbar {
     scrollbar-width: none;
     -ms-overflow-style: none;
@@ -195,8 +199,18 @@
   }
 }
 
+@keyframes mlh-live-blink {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .skeleton-shimmer {
+  .skeleton-shimmer,
+  .live-dot-blink {
     animation: none;
   }
 

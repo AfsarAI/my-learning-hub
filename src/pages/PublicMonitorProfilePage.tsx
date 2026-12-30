@@ -23,7 +23,7 @@ import {
   Target,
   TrendingUp,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   Area,
@@ -35,10 +35,12 @@ import {
   YAxis,
 } from 'recharts';
 import { CodingStatsTab } from '../components/monitor/CodingStatsTab';
+import { LiveWatchingCard } from '../components/monitor/LiveWatchingCard';
 import { StudyHeatmap, type ActivityHeatmapDatum } from '../components/monitor/StudyHeatmap';
 import { useAuth } from '../context/AuthContext';
 import { requestGoogleIdentityToken } from '../services/googleAuthService';
 import {
+  fetchMonitorLive,
   fetchMonitorProfileView,
   MonitorApiError,
   syncExternalCodingStats,
@@ -47,6 +49,17 @@ import {
   type MonitorViewResponse,
 } from '../services/monitorService';
 import { formatRelativeTime, formatStudyMinutes, formatTimestamp, getLocalDateKey } from '../utils/format';
+
+function formatWatchDuration(seconds?: number, minutes?: number): string {
+  const s = typeof seconds === 'number' && seconds > 0 ? Math.round(seconds) : (minutes ?? 0) * 60;
+  if (s <= 0) return '0s';
+  if (s < 60) return `${s}s`;
+  if (s < 120) {
+    const rem = s % 60;
+    return rem > 0 ? `1m ${rem}s` : '1m';
+  }
+  return formatStudyMinutes(Math.round(s / 60));
+}
 
 type ReportTab = 'study' | 'coding' | 'quizzes';
 
@@ -147,6 +160,14 @@ export function PublicMonitorProfilePage() {
   // Coding sync state
   const [isSyncingCoding, setIsSyncingCoding] = useState(false);
   const [syncWarnings, setSyncWarnings] = useState<string[]>([]);
+  const autoSyncedHandleRef = useRef<string | null>(null);
+  const lastLiveSigRef = useRef<string>('');
+  const liveStatusRef = useRef<'watching' | 'paused' | 'idle' | 'offline'>('offline');
+  const reportRef = useRef<MonitorViewResponse | null>(null);
+  reportRef.current = report;
+  if (report?.profile.liveStatus) {
+    liveStatusRef.current = report.profile.liveStatus;
+  }
 
   const loadReport = useCallback(
     async (opts?: { silent?: boolean; overrideToken?: string | null }) => {
@@ -156,7 +177,7 @@ export function PublicMonitorProfilePage() {
       }
       if (opts?.silent) {
         setIsRefreshing(true);
-      } else if (!report) {
+      } else if (!reportRef.current) {
         setStatus('loading');
       }
       setErrorMessage(null);
@@ -188,24 +209,206 @@ export function PublicMonitorProfilePage() {
             setStatus('not_found');
             return;
           }
-          setErrorMessage(err.message);
-          setStatus('error');
+          if (!opts?.silent) {
+            setErrorMessage(err.message);
+            setStatus('error');
+          }
           return;
         }
-        setErrorMessage(err instanceof Error ? err.message : 'Unable to load study profile.');
-        setStatus('error');
+        if (!opts?.silent) {
+          setErrorMessage(err instanceof Error ? err.message : 'Unable to load study profile.');
+          setStatus('error');
+        }
       } finally {
         setIsRefreshing(false);
       }
     },
-    [handle, range, selectedDate, viewerToken, authMode, getValidToken, activeTab, report]
+    [handle, range, selectedDate, viewerToken, authMode, getValidToken, activeTab]
   );
 
   // Initial load + reload on handle/range/date change
   useEffect(() => {
+    autoSyncedHandleRef.current = null;
+    lastLiveSigRef.current = '';
     void loadReport({ silent: status === 'unlocked' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handle, range, selectedDate]);
+
+  // Adaptive Smart Background Polling (Tab-Visible Only — ZERO refresh needed!)
+  useEffect(() => {
+    if (status !== 'unlocked' || !handle) return;
+
+    let cancelled = false;
+    let timeoutId: number | null = null;
+    let inFlightAbort: AbortController | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled || document.visibilityState !== 'visible') return;
+      const isLiveOrPaused =
+        liveStatusRef.current === 'watching' || liveStatusRef.current === 'paused';
+      timeoutId = window.setTimeout(() => {
+        void pollOnce();
+      }, isLiveOrPaused ? 3_500 : 14_000);
+    };
+
+    const pollOnce = async () => {
+      if (cancelled || document.visibilityState !== 'visible') return;
+      inFlightAbort?.abort();
+      const controller = new AbortController();
+      inFlightAbort = controller;
+
+      try {
+        const token = viewerToken || (authMode === 'authenticated' ? await getValidToken() : null);
+        const live = await fetchMonitorLive(handle, { token, signal: controller.signal });
+        if (cancelled) return;
+
+        liveStatusRef.current = live.effectiveStatus;
+
+        // Patch live state cleanly without resetting scroll, charts, or active tab
+        setReport((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            serverNow: live.serverNow,
+            profile: {
+              ...prev.profile,
+              liveStatus: live.effectiveStatus,
+              currentlyWatching: live.currentlyWatching,
+              lastActiveAt: live.lastActiveAt,
+              currentStreak: live.currentStreak,
+              longestStreak: live.longestStreak,
+            },
+            kpis: {
+              ...prev.kpis,
+              todayMinutes: Math.max(prev.kpis.todayMinutes, live.totalMinutesToday),
+              todaySeconds: live.totalSecondsToday,
+              currentStreak: live.currentStreak,
+              longestStreak: live.longestStreak,
+            },
+          };
+        });
+
+        // Silently refresh full report (KPIs, Subject Breakdown, Lecture Log) when state changes meaningfully
+        const sig = `${live.currentlyWatching?.videoId ?? ''}|${live.lecturesCountToday}|${live.completedCountToday}|${Math.floor(live.totalSecondsToday / 15)}`;
+        if (lastLiveSigRef.current && sig !== lastLiveSigRef.current) {
+          void loadReport({ silent: true });
+        }
+        lastLiveSigRef.current = sig;
+      } catch {
+        // Silently ignore transient network aborts during polling
+      } finally {
+        scheduleNext();
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        if (timeoutId !== null) window.clearTimeout(timeoutId);
+        void pollOnce();
+      } else {
+        if (timeoutId !== null) {
+          window.clearTimeout(timeoutId);
+          timeoutId = null;
+        }
+        inFlightAbort?.abort();
+      }
+    };
+
+    scheduleNext();
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      cancelled = true;
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      inFlightAbort?.abort();
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [status, handle, viewerToken, authMode, getValidToken, loadReport]);
+
+  const handleSyncCoding = useCallback(
+    async (opts?: { auto?: boolean }) => {
+      const current = reportRef.current;
+      if (!current) return;
+      setIsSyncingCoding(true);
+      if (!opts?.auto) setSyncWarnings([]);
+      try {
+        const token = viewerToken || (authMode === 'authenticated' ? await getValidToken() : null);
+        const res = await syncExternalCodingStats({
+          handle: current.profile.handle,
+          token,
+          force: !opts?.auto && current.access.isOwner,
+          auto: opts?.auto,
+        });
+        setSyncWarnings(res.warnings ?? []);
+        setReport((prev) =>
+          prev
+            ? {
+                ...prev,
+                coding: {
+                  ...prev.coding,
+                  leetcode: res.leetcode ?? prev.coding.leetcode,
+                  github: res.github ?? prev.coding.github,
+                },
+              }
+            : prev
+        );
+      } catch (err) {
+        setSyncWarnings([
+          err instanceof Error ? err.message : 'Could not sync coding stats right now.',
+        ]);
+      } finally {
+        setIsSyncingCoding(false);
+      }
+    },
+    [viewerToken, authMode, getValidToken]
+  );
+
+  // Auto-sync missing or >15m-stale LeetCode/GitHub stats seamlessly on view (no manual click required!)
+  useEffect(() => {
+    if (status !== 'unlocked' || !report || !report.coding.hasCoding) return;
+    if (autoSyncedHandleRef.current === report.profile.handle) return;
+
+    const STALE_MS = 15 * 60 * 1000;
+    const now = Date.now();
+    const lcNeedsSync =
+      Boolean(report.coding.leetcodeUsername) &&
+      (!report.coding.leetcode || now - Date.parse(report.coding.leetcode.syncedAt) > STALE_MS);
+    const ghNeedsSync =
+      Boolean(report.coding.githubUsername) &&
+      (!report.coding.github || now - Date.parse(report.coding.github.syncedAt) > STALE_MS);
+
+    autoSyncedHandleRef.current = report.profile.handle;
+    if (lcNeedsSync || ghNeedsSync) {
+      void handleSyncCoding({ auto: true });
+    }
+  }, [status, report, handleSyncCoding]);
+
+  const studyHeatmapData = useMemo<Record<string, ActivityHeatmapDatum>>(() => {
+    const out: Record<string, ActivityHeatmapDatum> = {};
+    if (!report) return out;
+    for (const [dateKey, entry] of Object.entries(report.heatmap)) {
+      out[dateKey] = {
+        value: entry.minutes,
+        secondary: `${entry.lectures} lecture${entry.lectures === 1 ? '' : 's'} • ${entry.completed} done`,
+      };
+    }
+    return out;
+  }, [report]);
+
+  const trendSeries = useMemo(() => {
+    if (!report) return [];
+    return report.dailyTrend.map((d) => ({
+      date: formatTrendLabel(d.date),
+      minutes: d.minutes,
+      lectures: d.lectures,
+      completed: d.completed,
+    }));
+  }, [report]);
+
+  const maxSubjectMinutes = useMemo(() => {
+    if (!report || report.subjectBreakdown.length === 0) return 1;
+    return Math.max(1, ...report.subjectBreakdown.map((s) => s.minutes));
+  }, [report]);
 
   const handlePinUnlock = async (e: FormEvent) => {
     e.preventDefault();
@@ -243,75 +446,9 @@ export function PublicMonitorProfilePage() {
     }
   };
 
-  const handleSyncCoding = async () => {
-    if (!report) return;
-    setIsSyncingCoding(true);
-    setSyncWarnings([]);
-    try {
-      const token = viewerToken || (authMode === 'authenticated' ? await getValidToken() : null);
-      const res = await syncExternalCodingStats({
-        handle: report.profile.handle,
-        token,
-        force: report.access.isOwner,
-      });
-      setSyncWarnings(res.warnings ?? []);
-      setReport((prev) =>
-        prev
-          ? {
-              ...prev,
-              coding: {
-                ...prev.coding,
-                leetcode: res.leetcode ?? prev.coding.leetcode,
-                github: res.github ?? prev.coding.github,
-              },
-            }
-          : prev
-      );
-    } catch (err) {
-      setSyncWarnings([err instanceof Error ? err.message : 'Could not sync coding stats right now.']);
-    } finally {
-      setIsSyncingCoding(false);
-    }
-  };
-
-  const studyHeatmapData = useMemo<Record<string, ActivityHeatmapDatum>>(() => {
-    const out: Record<string, ActivityHeatmapDatum> = {};
-    if (!report) return out;
-    for (const [dateKey, entry] of Object.entries(report.heatmap)) {
-      out[dateKey] = {
-        value: entry.minutes,
-        secondary: `${entry.lectures} lecture${entry.lectures === 1 ? '' : 's'} • ${entry.completed} done`,
-      };
-    }
-    return out;
-  }, [report]);
-
-  const trendSeries = useMemo(() => {
-    if (!report) return [];
-    return report.dailyTrend.map((d) => ({
-      date: formatTrendLabel(d.date),
-      minutes: d.minutes,
-      lectures: d.lectures,
-      completed: d.completed,
-    }));
-  }, [report]);
-
-  const maxSubjectMinutes = useMemo(() => {
-    if (!report || report.subjectBreakdown.length === 0) return 1;
-    return Math.max(1, ...report.subjectBreakdown.map((s) => s.minutes));
-  }, [report]);
-
   const dailyGoalPct = report
     ? Math.min(100, Math.round((report.kpis.todayMinutes / Math.max(1, report.kpis.dailyGoalMinutes)) * 100))
     : 0;
-
-  const watchingElapsedMin = useMemo(() => {
-    const started = report?.profile.currentlyWatching?.startedAt;
-    if (!started) return 0;
-    const ms = Date.now() - Date.parse(started);
-    if (Number.isNaN(ms) || ms < 0) return 0;
-    return Math.max(1, Math.floor(ms / 60_000));
-  }, [report?.profile.currentlyWatching?.startedAt]);
 
   return (
     <div
@@ -583,17 +720,13 @@ export function PublicMonitorProfilePage() {
                       </p>
                     )}
 
-                    {/* Live Status Pill */}
-                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                      {report.profile.liveStatus === 'watching' && report.profile.currentlyWatching ? (
-                        <span className="inline-flex max-w-full items-center gap-2 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-3 py-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                          <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-                          <span className="truncate">
-                            Studying Now: &ldquo;{report.profile.currentlyWatching.title}&rdquo;
-                            {watchingElapsedMin > 0 ? ` • ${watchingElapsedMin}m in` : ''}
-                          </span>
-                        </span>
-                      ) : (
+                    {/* Offline / Idle Status Pill (Live/Paused expands dedicated card below!) */}
+                    {!(
+                      (report.profile.liveStatus === 'watching' ||
+                        report.profile.liveStatus === 'paused') &&
+                      report.profile.currentlyWatching
+                    ) && (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
                         <span
                           className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium"
                           style={{
@@ -604,11 +737,11 @@ export function PublicMonitorProfilePage() {
                         >
                           <span className="h-2 w-2 shrink-0 rounded-full bg-zinc-400" />
                           {report.profile.lastActiveAt
-                            ? `Last studied ${formatRelativeTime(report.profile.lastActiveAt)}`
-                            : 'No recent study activity yet'}
+                            ? `Offline • Last studied ${formatRelativeTime(report.profile.lastActiveAt)}`
+                            : 'Offline • No recent study activity yet'}
                         </span>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -656,6 +789,17 @@ export function PublicMonitorProfilePage() {
                 )}
               </div>
 
+              {/* Dedicated Broadcast-Grade LIVE / PAUSED Now Watching Card */}
+              {(report.profile.liveStatus === 'watching' ||
+                report.profile.liveStatus === 'paused') &&
+                report.profile.currentlyWatching && (
+                  <LiveWatchingCard
+                    status={report.profile.liveStatus}
+                    watching={report.profile.currentlyWatching}
+                    serverNow={report.serverNow}
+                  />
+                )}
+
               {/* Daily Goal Progress Bar */}
               <div
                 className="space-y-2 border-t pt-4"
@@ -667,7 +811,7 @@ export function PublicMonitorProfilePage() {
                     Today&apos;s Study Goal
                   </span>
                   <span className="font-mono-stats font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    {formatStudyMinutes(report.kpis.todayMinutes)} / {formatStudyMinutes(report.kpis.dailyGoalMinutes)}
+                    {formatWatchDuration(report.kpis.todaySeconds, report.kpis.todayMinutes)} / {formatStudyMinutes(report.kpis.dailyGoalMinutes)}
                     <span className={`ml-2 ${dailyGoalPct >= 100 ? 'text-emerald-500' : 'text-rose-500'}`}>
                       ({dailyGoalPct}%)
                     </span>
@@ -799,7 +943,7 @@ export function PublicMonitorProfilePage() {
                       <Clock className="h-4 w-4 text-rose-500" />
                     </div>
                     <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                      {formatStudyMinutes(report.kpis.totalMinutes)}
+                      {formatWatchDuration(report.kpis.totalSeconds, report.kpis.totalMinutes)}
                     </p>
                     <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                       {report.window.startDate === report.window.endDate
@@ -1062,7 +1206,7 @@ export function PublicMonitorProfilePage() {
 
                           <div className="flex shrink-0 items-center gap-2.5 self-end sm:self-center">
                             <span className="font-mono-stats text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                              {formatStudyMinutes(log.minutesWatched)}
+                              {formatWatchDuration(log.secondsWatched, log.minutesWatched)}
                               {log.durationSeconds ? ` / ${formatTimestamp(log.durationSeconds)}` : ''}
                             </span>
 

@@ -1,4 +1,4 @@
-export type LiveStatus = 'watching' | 'idle' | 'offline';
+export type LiveStatus = 'watching' | 'paused' | 'idle' | 'offline';
 export type MonitorRange = 'today' | 'yesterday' | '7d' | '30d' | 'date';
 
 export interface CurrentlyWatchingInfo {
@@ -8,7 +8,13 @@ export interface CurrentlyWatchingInfo {
   subjectName?: string | null;
   playlistTitle?: string | null;
   thumbnailUrl?: string | null;
+  positionSeconds: number;
+  durationSeconds?: number | null;
+  isPlaying: boolean;
+  playbackRate: number;
+  sessionStartedAt: string;
   startedAt: string;
+  syncedAt?: string;
 }
 
 export interface MonitorOwnerProfile {
@@ -57,6 +63,7 @@ export interface SharedProfileSummary {
 
 export interface MonitorMeResponse {
   isAllowed: boolean;
+  githubTokenEnabled?: boolean;
   profile: MonitorOwnerProfile | null;
   viewers: MonitorViewer[];
   sharedWithMe: SharedProfileSummary[];
@@ -78,7 +85,7 @@ export interface SetupProfilePayload {
 
 export interface HeartbeatPayload {
   liveStatus: LiveStatus;
-  currentlyWatching?: CurrentlyWatchingInfo | null;
+  currentlyWatching?: Partial<CurrentlyWatchingInfo> | null;
   videoId?: string;
   title?: string;
   channelName?: string | null;
@@ -87,12 +94,34 @@ export interface HeartbeatPayload {
   thumbnailUrl?: string | null;
   studyDate?: string;
   tzOffset?: number;
+  secondsDelta?: number;
   minutesDelta?: number;
   durationSeconds?: number;
   completed?: boolean;
   explicitCompleted?: boolean;
+  ifVideoIdMatches?: boolean;
   currentStreak?: number;
   longestStreak?: number;
+}
+
+export interface MonitorLiveResponse {
+  effectiveStatus: LiveStatus;
+  currentlyWatching: CurrentlyWatchingInfo | null;
+  lastActiveAt: string | null;
+  currentStreak: number;
+  longestStreak: number;
+  totalSecondsToday: number;
+  totalMinutesToday: number;
+  lecturesCountToday: number;
+  completedCountToday: number;
+  latestLogUpdatedAt: string | null;
+  serverNow: string;
+}
+
+export interface LeetCodeTopicStat {
+  tagName: string;
+  solved: number;
+  tier: 'Fundamental' | 'Intermediate' | 'Advanced';
 }
 
 export interface LeetCodeStatsData {
@@ -109,6 +138,22 @@ export interface LeetCodeStatsData {
   easyTotal: number;
   mediumTotal: number;
   hardTotal: number;
+  totalSubmissions?: number;
+  beats?: {
+    easy: number | null;
+    medium: number | null;
+    hard: number | null;
+  };
+  contest?: {
+    rating: number;
+    globalRanking: number | null;
+    attendedContestsCount: number;
+    topPercentage: number | null;
+  } | null;
+  topicBreakdown?: LeetCodeTopicStat[];
+  solvedToday?: boolean;
+  submissionsToday?: number;
+  submissionsPastYear?: number;
   activeDays: number;
   currentStreak: number;
   longestStreak: number;
@@ -131,6 +176,13 @@ export interface GitHubStatsData {
   followers: number;
   following: number;
   totalStars: number;
+  activeToday?: boolean;
+  eventsToday?: number;
+  hasContributionGraph?: boolean;
+  totalContributionsYear?: number | null;
+  currentStreak?: number | null;
+  longestStreak?: number | null;
+  contributionCalendar?: Record<string, number>;
   topLanguages: Array<{
     name: string;
     count: number;
@@ -143,6 +195,7 @@ export interface GitHubStatsData {
     description: string | null;
     language: string | null;
     stars: number;
+    forks?: number;
     updatedAt: string;
   }>;
   recentActivity: Array<{
@@ -150,6 +203,7 @@ export interface GitHubStatsData {
     type: string;
     repo: string;
     summary: string;
+    detail?: string | null;
     createdAt: string;
   }>;
 }
@@ -171,6 +225,7 @@ export interface LectureLogView {
   playlistTitle: string | null;
   thumbnailUrl: string | null;
   minutesWatched: number;
+  secondsWatched?: number;
   durationSeconds: number | null;
   completed: boolean;
   startedAt: string;
@@ -189,6 +244,7 @@ export interface QuizLogView {
 }
 
 export interface MonitorViewResponse {
+  serverNow?: string;
   access: {
     isOwner: boolean;
     grantType: 'owner' | 'email' | 'pin' | null;
@@ -217,7 +273,9 @@ export interface MonitorViewResponse {
   };
   kpis: {
     totalMinutes: number;
+    totalSeconds?: number;
     todayMinutes: number;
+    todaySeconds?: number;
     dailyGoalMinutes: number;
     goalTargetMinutes: number;
     goalPercent: number;
@@ -280,6 +338,7 @@ async function requestMonitorJson<T>(
     token?: string | null;
     body?: unknown;
     keepalive?: boolean;
+    signal?: AbortSignal;
   } = {}
 ): Promise<T> {
   const method = options.method ?? 'GET';
@@ -301,7 +360,9 @@ async function requestMonitorJson<T>(
     method,
     headers,
     credentials: 'same-origin',
+    cache: 'no-store',
     keepalive: options.keepalive,
+    signal: options.signal,
     ...(bodyStr !== undefined ? { body: bodyStr } : {}),
   });
 
@@ -372,8 +433,8 @@ export function manageMonitorViewers(
 export function sendMonitorHeartbeat(
   token: string,
   payload: HeartbeatPayload,
-  options?: { keepalive?: boolean }
-): Promise<{ ok: boolean; skipped?: boolean }> {
+  options?: { keepalive?: boolean; signal?: AbortSignal }
+): Promise<{ ok: boolean; skipped?: boolean; serverNow?: string }> {
   return requestMonitorJson('action=heartbeat', {
     method: 'POST',
     token,
@@ -382,6 +443,7 @@ export function sendMonitorHeartbeat(
       tzOffset: payload.tzOffset ?? new Date().getTimezoneOffset(),
     },
     keepalive: options?.keepalive,
+    signal: options?.signal,
   });
 }
 
@@ -402,12 +464,29 @@ export function unlockMonitorProfile(
   });
 }
 
+export function fetchMonitorLive(
+  handle: string,
+  options?: { token?: string | null; signal?: AbortSignal }
+): Promise<MonitorLiveResponse> {
+  const qs = new URLSearchParams({
+    action: 'live',
+    handle,
+    tzOffset: String(new Date().getTimezoneOffset()),
+  });
+  return requestMonitorJson<MonitorLiveResponse>(qs.toString(), {
+    method: 'GET',
+    token: options?.token,
+    signal: options?.signal,
+  });
+}
+
 export function fetchMonitorProfileView(
   handle: string,
   options: {
     range: MonitorRange;
     date?: string;
     token?: string | null;
+    signal?: AbortSignal;
   }
 ): Promise<MonitorViewResponse> {
   const qs = new URLSearchParams({
@@ -422,6 +501,7 @@ export function fetchMonitorProfileView(
   return requestMonitorJson<MonitorViewResponse>(qs.toString(), {
     method: 'GET',
     token: options.token,
+    signal: options.signal,
   });
 }
 
@@ -429,6 +509,7 @@ export function syncExternalCodingStats(options: {
   handle?: string;
   token?: string | null;
   force?: boolean;
+  auto?: boolean;
 }): Promise<{
   leetcode: MonitorSnapshotEnvelope<LeetCodeStatsData> | null;
   github: MonitorSnapshotEnvelope<GitHubStatsData> | null;
@@ -440,6 +521,8 @@ export function syncExternalCodingStats(options: {
     body: {
       ...(options.handle ? { handle: options.handle } : {}),
       ...(options.force ? { force: true } : {}),
+      ...(options.auto ? { auto: true } : {}),
+      tzOffset: new Date().getTimezoneOffset(),
     },
   });
 }

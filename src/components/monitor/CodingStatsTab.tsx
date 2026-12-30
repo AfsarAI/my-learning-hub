@@ -1,10 +1,13 @@
 import {
+  Activity,
   CheckCircle2,
   Code2,
   ExternalLink,
   Flame,
   GitBranch,
   GitCommitHorizontal,
+  GitFork,
+  Layers,
   RefreshCw,
   Star,
   Trophy,
@@ -38,6 +41,12 @@ const LANG_COLORS = [
   'bg-rose-500',
   'bg-zinc-400',
 ];
+
+const TIER_BADGE: Record<'Fundamental' | 'Intermediate' | 'Advanced', string> = {
+  Fundamental: 'bg-emerald-500/12 text-emerald-500',
+  Intermediate: 'bg-amber-500/12 text-amber-500',
+  Advanced: 'bg-rose-500/12 text-rose-500',
+};
 
 function SolvedRing({ solved, total }: { solved: number; total: number }) {
   const radius = 42;
@@ -92,28 +101,59 @@ function DifficultyBar({
   label,
   solved,
   total,
+  beats,
   barClass,
   textClass,
 }: {
   label: string;
   solved: number;
   total: number;
+  beats?: number | null;
   barClass: string;
   textClass: string;
 }) {
   const pct = total > 0 ? Math.min(100, Math.round((solved / total) * 100)) : 0;
   return (
     <div className="space-y-1">
-      <div className="flex items-center justify-between text-xs">
-        <span className={`font-semibold ${textClass}`}>{label}</span>
+      <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+        <div className="flex items-center gap-2">
+          <span className={`font-semibold ${textClass}`}>{label}</span>
+          {typeof beats === 'number' && beats > 0 && (
+            <span className="font-mono-stats text-[10px]" style={{ color: 'var(--text-muted)' }}>
+              Beats {beats}%
+            </span>
+          )}
+        </div>
         <span className="font-mono-stats" style={{ color: 'var(--text-secondary)' }}>
           <strong style={{ color: 'var(--text-primary)' }}>{solved}</strong>
           {total > 0 ? ` / ${total}` : ''}
         </span>
       </div>
       <div className="h-2 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--bg-canvas)' }}>
-        <div className={`h-full rounded-full ${barClass}`} style={{ width: `${pct}%` }} />
+        <div className={`h-full rounded-full ${barClass}`} style={{ width: `${Math.max(pct, solved > 0 ? 3 : 0)}%` }} />
       </div>
+    </div>
+  );
+}
+
+function CodingCardSkeleton() {
+  return (
+    <div className="space-y-4 py-2">
+      <div className="flex items-center gap-4">
+        <div className="skeleton-shimmer h-24 w-24 rounded-full shrink-0" />
+        <div className="flex-1 space-y-2.5">
+          <div className="skeleton-shimmer h-3 w-full rounded" />
+          <div className="skeleton-shimmer h-3 w-5/6 rounded" />
+          <div className="skeleton-shimmer h-3 w-4/6 rounded" />
+        </div>
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="skeleton-shimmer h-14 rounded-xl" />
+        <div className="skeleton-shimmer h-14 rounded-xl" />
+        <div className="skeleton-shimmer h-14 rounded-xl" />
+        <div className="skeleton-shimmer h-14 rounded-xl" />
+      </div>
+      <div className="skeleton-shimmer h-28 w-full rounded-xl" />
     </div>
   );
 }
@@ -140,15 +180,30 @@ export function CodingStatsTab({
     return out;
   }, [lcStats?.submissionCalendar]);
 
+  const ghHeatmapData = useMemo<Record<string, ActivityHeatmapDatum>>(() => {
+    const out: Record<string, ActivityHeatmapDatum> = {};
+    if (!ghStats?.contributionCalendar) return out;
+    for (const [dateKey, count] of Object.entries(ghStats.contributionCalendar)) {
+      out[dateKey] = { value: count };
+    }
+    return out;
+  }, [ghStats?.contributionCalendar]);
+
   const latestSyncedAt = useMemo(() => {
     const dates = [leetcode?.syncedAt, github?.syncedAt].filter(Boolean) as string[];
     if (dates.length === 0) return null;
     return dates.sort().at(-1) ?? null;
   }, [leetcode?.syncedAt, github?.syncedAt]);
 
+  const maxTopicSolved = useMemo(() => {
+    const list = lcStats?.topicBreakdown ?? [];
+    if (list.length === 0) return 1;
+    return Math.max(1, ...list.map((t) => t.solved));
+  }, [lcStats?.topicBreakdown]);
+
   return (
     <div className="space-y-5">
-      {/* Unified Codolio-Style Action Bar */}
+      {/* Unified Codolio-Style Header Bar */}
       <div className="surface-card flex flex-col gap-3 rounded-2xl p-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-500">
@@ -156,14 +211,16 @@ export function CodingStatsTab({
           </div>
           <div>
             <h2 className="text-sm font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              Coding &amp; Development Activity
+              Live Coding &amp; Development Analytics
             </h2>
             <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              {latestSyncedAt
-                ? `Last synced ${formatRelativeTime(latestSyncedAt)}${
-                    leetcode?.cached || github?.cached ? ' • Cached' : ''
-                  }`
-                : 'Click Sync to pull fresh LeetCode & GitHub stats'}
+              {isSyncing && !latestSyncedAt
+                ? 'Fetching live LeetCode & GitHub analytics...'
+                : latestSyncedAt
+                  ? `Last synced ${formatRelativeTime(latestSyncedAt)}${
+                      leetcode?.cached || github?.cached ? ' • Cached snapshot' : ''
+                    }`
+                  : 'Auto-syncs every 15m • Click Sync Live Stats to refresh'}
             </p>
           </div>
         </div>
@@ -174,45 +231,69 @@ export function CodingStatsTab({
               href={`https://codolio.com/profile/${encodeURIComponent(codolioUsername)}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/12 px-3.5 py-1.5 text-xs font-semibold text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 transition-colors"
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold"
             >
-              View Full Codolio Profile
-              <ExternalLink className="h-3.5 w-3.5" />
+              Codolio
+              <ExternalLink className="h-3 w-3" />
             </a>
           )}
           <button
             type="button"
             onClick={onSync}
             disabled={isSyncing}
-            className="btn-secondary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-60"
+            className="btn-primary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-60"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin text-emerald-500' : ''}`} />
-            {isSyncing ? 'Syncing...' : 'Sync Coding Stats'}
+            <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+            {isSyncing ? 'Syncing...' : 'Sync Live Stats'}
           </button>
         </div>
       </div>
 
       {syncWarnings.length > 0 && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-600 dark:text-amber-300">
-          {syncWarnings.join(' • ')}
+        <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-600 dark:text-amber-300 space-y-1">
+          {syncWarnings.map((w, i) => (
+            <p key={i}>{w}</p>
+          ))}
         </div>
       )}
 
       {/* Bento Grid: LeetCode + GitHub */}
       <div className={`grid gap-5 ${leetcodeUsername && githubUsername ? 'xl:grid-cols-2' : 'grid-cols-1'}`}>
+        {/* LEETCODE DEEP ANALYTICS CARD */}
         {leetcodeUsername && (
           <section className="surface-card rounded-2xl p-5 space-y-5 min-w-0">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-500 font-mono text-xs font-bold">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-500 font-mono text-xs font-bold">
                   LC
                 </div>
                 <div className="min-w-0">
-                  <h3 className="truncate text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                    LeetCode
-                  </h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="truncate text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                      LeetCode
+                    </h3>
+                    {lcStats && (
+                      lcStats.solvedToday ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-500">
+                          <CheckCircle2 className="h-3 w-3" />
+                          Solved today ({lcStats.submissionsToday ?? 1})
+                        </span>
+                      ) : (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                          style={{
+                            borderColor: 'var(--border-subtle)',
+                            color: 'var(--text-muted)',
+                          }}
+                        >
+                          No submissions today yet
+                        </span>
+                      )
+                    )}
+                  </div>
                   <p className="truncate font-mono text-xs" style={{ color: 'var(--text-muted)' }}>
                     @{leetcodeUsername}
+                    {lcStats?.realName ? ` • ${lcStats.realName}` : ''}
                   </p>
                 </div>
               </div>
@@ -222,22 +303,25 @@ export function CodingStatsTab({
                 rel="noopener noreferrer"
                 className="btn-secondary inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium"
               >
-                Profile
+                Open
                 <ExternalLink className="h-3 w-3" />
               </a>
             </div>
 
-            {!lcStats ? (
-              <div className="rounded-xl border border-dashed py-10 text-center px-4" style={{ borderColor: 'var(--border-strong)' }}>
+            {!lcStats && isSyncing ? (
+              <CodingCardSkeleton />
+            ) : !lcStats ? (
+              <div className="rounded-xl border border-dashed py-10 text-center px-4 space-y-2" style={{ borderColor: 'var(--border-strong)' }}>
                 <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  No LeetCode snapshot cached yet
+                  Couldn&apos;t load LeetCode stats for @{leetcodeUsername} yet
                 </p>
-                <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  Click &ldquo;Sync Coding Stats&rdquo; above to load solved counts and submission heatmap.
+                <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  Click &ldquo;Sync Live Stats&rdquo; above or double-check the username in Study Monitor settings.
                 </p>
               </div>
             ) : (
               <>
+                {/* Ring + Easy/Med/Hard + Beats */}
                 <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
                   <SolvedRing solved={lcStats.totalSolved} total={lcStats.totalQuestions} />
                   <div className="flex-1 space-y-2.5 min-w-0">
@@ -245,6 +329,7 @@ export function CodingStatsTab({
                       label="Easy"
                       solved={lcStats.easySolved}
                       total={lcStats.easyTotal}
+                      beats={lcStats.beats?.easy}
                       barClass="bg-emerald-500"
                       textClass="text-emerald-500"
                     />
@@ -252,6 +337,7 @@ export function CodingStatsTab({
                       label="Medium"
                       solved={lcStats.mediumSolved}
                       total={lcStats.mediumTotal}
+                      beats={lcStats.beats?.medium}
                       barClass="bg-amber-500"
                       textClass="text-amber-500"
                     />
@@ -259,22 +345,40 @@ export function CodingStatsTab({
                       label="Hard"
                       solved={lcStats.hardSolved}
                       total={lcStats.hardTotal}
+                      beats={lcStats.beats?.hard}
                       barClass="bg-rose-500"
                       textClass="text-rose-500"
                     />
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2.5">
+                {/* 4 Crisp Codolio-Style KPIs */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   <div className="rounded-xl border p-3" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}>
                     <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
                       <Trophy className="h-3 w-3 text-amber-500" />
-                      Rank
+                      Global Rank
                     </div>
                     <p className="font-mono-stats mt-1 text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
                       {lcStats.ranking ? `#${lcStats.ranking.toLocaleString()}` : '—'}
                     </p>
                   </div>
+
+                  <div className="rounded-xl border p-3" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}>
+                    <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                      <Activity className="h-3 w-3 text-sky-500" />
+                      Contest
+                    </div>
+                    <p className="font-mono-stats mt-1 text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                      {lcStats.contest ? lcStats.contest.rating : '—'}
+                      {lcStats.contest?.topPercentage ? (
+                        <span className="ml-1 text-[10px] font-medium text-emerald-500">
+                          Top {lcStats.contest.topPercentage}%
+                        </span>
+                      ) : null}
+                    </p>
+                  </div>
+
                   <div className="rounded-xl border p-3" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}>
                     <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
                       <Flame className="h-3 w-3 text-rose-500" />
@@ -287,23 +391,97 @@ export function CodingStatsTab({
                       </span>
                     </p>
                   </div>
+
                   <div className="rounded-xl border p-3" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}>
                     <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
                       <CheckCircle2 className="h-3 w-3 text-emerald-500" />
-                      Active
+                      Active Days
                     </div>
                     <p className="font-mono-stats mt-1 text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
                       {lcStats.activeDays}d
+                      {lcStats.totalSubmissions ? (
+                        <span className="ml-1 text-[10px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                          • {lcStats.totalSubmissions} sub
+                        </span>
+                      ) : null}
                     </p>
                   </div>
                 </div>
 
-                {/* Submission Heatmap */}
+                {/* Contest Metadata Ribbon */}
+                {lcStats.contest && (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                  >
+                    <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      Contests Attended:{' '}
+                      <strong className="font-mono-stats" style={{ color: 'var(--text-primary)' }}>
+                        {lcStats.contest.attendedContestsCount}
+                      </strong>
+                    </span>
+                    {lcStats.contest.globalRanking && (
+                      <span className="font-mono-stats" style={{ color: 'var(--text-muted)' }}>
+                        Contest Rank #{lcStats.contest.globalRanking.toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {/* Top DSA Topics Breakdown */}
+                {lcStats.topicBreakdown && lcStats.topicBreakdown.length > 0 && (
+                  <div className="space-y-2.5 border-t pt-4" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <div className="flex items-center gap-1.5">
+                      <Layers className="h-3.5 w-3.5 text-amber-500" />
+                      <p className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                        DSA Topics Mastery
+                      </p>
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {lcStats.topicBreakdown.slice(0, 10).map((topic) => (
+                        <div
+                          key={topic.tagName}
+                          className="rounded-xl border px-3 py-2 space-y-1.5"
+                          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
+                              {topic.tagName}
+                            </span>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <span className={`rounded px-1.5 py-0.5 text-[9px] font-semibold ${TIER_BADGE[topic.tier]}`}>
+                                {topic.tier.slice(0, 3)}
+                              </span>
+                              <span className="font-mono-stats font-bold" style={{ color: 'var(--text-primary)' }}>
+                                {topic.solved}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="h-1 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--bg-surface)' }}>
+                            <div
+                              className="h-full rounded-full bg-amber-500"
+                              style={{ width: `${Math.max(5, Math.round((topic.solved / maxTopicSolved) * 100))}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* 24-Week Submission Heatmap */}
                 <div className="space-y-2 border-t pt-4" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <p className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                    Submission Activity (16 Weeks)
-                  </p>
-                  <StudyHeatmap data={lcHeatmapData} weeks={16} accent="amber" unitLabel=" sub" />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                      Submission Activity (24 Weeks)
+                    </p>
+                    {lcStats.submissionsPastYear ? (
+                      <span className="font-mono-stats text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        {lcStats.submissionsPastYear.toLocaleString()} past year
+                      </span>
+                    ) : null}
+                  </div>
+                  <StudyHeatmap data={lcHeatmapData} weeks={24} accent="amber" unitLabel=" sub" />
                 </div>
 
                 {/* Recent Accepted Submissions */}
@@ -345,19 +523,50 @@ export function CodingStatsTab({
           </section>
         )}
 
+        {/* GITHUB DEEP ANALYTICS CARD */}
         {githubUsername && (
           <section className="surface-card rounded-2xl p-5 space-y-5 min-w-0">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950">
-                  <GitBranch className="h-4 w-4" />
-                </div>
+                {ghStats?.avatarUrl ? (
+                  <img
+                    src={ghStats.avatarUrl}
+                    alt={githubUsername}
+                    className="h-9 w-9 shrink-0 rounded-xl object-cover border"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  />
+                ) : (
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950">
+                    <GitBranch className="h-4 w-4" />
+                  </div>
+                )}
                 <div className="min-w-0">
-                  <h3 className="truncate text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                    GitHub
-                  </h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="truncate text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                      GitHub
+                    </h3>
+                    {ghStats && (
+                      ghStats.activeToday ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-500">
+                          <CheckCircle2 className="h-3 w-3" />
+                          Active today
+                        </span>
+                      ) : (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                          style={{
+                            borderColor: 'var(--border-subtle)',
+                            color: 'var(--text-muted)',
+                          }}
+                        >
+                          No public pushes today
+                        </span>
+                      )
+                    )}
+                  </div>
                   <p className="truncate font-mono text-xs" style={{ color: 'var(--text-muted)' }}>
                     @{githubUsername}
+                    {ghStats?.name ? ` • ${ghStats.name}` : ''}
                   </p>
                 </div>
               </div>
@@ -367,23 +576,31 @@ export function CodingStatsTab({
                 rel="noopener noreferrer"
                 className="btn-secondary inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium"
               >
-                Profile
+                Open
                 <ExternalLink className="h-3 w-3" />
               </a>
             </div>
 
-            {!ghStats ? (
-              <div className="rounded-xl border border-dashed py-10 text-center px-4" style={{ borderColor: 'var(--border-strong)' }}>
+            {!ghStats && isSyncing ? (
+              <CodingCardSkeleton />
+            ) : !ghStats ? (
+              <div className="rounded-xl border border-dashed py-10 text-center px-4 space-y-2" style={{ borderColor: 'var(--border-strong)' }}>
                 <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  No GitHub snapshot cached yet
+                  Couldn&apos;t load GitHub stats for @{githubUsername} yet
                 </p>
-                <p className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  Click &ldquo;Sync Coding Stats&rdquo; above to pull repos, stars, and commit activity.
+                <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  Click &ldquo;Sync Live Stats&rdquo; above or double-check the username in Study Monitor settings.
                 </p>
               </div>
             ) : (
               <>
-                <div className="grid grid-cols-3 gap-2.5">
+                {ghStats.bio && (
+                  <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                    {ghStats.bio}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   <div className="rounded-xl border p-3" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}>
                     <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
                       <GitBranch className="h-3 w-3 text-sky-500" />
@@ -411,11 +628,39 @@ export function CodingStatsTab({
                       {ghStats.followers}
                     </p>
                   </div>
+                  <div className="rounded-xl border p-3" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}>
+                    <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                      <Flame className="h-3 w-3 text-rose-500" />
+                      {ghStats.hasContributionGraph ? '1Y Contribs' : 'Events Today'}
+                    </div>
+                    <p className="font-mono-stats mt-1 text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
+                      {ghStats.hasContributionGraph
+                        ? (ghStats.totalContributionsYear ?? 0).toLocaleString()
+                        : (ghStats.eventsToday ?? 0)}
+                    </p>
+                  </div>
                 </div>
+
+                {/* Bonus 1-Year Contribution Heatmap (When GITHUB_TOKEN Is Configured) */}
+                {ghStats.hasContributionGraph && (
+                  <div className="space-y-2 border-t pt-4" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                        Contribution Calendar (24 Weeks)
+                      </p>
+                      {typeof ghStats.currentStreak === 'number' && (
+                        <span className="font-mono-stats text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          Streak {ghStats.currentStreak}d • Best {ghStats.longestStreak ?? ghStats.currentStreak}d
+                        </span>
+                      )}
+                    </div>
+                    <StudyHeatmap data={ghHeatmapData} weeks={24} accent="emerald" unitLabel=" contrib" />
+                  </div>
+                )}
 
                 {/* Top Languages Stacked Bar */}
                 {ghStats.topLanguages.length > 0 && (
-                  <div className="space-y-2">
+                  <div className="space-y-2 border-t pt-4" style={{ borderColor: 'var(--border-subtle)' }}>
                     <p className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
                       Top Languages (Recent Repos)
                     </p>
@@ -450,7 +695,7 @@ export function CodingStatsTab({
                       Recently Active Repositories
                     </p>
                     <div className="grid gap-2 sm:grid-cols-2">
-                      {ghStats.recentRepos.slice(0, 4).map((repo) => (
+                      {ghStats.recentRepos.slice(0, 6).map((repo) => (
                         <a
                           key={repo.fullName}
                           href={repo.htmlUrl}
@@ -470,10 +715,19 @@ export function CodingStatsTab({
                             )}
                           </div>
                           <div className="flex items-center justify-between gap-2 text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                            <span>{repo.language || 'Code'}</span>
-                            <span className="font-mono-stats inline-flex items-center gap-1">
-                              <Star className="h-3 w-3 text-amber-500" />
-                              {repo.stars}
+                            <span className="truncate">{repo.language || 'Code'}</span>
+                            <span className="font-mono-stats inline-flex shrink-0 items-center gap-2">
+                              <span className="inline-flex items-center gap-0.5">
+                                <Star className="h-3 w-3 text-amber-500" />
+                                {repo.stars}
+                              </span>
+                              {typeof repo.forks === 'number' && repo.forks > 0 && (
+                                <span className="inline-flex items-center gap-0.5">
+                                  <GitFork className="h-3 w-3" />
+                                  {repo.forks}
+                                </span>
+                              )}
+                              <span>{formatRelativeTime(repo.updatedAt)}</span>
                             </span>
                           </div>
                         </a>
@@ -488,19 +742,26 @@ export function CodingStatsTab({
                     <p className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
                       Recent Public Activity
                     </p>
-                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                      {ghStats.recentActivity.slice(0, 8).map((ev) => (
+                    <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                      {ghStats.recentActivity.slice(0, 10).map((ev) => (
                         <div
                           key={ev.id}
-                          className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
+                          className="flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
                           style={{ borderColor: 'var(--border-subtle)' }}
                         >
-                          <div className="flex min-w-0 items-center gap-2">
-                            <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                            <span className="truncate" style={{ color: 'var(--text-primary)' }}>
-                              <strong>{ev.summary}</strong>{' '}
-                              <span style={{ color: 'var(--text-muted)' }}>in {ev.repo}</span>
-                            </span>
+                          <div className="flex min-w-0 items-start gap-2">
+                            <GitCommitHorizontal className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                            <div className="min-w-0">
+                              <p className="truncate" style={{ color: 'var(--text-primary)' }}>
+                                <strong>{ev.summary}</strong>{' '}
+                                <span style={{ color: 'var(--text-muted)' }}>in {ev.repo}</span>
+                              </p>
+                              {ev.detail && (
+                                <p className="truncate font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                  {ev.detail}
+                                </p>
+                              )}
+                            </div>
                           </div>
                           <span className="font-mono-stats shrink-0 text-[10px]" style={{ color: 'var(--text-muted)' }}>
                             {formatRelativeTime(ev.createdAt)}
