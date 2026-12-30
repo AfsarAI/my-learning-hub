@@ -21,6 +21,7 @@ import type {
   BrowserActivityData,
   BrowserActivityLogView,
 } from '../../services/monitorService';
+import { reconcileLaptopSummary } from '../../utils/dashboardMetrics';
 import { formatRelativeTime, formatStudyMinutes, formatTimestamp } from '../../utils/format';
 import { PlatformLogo } from './PlatformLogo';
 
@@ -116,6 +117,7 @@ export function BrowserActivityTab({
     shortsCount: 0,
     otherItems: 0,
   };
+  const reconciled = reconcileLaptopSummary(summary);
 
   const logs = data?.logs ?? [];
   const topSites = data?.topSites ?? [];
@@ -233,50 +235,52 @@ export function BrowserActivityTab({
         </div>
       </div>
 
-      {/* 4 Crisp Accountability KPI Cards */}
+      {/* 4 Reconciled Accountability KPI Cards: Laptop Study + Non-Study / Distractions === Total Laptop Active */}
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div className="surface-card rounded-2xl p-5 space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-              Total Tracked
-            </span>
-            <Clock className="h-4 w-4 text-sky-500" />
-          </div>
-          <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-            {formatSecDuration(summary.totalSeconds)}
-          </p>
-          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            {summary.totalItems} item{summary.totalItems === 1 ? '' : 's'} in window
-          </p>
-        </div>
-
-        <div className="surface-card rounded-2xl p-5 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-              Productive / Study
+              Laptop Study
             </span>
             <GraduationCap className="h-4 w-4 text-emerald-500" />
           </div>
           <p className="font-mono-stats text-3xl font-bold tracking-tight text-emerald-500">
-            {formatSecDuration(summary.studySeconds)}
+            {formatSecDuration(reconciled.studySeconds)}
           </p>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            {summary.studyItems} item{summary.studyItems === 1 ? '' : 's'} • Counted in Study Hours
+            {summary.studyItems} item{summary.studyItems === 1 ? '' : 's'} • Matches Study Report
           </p>
         </div>
 
         <div className="surface-card rounded-2xl p-5 space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-              Distractions &amp; Songs
+              Non-Study / Distractions
             </span>
             <AlertTriangle className="h-4 w-4 text-amber-500" />
           </div>
           <p className="font-mono-stats text-3xl font-bold tracking-tight text-amber-500">
-            {formatSecDuration(summary.distractionSeconds)}
+            {formatSecDuration(reconciled.nonStudySeconds)}
           </p>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            {summary.distractionItems} item{summary.distractionItems === 1 ? '' : 's'} • Excluded from study
+            Excluded from Study Goal • Ent. {formatSecDuration(reconciled.distractionSeconds)}
+            {reconciled.shortsSeconds > 0 ? ` • Shorts ${formatSecDuration(reconciled.shortsSeconds)}` : ''}
+            {reconciled.otherSeconds > 0 ? ` • Other ${formatSecDuration(reconciled.otherSeconds)}` : ''}
+          </p>
+        </div>
+
+        <div className="surface-card rounded-2xl p-5 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+              Total Laptop Active
+            </span>
+            <Clock className="h-4 w-4 text-sky-500" />
+          </div>
+          <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+            {formatSecDuration(reconciled.totalActiveSeconds)}
+          </p>
+          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+            Study + Non-Study • {summary.totalItems} item{summary.totalItems === 1 ? '' : 's'}
           </p>
         </div>
 
@@ -288,10 +292,10 @@ export function BrowserActivityTab({
             <Film className="h-4 w-4 text-rose-500" />
           </div>
           <p className="font-mono-stats text-3xl font-bold tracking-tight text-rose-500">
-            {formatSecDuration(summary.shortsSeconds)}
+            {formatSecDuration(reconciled.shortsSeconds)}
           </p>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            {summary.shortsCount} Short{summary.shortsCount === 1 ? '' : 's'} • Excluded from study
+            {summary.shortsCount} Short{summary.shortsCount === 1 ? '' : 's'} • Included in Non-Study
           </p>
         </div>
       </section>

@@ -322,11 +322,20 @@ export function MonitorReportBody({
                 {report.kpis.studyBreakdown &&
                 ((report.kpis.studyBreakdown.laptopStudySeconds ?? 0) > 0 ||
                   (report.kpis.studyBreakdown.mobileStudySeconds ?? 0) > 0)
-                  ? `Hub ${formatWatchDuration(report.kpis.studyBreakdown.hubSeconds)} + Laptop ${formatWatchDuration(report.kpis.studyBreakdown.laptopStudySeconds)}${
-                      (report.kpis.studyBreakdown.mobileStudySeconds ?? 0) > 0
-                        ? ` + Mobile ${formatWatchDuration(report.kpis.studyBreakdown.mobileStudySeconds)}`
-                        : ''
-                    }`
+                  ? (() => {
+                      const sbSummary = report.kpis.sourceBreakdown
+                        ? buildSourceBreakdownSummary(report.kpis.sourceBreakdown)
+                        : null;
+                      const excluded = sbSummary?.laptopNonStudySecs ?? 0;
+                      const base = `Hub ${formatWatchDuration(report.kpis.studyBreakdown.hubSeconds)} + Laptop ${formatWatchDuration(report.kpis.studyBreakdown.laptopStudySeconds)}${
+                        (report.kpis.studyBreakdown.mobileStudySeconds ?? 0) > 0
+                          ? ` + Mobile ${formatWatchDuration(report.kpis.studyBreakdown.mobileStudySeconds)}`
+                          : ''
+                      }`;
+                      return excluded > 0
+                        ? `${base} • ${formatWatchDuration(excluded)} non-study excluded`
+                        : base;
+                    })()
                   : report.window.startDate === report.window.endDate
                     ? report.window.startDate
                     : `${report.window.startDate} → ${report.window.endDate}`}

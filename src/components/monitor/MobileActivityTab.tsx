@@ -19,6 +19,7 @@ import {
   YAxis,
 } from 'recharts';
 import type { MobileActivityData, MobileLiveState } from '../../services/monitorService';
+import { reconcileMobileSummary } from '../../utils/dashboardMetrics';
 import { formatRelativeTime, formatStudyMinutes, formatTimestamp } from '../../utils/format';
 import { PlatformLogo } from './PlatformLogo';
 
@@ -71,6 +72,7 @@ export function MobileActivityTab({
     shortsCount: 0,
     totalItems: 0,
   };
+  const reconciled = reconcileMobileSummary(summary);
 
   const logs = data?.logs ?? [];
   const topApps = data?.topApps ?? [];
@@ -205,23 +207,8 @@ export function MobileActivityTab({
         </div>
       )}
 
-      {/* 4 KPI Cards */}
+      {/* 4 Reconciled KPI Cards: Mobile Study + Non-Study / Distractions === Total Mobile Active */}
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="surface-card rounded-2xl p-5 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-              Total Screen Time
-            </span>
-            <Clock className="h-4 w-4 text-sky-500" />
-          </div>
-          <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-            {formatSecDuration(summary.totalScreenSeconds)}
-          </p>
-          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            {summary.totalItems} app{summary.totalItems === 1 ? '' : 's'} used in window
-          </p>
-        </div>
-
         <div className="surface-card rounded-2xl p-5 space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
@@ -230,25 +217,41 @@ export function MobileActivityTab({
             <GraduationCap className="h-4 w-4 text-emerald-500" />
           </div>
           <p className="font-mono-stats text-3xl font-bold tracking-tight text-emerald-500">
-            {formatSecDuration(summary.studySeconds)}
+            {formatSecDuration(reconciled.studySeconds)}
           </p>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            Counted in Total Study Hours
+            Matches Study Report • Counted in Study Goal
           </p>
         </div>
 
         <div className="surface-card rounded-2xl p-5 space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-              Distractions &amp; Social
+              Non-Study / Distractions
             </span>
             <AlertTriangle className="h-4 w-4 text-amber-500" />
           </div>
           <p className="font-mono-stats text-3xl font-bold tracking-tight text-amber-500">
-            {formatSecDuration(summary.distractionSeconds)}
+            {formatSecDuration(reconciled.nonStudySeconds)}
           </p>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            Excluded from Study Hours
+            Excluded from Study Goal • Social/Ent. {formatSecDuration(reconciled.distractionSeconds)}
+            {reconciled.otherNonStudySeconds > 0 ? ` • Other ${formatSecDuration(reconciled.otherNonStudySeconds)}` : ''}
+          </p>
+        </div>
+
+        <div className="surface-card rounded-2xl p-5 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+              Total Mobile Active
+            </span>
+            <Clock className="h-4 w-4 text-sky-500" />
+          </div>
+          <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+            {formatSecDuration(reconciled.totalActiveSeconds)}
+          </p>
+          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+            Study + Non-Study • {summary.totalItems} app{summary.totalItems === 1 ? '' : 's'} used
           </p>
         </div>
 
@@ -260,10 +263,10 @@ export function MobileActivityTab({
             <PhoneCall className="h-4 w-4 text-indigo-400" />
           </div>
           <p className="font-mono-stats text-3xl font-bold tracking-tight text-indigo-400">
-            {formatSecDuration(summary.callsSeconds)}
+            {formatSecDuration(reconciled.callsSeconds)}
           </p>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            Phone &amp; WhatsApp voice/video
+            Phone &amp; WhatsApp voice/video (incl. in total)
           </p>
         </div>
       </section>

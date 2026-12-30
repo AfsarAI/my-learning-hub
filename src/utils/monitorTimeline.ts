@@ -69,12 +69,12 @@ export function buildCombinedPresence(params: {
   const ms = params.mobileState;
 
   const hasHub = sessions.some((s) => s.source === 'learning_hub' || s.sourceBucket === 'hub');
-  const laptopActive =
-    ls === 'online' ||
-    ls === 'watching' ||
-    ls === 'active' ||
-    sessions.some((s) => s.source !== 'learning_hub' && s.source !== 'mobile');
-  const laptopAway = !laptopActive && (ls === 'away' || ls === 'idle' || ls === 'paused');
+  const hasLaptopSession = sessions.some((s) => s.source !== 'learning_hub' && s.source !== 'mobile');
+  // Only report "Laptop active" when a real visible laptop session exists (avoid "Laptop active" vs IDLE contradiction when liveStatus === 'online')
+  const laptopActive = hasLaptopSession;
+  const laptopOnlineIdle = !laptopActive && (ls === 'online' || ls === 'watching' || ls === 'active');
+  const laptopAway =
+    !laptopActive && !laptopOnlineIdle && (ls === 'away' || ls === 'idle' || ls === 'paused');
 
   const mobileStatus = ms?.status ?? 'offline';
   const mobileActive = isMobileStateLive(ms);
@@ -85,7 +85,7 @@ export function buildCombinedPresence(params: {
   const mobileConnected = mobileActive || mobileIdleOrLocked;
 
   const anyOnline = hasHub || laptopActive || mobileActive;
-  const anyAwayOnly = !anyOnline && (laptopAway || mobileIdleOrLocked);
+  const anyAwayOnly = !anyOnline && (laptopOnlineIdle || laptopAway || mobileIdleOrLocked);
   const lastRef = params.lastSeenAt || params.lastActiveAt;
 
   if (hasHub && laptopActive && mobileActive) {
@@ -106,16 +106,26 @@ export function buildCombinedPresence(params: {
   if (laptopActive && mobileIdleOrLocked) {
     return { tone: 'online', text: 'Online • Laptop active • Mobile idle' };
   }
-  if (!laptopActive && !laptopAway && mobileActive) {
-    return { tone: 'online', text: 'Online • Mobile active' };
+  if (!laptopActive && mobileActive) {
+    return {
+      tone: 'online',
+      text: laptopOnlineIdle
+        ? 'Online • Mobile active • Laptop idle'
+        : laptopAway
+          ? 'Online • Mobile active • Laptop away'
+          : 'Online • Mobile active',
+    };
   }
   if (laptopActive && !mobileConnected) {
     return { tone: 'online', text: 'Online • Laptop active' };
   }
-  if (laptopAway && mobileActive) {
-    return { tone: 'online', text: 'Online • Mobile active • Laptop away' };
-  }
   if (anyAwayOnly) {
+    if (laptopOnlineIdle && mobileIdleOrLocked) {
+      return { tone: 'away', text: 'Online • Laptop idle • Mobile idle' };
+    }
+    if (laptopOnlineIdle) {
+      return { tone: 'away', text: 'Online • Laptop idle' };
+    }
     return {
       tone: 'away',
       text:
@@ -142,6 +152,8 @@ export interface SourceBreakdownSummary {
   hubSecs: number;
   laptopStudySecs: number;
   mobileStudySecs: number;
+  laptopNonStudySecs: number;
+  mobileNonStudySecs: number;
   totalStudySecs: number;
   sources: SourceBreakdownEntry[];
   activeSources: SourceBreakdownEntry[];
@@ -163,9 +175,15 @@ export function buildSourceBreakdownSummary(sb: SourceBreakdownData): SourceBrea
     sb.otherAiSeconds +
     sb.docsResearchSeconds +
     sb.ytStudySeconds;
+  const laptopNonStudySecs =
+    (sb.distractionSeconds ?? 0) +
+    (sb.ytEntertainmentSeconds ?? 0) +
+    (sb.ytShortsSeconds ?? 0) +
+    (sb.otherSeconds ?? 0);
+  const mobileNonStudySecs = sb.mobileOtherSeconds ?? 0;
 
   const sources: SourceBreakdownEntry[] = [
-    { key: 'hub', label: 'My Learning Hub', secs: sb.hubSeconds, color: 'bg-rose-500', text: 'text-rose-500' },
+    { key: 'hub', label: 'Hub (Google Drive)', secs: sb.hubSeconds, color: 'bg-rose-500', text: 'text-rose-500' },
     { key: 'iitm', label: 'IITM BS Portal', secs: sb.iitmSeconds, color: 'bg-indigo-500', text: 'text-indigo-400' },
     {
       key: 'leetcode',
@@ -196,6 +214,8 @@ export function buildSourceBreakdownSummary(sb: SourceBreakdownData): SourceBrea
     hubSecs: sb.hubSeconds,
     laptopStudySecs,
     mobileStudySecs,
+    laptopNonStudySecs,
+    mobileNonStudySecs,
     totalStudySecs: sb.totalStudySeconds,
     sources,
     activeSources: sources.filter((s) => s.secs > 0),

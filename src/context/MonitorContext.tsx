@@ -82,7 +82,9 @@ export function MonitorProvider({ children }: { children: ReactNode }) {
   const [hasCachedEligibility, setHasCachedEligibility] = useState<boolean>(() =>
     Boolean(initialCache)
   );
-  const [cachedHandle, setCachedHandle] = useState<string | null>(() => initialCache?.handle ?? null);
+  const [cachedHandle, setCachedHandle] = useState<string | null>(() =>
+    initialCache?.isAllowed ? (initialCache.handle ?? null) : null
+  );
   const [githubTokenEnabled, setGithubTokenEnabled] = useState(false);
   const [profile, setProfile] = useState<MonitorOwnerProfile | null>(null);
   const [viewers, setViewers] = useState<MonitorViewer[]>([]);
@@ -140,7 +142,7 @@ export function MonitorProvider({ children }: { children: ReactNode }) {
       fetchedKeyRef.current = null;
       const cached = loadCachedMonitorEligibility(userSub);
       setHasCachedEligibility(Boolean(cached));
-      setCachedHandle(cached?.handle ?? null);
+      setCachedHandle(cached?.isAllowed ? (cached.handle ?? null) : null);
       setIsAllowed(Boolean(cached?.isAllowed));
       setCachedHasSharedWithMe(Boolean(cached?.hasSharedWithMe));
       setProfile(null);
@@ -183,9 +185,9 @@ export function MonitorProvider({ children }: { children: ReactNode }) {
       setIsAllowed(nextAllowed);
       setCachedHasSharedWithMe(nextHasShared);
       setGithubTokenEnabled(Boolean(me.githubTokenEnabled));
-      setProfile(me.profile);
-      setCachedHandle(me.profile?.handle ?? null);
-      setViewers(me.viewers ?? []);
+      setProfile(nextAllowed ? me.profile : null);
+      setCachedHandle(nextAllowed ? (me.profile?.handle ?? null) : null);
+      setViewers(nextAllowed ? (me.viewers ?? []) : []);
       setSharedWithMe(nextShared);
       setIsMonitorBackendReady(true);
       setHasCachedEligibility(true);
@@ -197,8 +199,8 @@ export function MonitorProvider({ children }: { children: ReactNode }) {
         email: userEmail,
         isAllowed: nextAllowed,
         hasSharedWithMe: nextHasShared,
-        handle: me.profile?.handle ?? null,
-        monitoringEnabled: Boolean(me.profile?.monitoringEnabled),
+        handle: nextAllowed ? (me.profile?.handle ?? null) : null,
+        monitoringEnabled: Boolean(nextAllowed && me.profile?.monitoringEnabled),
         cachedAt: Date.now(),
       });
     } catch (err) {

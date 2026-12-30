@@ -7,6 +7,7 @@ import {
   BookOpen,
   CheckCircle2,
   Clock,
+  ExternalLink,
   Flame,
   GraduationCap,
   KeyRound,
@@ -15,6 +16,7 @@ import {
   Lock,
   Play,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   Target,
   Timer,
@@ -33,26 +35,19 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { UnifiedMultiDeviceLiveStrip } from '../components/monitor/LiveWatchingCard';
 import {
-  MonitorReportBody,
-  type MonitorReportTab,
-} from '../components/monitor/MonitorReportBody';
+  DashboardMonitorSection,
+  type DashboardReportTab,
+} from '../components/dashboard/DashboardMonitorSection';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useLearning, useSyncStatus } from '../context/LearningContext';
 import { useMonitor } from '../context/MonitorContext';
 import {
-  subscribeMonitorRealtime,
-  type RealtimeConnectionStatus,
-} from '../services/monitorRealtime';
-import {
-  fetchMonitorLive,
   fetchMonitorProfileView,
   MonitorApiError,
   syncExternalCodingStats,
   unlockMonitorProfile,
-  type LiveStatus,
   type MonitorRange,
   type MonitorViewResponse,
 } from '../services/monitorService';
@@ -60,6 +55,7 @@ import { getCategoryAccent } from '../utils/categoryAccents';
 import {
   computeUnifiedDashboardMetrics,
   formatStudyDurationExact,
+  resolveDashboardViewModel,
 } from '../utils/dashboardMetrics';
 import {
   formatRelativeTime,
@@ -69,7 +65,7 @@ import {
 } from '../utils/format';
 import { buildStudyHeatmap, calculateStreakStats, type HeatmapCell } from '../utils/streaks';
 
-// Signature YouTube-inspired Crimson / Coral-Red palette matching /u/:handle Study Consistency Heatmap
+// Signature YouTube-inspired Crimson / Coral-Red palette matching Study Consistency Heatmap
 const LEVEL_CLASSES: Record<0 | 1 | 2 | 3 | 4, string> = {
   0: 'bg-[#f1f1f4] dark:bg-[#1c1c21] border-[#e4e4e7]/80 dark:border-[#2e2e36]/75',
   1: 'bg-[#fecdd3] dark:bg-[#4c141d] border-[#fda4af]/70 dark:border-[#6e1c29]/80',
@@ -87,6 +83,124 @@ interface MonitorFetchErrorState {
   pinEnabled?: boolean;
 }
 
+interface Activity14dDatum {
+  date: string;
+  day: string;
+  studyMinutes: number;
+  hubMinutes: number;
+  laptopMinutes: number;
+  mobileMinutes: number;
+  opened: number;
+  completed: number;
+}
+
+const REPORT_CACHE_PREFIX = 'mlh_dash_report_v1_';
+
+function readCachedReport(userSub: string | null, handle: string | null, range: MonitorRange, selectedDate: string): MonitorViewResponse | null {
+  if (!userSub || !handle) return null;
+  try {
+    const key = `${REPORT_CACHE_PREFIX}${userSub}_${handle}_${range}_${range === 'date' ? selectedDate : 'all'}`;
+    const raw = window.sessionStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: number; report?: MonitorViewResponse };
+    if (!parsed?.report || typeof parsed.savedAt !== 'number') return null;
+    // Only reuse cached snapshot within 12 hours in the same tab session
+    if (Date.now() - parsed.savedAt > 12 * 60 * 60 * 1000) return null;
+    if (parsed.report.profile?.handle !== handle) return null;
+    return parsed.report;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedReport(
+  userSub: string | null,
+  handle: string | null,
+  range: MonitorRange,
+  selectedDate: string,
+  report: MonitorViewResponse | null
+): void {
+  if (!userSub || !handle) return;
+  try {
+    const key = `${REPORT_CACHE_PREFIX}${userSub}_${handle}_${range}_${range === 'date' ? selectedDate : 'all'}`;
+    if (!report) {
+      window.sessionStorage.removeItem(key);
+      return;
+    }
+    window.sessionStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), report }));
+  } catch {
+    // Ignore sessionStorage quota issues
+  }
+}
+
+function clearAllCachedReportsForUser(userSub: string | null): void {
+  if (!userSub) return;
+  try {
+    const prefix = `${REPORT_CACHE_PREFIX}${userSub}_`;
+    const toRemove: string[] = [];
+    for (let i = 0; i < window.sessionStorage.length; i++) {
+      const k = window.sessionStorage.key(i);
+      if (k && k.startsWith(prefix)) toRemove.push(k);
+    }
+    for (const k of toRemove) window.sessionStorage.removeItem(k);
+  } catch {
+    // Ignore sessionStorage errors
+  }
+}
+
+function Activity14dTooltip({
+  active,
+  payload,
+  showDeviceBreakdown,
+}: {
+  active?: boolean;
+  payload?: ReadonlyArray<{ payload?: Activity14dDatum }>;
+  showDeviceBreakdown: boolean;
+}) {
+  const item = payload?.[0]?.payload;
+  if (!active || !item) return null;
+  return (
+    <div
+      className="rounded-xl border px-3 py-2 text-xs shadow-lg space-y-1"
+      style={{
+        backgroundColor: 'var(--bg-surface)',
+        borderColor: 'var(--border-strong)',
+        color: 'var(--text-primary)',
+      }}
+    >
+      <p className="font-semibold">{item.day}</p>
+      <p className="font-mono-stats font-bold text-rose-500">
+        {showDeviceBreakdown ? 'Total' : 'Minutes Studied'}: {formatStudyMinutes(item.studyMinutes)}
+      </p>
+      {showDeviceBreakdown && (
+        <div className="space-y-0.5 pt-0.5 text-[11px] font-mono-stats" style={{ color: 'var(--text-secondary)' }}>
+          <div className="flex items-center justify-between gap-4">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-rose-500" />
+              Hub (Drive)
+            </span>
+            <span>{formatStudyMinutes(item.hubMinutes)}</span>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-emerald-500" />
+              Laptop
+            </span>
+            <span>{formatStudyMinutes(item.laptopMinutes)}</span>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-sky-500" />
+              Mobile
+            </span>
+            <span>{formatStudyMinutes(item.mobileMinutes)}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function UserDashboardPage() {
   const {
     authMode,
@@ -101,17 +215,27 @@ export function UserDashboardPage() {
   const { handleReconnectDrive } = useSyncStatus();
   const { data, firstName, sortedCategories, recentItems, getCategoryCounts, getCategoryById } =
     useLearning();
-  const { profile: monitorProfile, cachedHandle } = useMonitor();
+  const { isAllowed: isMonitorAllowed, profile: monitorProfile, cachedHandle } = useMonitor();
   const { t, tf } = useLanguage();
+
+  const userSub = user?.sub ?? null;
+
+  // Strict allowlist gating: ONLY allowlisted monitor users with a monitor profile ever query/render cross-device data
+  const monitorHandle =
+    authMode === 'authenticated' && isMonitorAllowed
+      ? (monitorProfile?.handle ?? cachedHandle ?? null)
+      : null;
 
   const [hoveredCell, setHoveredCell] = useState<HeatmapCell | null>(null);
   const [chartMode, setChartMode] = useState<ChartViewMode>('minutes');
 
-  // Shared Monitor report state (full /u/:handle parity!)
+  // Integrated cross-device report state (fetch on mount + manual Refresh + window change ONLY — ZERO Realtime WebSocket!)
   const [range, setRange] = useState<MonitorRange>('today');
   const [selectedDate, setSelectedDate] = useState<string>(() => getLocalDateKey());
-  const [activeTab, setActiveTab] = useState<MonitorReportTab>('study');
-  const [monitorReport, setMonitorReport] = useState<MonitorViewResponse | null>(null);
+  const [activeTab, setActiveTab] = useState<DashboardReportTab>('study');
+  const [monitorReport, setMonitorReport] = useState<MonitorViewResponse | null>(() =>
+    monitorHandle ? readCachedReport(userSub, monitorHandle, 'today', getLocalDateKey()) : null
+  );
   const [monitorLoading, setMonitorLoading] = useState(false);
   const [monitorRefreshing, setMonitorRefreshing] = useState(false);
   const [monitorError, setMonitorError] = useState<MonitorFetchErrorState | null>(null);
@@ -120,29 +244,27 @@ export function UserDashboardPage() {
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [isSyncingCoding, setIsSyncingCoding] = useState(false);
   const [syncWarnings, setSyncWarnings] = useState<string[]>([]);
-  const [realtimeStatus, setRealtimeStatus] = useState<RealtimeConnectionStatus>('disconnected');
 
-  const realtimeStatusRef = useRef<RealtimeConnectionStatus>('disconnected');
-  realtimeStatusRef.current = realtimeStatus;
-  const lastRealtimeRefreshMsRef = useRef(0);
-  const lastLiveSigRef = useRef('');
   const monitorReportRef = useRef<MonitorViewResponse | null>(null);
   monitorReportRef.current = monitorReport;
-  const liveStatusRef = useRef<LiveStatus>('offline');
-  if (monitorReport?.profile.liveStatus) {
-    liveStatusRef.current = monitorReport.profile.liveStatus;
-  }
 
-  // Use live profile.handle OR persisted cachedHandle so expired 1h OAuth tokens ("Sync paused")
-  // NEVER silently disable /dashboard's Monitor fetch (60-day HttpOnly cookie still works!).
-  const monitorHandle =
-    authMode === 'authenticated'
-      ? (monitorProfile?.handle ?? cachedHandle ?? null)
-      : null;
+  // Hydrate cached snapshot synchronously on range/handle change so refresh never flashes or shifts layout
+  useEffect(() => {
+    if (!monitorHandle) {
+      setMonitorReport(null);
+      setMonitorError(null);
+      clearAllCachedReportsForUser(userSub);
+      return;
+    }
+    const cached = readCachedReport(userSub, monitorHandle, range, selectedDate);
+    if (cached) {
+      setMonitorReport(cached);
+    }
+  }, [userSub, monitorHandle, range, selectedDate]);
 
   const loadMonitorReport = useCallback(
     async (opts?: { silent?: boolean }) => {
-      if (!monitorHandle) return;
+      if (!monitorHandle || !isMonitorAllowed || authMode !== 'authenticated') return;
       if (opts?.silent) {
         setMonitorRefreshing(true);
       } else if (!monitorReportRef.current) {
@@ -151,14 +273,15 @@ export function UserDashboardPage() {
       setMonitorError(null);
 
       try {
-        // NEVER abort when token is null — let the 60-day HttpOnly viewer session cookie authenticate!
-        const token = authMode === 'authenticated' ? await getValidToken() : null;
+        // Allow 60-day HttpOnly viewer cookie fallback when 1h OAuth token is temporarily null
+        const token = await getValidToken();
         const rep = await fetchMonitorProfileView(monitorHandle, {
           range,
           date: range === 'date' ? selectedDate : undefined,
           token,
         });
         setMonitorReport(rep);
+        writeCachedReport(userSub, monitorHandle, range, selectedDate, rep);
         setMonitorError(null);
         if (!rep.coding.hasCoding && activeTab === 'coding') {
           setActiveTab('study');
@@ -166,16 +289,18 @@ export function UserDashboardPage() {
       } catch (err) {
         if (err instanceof MonitorApiError) {
           if (err.status === 401 && err.code === 'LOCKED') {
+            writeCachedReport(userSub, monitorHandle, range, selectedDate, null);
             setMonitorError({
               status: 401,
               code: 'LOCKED',
               message:
-                'Live monitor session needs verification. Reconnect Google or enter your Study Profile PIN once for this browser.',
+                'Cross-device monitor session needs verification. Reconnect Google or enter your Study Profile PIN once for this browser.',
               pinEnabled: err.profileMeta?.pinEnabled ?? true,
             });
             return;
           }
           if (err.status === 404) {
+            writeCachedReport(userSub, monitorHandle, range, selectedDate, null);
             setMonitorReport(null);
             setMonitorError({
               status: 404,
@@ -192,197 +317,26 @@ export function UserDashboardPage() {
           return;
         }
         setMonitorError({
-          message: err instanceof Error ? err.message : 'Unable to load multi-device monitor data.',
+          message: err instanceof Error ? err.message : 'Unable to load cross-device monitor data.',
         });
       } finally {
         setMonitorLoading(false);
         setMonitorRefreshing(false);
       }
     },
-    [monitorHandle, authMode, getValidToken, range, selectedDate, activeTab]
+    [monitorHandle, isMonitorAllowed, authMode, getValidToken, range, selectedDate, activeTab, userSub]
   );
 
-  // Load immediately on mount, handle/range/date change, and whenever a fresh Google OAuth token arrives!
+  // Fetch on mount, handle/range/date change, and when a fresh Google OAuth token arrives (NO polling, NO WebSocket!)
   useEffect(() => {
     if (!monitorHandle) {
       setMonitorReport(null);
       setMonitorError(null);
-      setRealtimeStatus('disconnected');
-      lastLiveSigRef.current = '';
       return;
     }
     void loadMonitorReport({ silent: Boolean(monitorReportRef.current) });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [monitorHandle, range, selectedDate, hasLiveToken, tokenVersion]);
-
-  // Primary Path: Sub-Second Supabase Realtime Broadcast WebSocket
-  const realtimeConfig = monitorReport?.realtime ?? null;
-  useEffect(() => {
-    if (!monitorHandle || !realtimeConfig?.url || !realtimeConfig?.anonKey || !realtimeConfig?.topic) {
-      setRealtimeStatus('disconnected');
-      return;
-    }
-    const unsubscribe = subscribeMonitorRealtime(realtimeConfig, {
-      onStatusChange: (next) => setRealtimeStatus(next),
-      onUpdate: (live) => {
-        liveStatusRef.current = live.effectiveStatus;
-        setMonitorReport((prev) => {
-          if (!prev) return prev;
-          return {
-            ...prev,
-            serverNow: live.serverNow || prev.serverNow,
-            profile: {
-              ...prev.profile,
-              liveStatus: live.effectiveStatus,
-              currentlyWatching: live.currentlyWatching,
-              visibleSessions:
-                live.visibleSessions ?? (live.currentlyWatching ? [live.currentlyWatching] : []),
-              backgroundMedia: live.backgroundMedia ?? [],
-              mobileState: live.mobileState ?? prev.profile.mobileState,
-              mobileLastConnectedAt: live.mobileLastConnectedAt ?? prev.profile.mobileLastConnectedAt,
-              lastActiveAt: live.lastActiveAt ?? prev.profile.lastActiveAt,
-              deviceOnlineAt: live.deviceOnlineAt ?? prev.profile.deviceOnlineAt,
-              extLastConnectedAt: live.extLastConnectedAt ?? prev.profile.extLastConnectedAt,
-              desktopLastConnectedAt: live.desktopLastConnectedAt ?? prev.profile.desktopLastConnectedAt,
-            },
-          };
-        });
-
-        const visSig = (live.visibleSessions ?? [])
-          .map((s) => `${s.clientId ?? s.source}:${s.pageKey ?? s.videoId}:${s.isPlaying ? 1 : 0}`)
-          .join(',');
-        const mobSig = live.mobileState
-          ? `${live.mobileState.status}:${live.mobileState.packageName ?? ''}:${live.mobileState.isShort ? 1 : 0}:${live.mobileState.isPrivateWindow ? 1 : 0}:${live.mobileState.incognitoOpen ? 1 : 0}`
-          : '';
-        const sig = `${live.effectiveStatus}|${visSig}|${mobSig}`;
-        const nowMs = Date.now();
-        if (
-          lastLiveSigRef.current &&
-          sig !== lastLiveSigRef.current &&
-          nowMs - lastRealtimeRefreshMsRef.current > 6_000
-        ) {
-          lastRealtimeRefreshMsRef.current = nowMs;
-          void loadMonitorReport({ silent: true });
-        }
-        lastLiveSigRef.current = sig;
-      },
-    });
-    return () => {
-      unsubscribe();
-      setRealtimeStatus('disconnected');
-    };
-  }, [monitorHandle, realtimeConfig?.url, realtimeConfig?.anonKey, realtimeConfig?.topic, loadMonitorReport]);
-
-  const hasMonitorReport = Boolean(monitorReport);
-
-  // Fallback Polling: 20s ONLY when tab visible AND WebSocket disconnected (works via cookie OR token!)
-  useEffect(() => {
-    if (!monitorHandle || !hasMonitorReport) return;
-    let cancelled = false;
-    let timeoutId: number | null = null;
-    let inFlightAbort: AbortController | null = null;
-
-    const scheduleNext = () => {
-      if (cancelled || document.visibilityState !== 'visible') return;
-      timeoutId = window.setTimeout(() => {
-        void pollOnce();
-      }, 20_000);
-    };
-
-    const pollOnce = async () => {
-      if (cancelled || document.visibilityState !== 'visible') return;
-      if (realtimeStatusRef.current === 'connected') {
-        scheduleNext();
-        return;
-      }
-      inFlightAbort?.abort();
-      const controller = new AbortController();
-      inFlightAbort = controller;
-
-      try {
-        const token = authMode === 'authenticated' ? await getValidToken() : null;
-        const live = await fetchMonitorLive(monitorHandle, { token, signal: controller.signal });
-        if (cancelled) return;
-        liveStatusRef.current = live.effectiveStatus;
-        setMonitorReport((prev) => {
-          if (!prev) return prev;
-          return {
-            ...prev,
-            serverNow: live.serverNow,
-            profile: {
-              ...prev.profile,
-              liveStatus: live.effectiveStatus,
-              currentlyWatching: live.currentlyWatching,
-              visibleSessions:
-                live.visibleSessions ?? (live.currentlyWatching ? [live.currentlyWatching] : []),
-              backgroundMedia: live.backgroundMedia ?? [],
-              mobileState: live.mobileState ?? prev.profile.mobileState,
-              mobileLastConnectedAt: live.mobileLastConnectedAt ?? prev.profile.mobileLastConnectedAt,
-              lastActiveAt: live.lastActiveAt,
-              deviceOnlineAt: live.deviceOnlineAt ?? prev.profile.deviceOnlineAt,
-              extLastConnectedAt: live.extLastConnectedAt ?? prev.profile.extLastConnectedAt,
-              desktopLastConnectedAt: live.desktopLastConnectedAt ?? prev.profile.desktopLastConnectedAt,
-              activeDeviceSource: live.activeDeviceSource ?? prev.profile.activeDeviceSource,
-              lastSeenAt: live.lastSeenAt ?? prev.profile.lastSeenAt,
-              currentStreak: live.currentStreak,
-              longestStreak: live.longestStreak,
-            },
-            kpis: {
-              ...prev.kpis,
-              todayMinutes: Math.max(prev.kpis.todayMinutes, live.totalMinutesToday),
-              todaySeconds: live.totalSecondsToday,
-              todayStudyBreakdown:
-                live.hubSecondsToday !== undefined
-                  ? {
-                      hubSeconds: live.hubSecondsToday ?? 0,
-                      laptopStudySeconds: live.laptopStudySecondsToday ?? 0,
-                      mobileStudySeconds: live.mobileStudySecondsToday ?? 0,
-                      totalStudySeconds: live.totalSecondsToday,
-                    }
-                  : prev.kpis.todayStudyBreakdown,
-              currentStreak: live.currentStreak,
-              longestStreak: live.longestStreak,
-            },
-          };
-        });
-
-        const visSig = (live.visibleSessions ?? [])
-          .map((s) => `${s.clientId ?? s.source}:${s.pageKey ?? s.videoId}`)
-          .join(',');
-        const sig = `${live.effectiveStatus}|${visSig}|${Math.floor(live.totalSecondsToday / 30)}`;
-        if (lastLiveSigRef.current && sig !== lastLiveSigRef.current) {
-          void loadMonitorReport({ silent: true });
-        }
-        lastLiveSigRef.current = sig;
-      } catch {
-        // Ignore transient aborts during background poll
-      } finally {
-        scheduleNext();
-      }
-    };
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        if (timeoutId !== null) window.clearTimeout(timeoutId);
-        void pollOnce();
-      } else {
-        if (timeoutId !== null) {
-          window.clearTimeout(timeoutId);
-          timeoutId = null;
-        }
-        inFlightAbort?.abort();
-      }
-    };
-
-    document.addEventListener('visibilitychange', handleVisibility);
-    scheduleNext();
-    return () => {
-      cancelled = true;
-      document.removeEventListener('visibilitychange', handleVisibility);
-      if (timeoutId !== null) window.clearTimeout(timeoutId);
-      inFlightAbort?.abort();
-    };
-  }, [monitorHandle, hasMonitorReport, authMode, getValidToken, loadMonitorReport]);
 
   const handlePinUnlock = async (e: FormEvent) => {
     e.preventDefault();
@@ -408,7 +362,7 @@ export function UserDashboardPage() {
 
   const handleSyncCoding = useCallback(async () => {
     const current = monitorReportRef.current;
-    if (!current) return;
+    if (!current || !isMonitorAllowed) return;
     setIsSyncingCoding(true);
     setSyncWarnings([]);
     try {
@@ -438,7 +392,20 @@ export function UserDashboardPage() {
     } finally {
       setIsSyncingCoding(false);
     }
-  }, [authMode, getValidToken]);
+  }, [authMode, isMonitorAllowed, getValidToken]);
+
+  const viewModel = useMemo(
+    () =>
+      resolveDashboardViewModel({
+        authMode,
+        isMonitorAllowed,
+        monitorHandle,
+        monitorLoading,
+        monitorError: monitorError?.message ?? null,
+        monitorReport,
+      }),
+    [authMode, isMonitorAllowed, monitorHandle, monitorLoading, monitorError, monitorReport]
+  );
 
   const todayKey = getLocalDateKey();
   const todayEntry = data.activityLog[todayKey];
@@ -464,15 +431,17 @@ export function UserDashboardPage() {
     [data.activityLog, fallbackCompletedCount]
   );
 
+  // Pure read-only merge: NEVER mutates Drive stats in LearningContext!
+  const effectiveMonitorReport = viewModel.isMonitorEligible ? monitorReport : null;
   const metrics = useMemo(
     () =>
       computeUnifiedDashboardMetrics({
         localActivityLog: data.activityLog,
         localStats: stats,
-        monitorReport,
+        monitorReport: effectiveMonitorReport,
         todayKey,
       }),
-    [data.activityLog, stats, monitorReport, todayKey]
+    [data.activityLog, stats, effectiveMonitorReport, todayKey]
   );
 
   const heatmapWeeks = useMemo(
@@ -575,442 +544,8 @@ export function UserDashboardPage() {
   }, [data.lastPlayed, data.playlists, data.videos, recentItems]);
 
   const totalHoursNumeric = (metrics.totalStudyMinutes / 60).toFixed(1);
-  const totalHubHoursNumeric = (metrics.totalHubMinutes / 60).toFixed(1);
-  const totalDevicesHoursNumeric = (metrics.totalDevicesMinutes / 60).toFixed(1);
   const overallCompletionPct =
     totalTrackedItems > 0 ? Math.round((fallbackCompletedCount / totalTrackedItems) * 100) : 0;
-
-  // Preserved My Learning Hub Library Section (Heatmap + 14-Day Activity + Subject Progress + Active Courses)
-  const hubLibrarySection = (
-    <div className="space-y-6">
-      {/* Full-Width GitHub/LeetCode-Style Study Consistency Heatmap */}
-      <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-rose-500/15 text-rose-500">
-              <Flame className="h-4.5 w-4.5" />
-            </div>
-            <div>
-              <h2 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                {t.dashboard.heatmapTitle}
-              </h2>
-              <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
-                {t.dashboard.heatmapSub}
-              </p>
-            </div>
-          </div>
-
-          <span className="font-mono-stats text-xs" style={{ color: 'var(--text-secondary)' }}>
-            {hoveredCell
-              ? `${hoveredCell.label}: ${formatStudyMinutes(hoveredCell.studyMinutes)} studied • ${hoveredCell.opened} opened • ${hoveredCell.completed} completed`
-              : `${activeDaysCount} active day${activeDaysCount === 1 ? '' : 's'} logged`}
-          </span>
-        </div>
-
-        <div className="overflow-x-auto pb-1">
-          <div className="inline-flex flex-col gap-1.5 pr-4">
-            <div className="flex gap-1.5 pl-6 text-[10px]" style={{ color: 'var(--text-muted)' }}>
-              {heatmapWeeks.map((week) => (
-                <div
-                  key={week.weekIndex}
-                  className="relative h-3.5 w-4 shrink-0 overflow-visible font-mono"
-                >
-                  {week.monthLabel && (
-                    <span className="absolute left-0 top-0 whitespace-nowrap">{week.monthLabel}</span>
-                  )}
-                </div>
-              ))}
-            </div>
-
-            <div className="flex items-start gap-1.5">
-              <div
-                className="flex w-4.5 shrink-0 flex-col gap-1.5 pt-0.5 font-mono text-[9px] leading-4"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <span className="h-4 opacity-0">S</span>
-                <span className="h-4">M</span>
-                <span className="h-4 opacity-0">T</span>
-                <span className="h-4">W</span>
-                <span className="h-4 opacity-0">T</span>
-                <span className="h-4">F</span>
-                <span className="h-4 opacity-0">S</span>
-              </div>
-
-              <div className="flex gap-1.5">
-                {heatmapWeeks.map((week) => (
-                  <div key={week.weekIndex} className="flex flex-col gap-1.5">
-                    {week.days.map((cell) => {
-                      if (cell.isFuture) {
-                        return <div key={cell.dateKey} className="h-4 w-4 shrink-0" aria-hidden="true" />;
-                      }
-                      return (
-                        <button
-                          key={cell.dateKey}
-                          type="button"
-                          onMouseEnter={() => setHoveredCell(cell)}
-                          onMouseLeave={() => setHoveredCell(null)}
-                          onFocus={() => setHoveredCell(cell)}
-                          onBlur={() => setHoveredCell(null)}
-                          title={`${cell.label} — ${formatStudyMinutes(cell.studyMinutes)} studied, ${cell.opened} opened, ${cell.completed} completed`}
-                          aria-label={`${cell.label}: ${formatStudyMinutes(cell.studyMinutes)} studied, ${cell.opened} opened, ${cell.completed} completed`}
-                          className={`h-4 w-4 shrink-0 rounded-[4px] border transition-transform hover:scale-125 ${LEVEL_CLASSES[cell.level]} ${
-                            cell.isToday ? 'ring-1 ring-zinc-900 dark:ring-zinc-100' : ''
-                          }`}
-                        />
-                      );
-                    })}
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-          <span>Hover any square to inspect daily watch minutes and completed lessons</span>
-          <div className="flex items-center gap-1.5">
-            <span>Less</span>
-            {([0, 1, 2, 3, 4] as const).map((lvl) => (
-              <span key={lvl} className={`h-3 w-3 rounded-[3px] border ${LEVEL_CLASSES[lvl]}`} />
-            ))}
-            <span>More</span>
-          </div>
-        </div>
-      </section>
-
-      {/* Two-Column Analytics Charts: 14-Day Activity + Subject Progress */}
-      <section className="grid gap-5 lg:grid-cols-2">
-        <div className="surface-card rounded-2xl p-5 sm:p-6 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <TrendingUp className="h-4.5 w-4.5 text-rose-500" />
-              <h2 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                {t.dashboard.activityChartTitle}
-              </h2>
-            </div>
-
-            <div
-              className="inline-flex rounded-lg border p-0.5"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-            >
-              <button
-                type="button"
-                onClick={() => setChartMode('minutes')}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                  chartMode === 'minutes' ? 'bg-rose-600 text-white' : 'hover:opacity-80'
-                }`}
-                style={chartMode === 'minutes' ? undefined : { color: 'var(--text-muted)' }}
-              >
-                {t.dashboard.studyTimeTab}
-              </button>
-              <button
-                type="button"
-                onClick={() => setChartMode('lessons')}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                  chartMode === 'lessons' ? 'bg-emerald-600 text-white' : 'hover:opacity-80'
-                }`}
-                style={chartMode === 'lessons' ? undefined : { color: 'var(--text-muted)' }}
-              >
-                {t.dashboard.lessonsTab}
-              </button>
-            </div>
-          </div>
-
-          {chartMode === 'minutes' ? (
-            !hasChartMinutes ? (
-              <div className="flex h-56 flex-col items-center justify-center text-center px-4">
-                <Clock className="h-7 w-7 mb-2 opacity-40" style={{ color: 'var(--text-muted)' }} />
-                <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  No watch time recorded in the last 14 days
-                </p>
-                <p className="mt-1 text-xs max-w-sm" style={{ color: 'var(--text-muted)' }}>
-                  Study minutes accumulate automatically while watching lectures inside the Player.
-                </p>
-              </div>
-            ) : metrics.hasMonitorData ? (
-              <div className="space-y-2.5">
-                <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-[3px] bg-rose-500" />
-                    Hub
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-[3px] bg-emerald-500" />
-                    Laptop
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-[3px] bg-sky-500" />
-                    Mobile
-                  </span>
-                </div>
-                <div className="h-52 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={studySeries14d} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-subtle)" />
-                      <XAxis
-                        dataKey="date"
-                        tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                        axisLine={false}
-                        tickLine={false}
-                        minTickGap={16}
-                      />
-                      <YAxis
-                        allowDecimals={false}
-                        tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                        axisLine={false}
-                        tickLine={false}
-                      />
-                      <Tooltip
-                        cursor={{ fill: 'rgba(255,255,255,0.04)' }}
-                        contentStyle={{
-                          backgroundColor: 'var(--bg-surface)',
-                          border: '1px solid var(--border-strong)',
-                          borderRadius: '10px',
-                          fontSize: '12px',
-                          color: 'var(--text-primary)',
-                        }}
-                      />
-                      <Bar dataKey="hubMinutes" name="Hub (min)" stackId="study" fill="#f43f5e" maxBarSize={20} />
-                      <Bar dataKey="laptopMinutes" name="Laptop (min)" stackId="study" fill="#10b981" maxBarSize={20} />
-                      <Bar dataKey="mobileMinutes" name="Mobile (min)" stackId="study" fill="#0ea5e9" radius={[4, 4, 0, 0]} maxBarSize={20} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-            ) : (
-              <div className="h-56 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={studySeries14d} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id="studyMinutesGradient" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#f43f5e" stopOpacity={0.35} />
-                        <stop offset="95%" stopColor="#f43f5e" stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-subtle)" />
-                    <XAxis
-                      dataKey="date"
-                      tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                      axisLine={false}
-                      tickLine={false}
-                      minTickGap={16}
-                    />
-                    <YAxis
-                      allowDecimals={false}
-                      tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: 'var(--bg-surface)',
-                        border: '1px solid var(--border-strong)',
-                        borderRadius: '10px',
-                        fontSize: '12px',
-                        color: 'var(--text-primary)',
-                      }}
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="studyMinutes"
-                      name="Minutes Studied"
-                      stroke="#f43f5e"
-                      strokeWidth={2}
-                      fillOpacity={1}
-                      fill="url(#studyMinutesGradient)"
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
-            )
-          ) : !hasChartLessons ? (
-            <div className="flex h-56 flex-col items-center justify-center text-center px-4">
-              <BarChart3 className="h-7 w-7 mb-2 opacity-40" style={{ color: 'var(--text-muted)' }} />
-              <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-                No lesson activity recorded in the last 14 days
-              </p>
-              <p className="mt-1 text-xs max-w-sm" style={{ color: 'var(--text-muted)' }}>
-                Lessons opened or marked complete automatically appear here.
-              </p>
-            </div>
-          ) : (
-            <div className="h-56 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={studySeries14d} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-subtle)" />
-                  <XAxis
-                    dataKey="date"
-                    tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                    minTickGap={16}
-                  />
-                  <YAxis
-                    allowDecimals={false}
-                    tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <Tooltip
-                    cursor={{ fill: 'rgba(255,255,255,0.04)' }}
-                    contentStyle={{
-                      backgroundColor: 'var(--bg-surface)',
-                      border: '1px solid var(--border-strong)',
-                      borderRadius: '10px',
-                      fontSize: '12px',
-                      color: 'var(--text-primary)',
-                    }}
-                  />
-                  <Bar dataKey="opened" name="Opened" fill="#71717a" radius={[4, 4, 0, 0]} maxBarSize={18} />
-                  <Bar dataKey="completed" name="Completed" fill="#10b981" radius={[4, 4, 0, 0]} maxBarSize={18} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </div>
-
-        {/* Category Completion Progress */}
-        <div className="surface-card rounded-2xl p-5 sm:p-6 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <GraduationCap className="h-4.5 w-4.5 text-emerald-500" />
-              <h2 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                {t.dashboard.categoryMastery}
-              </h2>
-            </div>
-            {totalTrackedItems > 0 && (
-              <span className="font-mono-stats text-xs" style={{ color: 'var(--text-muted)' }}>
-                {fallbackCompletedCount}/{totalTrackedItems} lessons done
-              </span>
-            )}
-          </div>
-
-          {categoryProgress.length === 0 ? (
-            <div className="flex h-56 flex-col items-center justify-center text-center px-4">
-              <BookOpen className="h-7 w-7 mb-2 opacity-40" style={{ color: 'var(--text-muted)' }} />
-              <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-                No tracked courses yet
-              </p>
-              <p className="mt-1 text-xs max-w-sm" style={{ color: 'var(--text-muted)' }}>
-                Add playlists or videos to any learning category to visualize completion mastery here.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-3.5 max-h-56 overflow-y-auto pr-1">
-              {categoryProgress.map((cat) => (
-                <Link
-                  key={cat.id}
-                  to={`/category/${cat.id}`}
-                  className="block rounded-xl border p-3 transition-colors hover:bg-black/3 dark:hover:bg-white/4"
-                  style={{ borderColor: 'var(--border-subtle)' }}
-                >
-                  <div className="flex items-center justify-between gap-2 text-sm">
-                    <span className="truncate font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      {cat.name}
-                    </span>
-                    <span className="font-mono-stats shrink-0 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                      {cat.completedItems}/{cat.totalItems} ({cat.completionPercent}%)
-                    </span>
-                  </div>
-                  <div
-                    className="mt-2 h-2 w-full overflow-hidden rounded-full"
-                    style={{ backgroundColor: 'var(--bg-canvas)' }}
-                  >
-                    <div
-                      className={`h-full rounded-full transition-all duration-300 ${cat.accent.barColor}`}
-                      style={{ width: `${cat.completionPercent}%` }}
-                    />
-                  </div>
-                </Link>
-              ))}
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Quick Resume In-Progress Courses */}
-      <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <ListVideo className="h-4.5 w-4.5 text-rose-500" />
-            <h2 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              {t.dashboard.activeCoursesTitle}
-            </h2>
-          </div>
-          <Link
-            to="/playlists"
-            className="inline-flex items-center gap-1 text-sm font-medium hover:underline"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            {t.dashboard.allPlaylists}
-            <ArrowRight className="h-3.5 w-3.5" />
-          </Link>
-        </div>
-
-        {activeCourses.length === 0 ? (
-          <div className="py-8 text-center">
-            <p className="text-[15px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-              {t.dashboard.noCoursesYet}
-            </p>
-            <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
-              {t.dashboard.noCoursesDesc}
-            </p>
-          </div>
-        ) : (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {activeCourses.map((pl) => {
-              const items = pl.items ?? [];
-              const done = items.filter((i) => i.completed).length;
-              const pct = items.length > 0 ? Math.round((done / items.length) * 100) : 0;
-              const cat = getCategoryById(pl.categoryId);
-              return (
-                <Link
-                  key={pl.id}
-                  to={`/watch/playlist/${pl.id}`}
-                  className="surface-card-hover group flex flex-col justify-between rounded-xl p-4 gap-3"
-                >
-                  <div className="space-y-1.5 min-w-0">
-                    <div className="flex items-center justify-between gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-                      <span className="truncate font-medium">{cat?.name ?? 'Course'}</span>
-                      <span className="shrink-0">
-                        {pl.lastAccessedAt ? formatRelativeTime(pl.lastAccessedAt) : 'Not started'}
-                      </span>
-                    </div>
-                    <h3
-                      className="line-clamp-2 text-[15px] font-semibold leading-snug transition-colors group-hover:text-rose-500"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      {pl.title}
-                    </h3>
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span style={{ color: 'var(--text-muted)' }}>
-                        {items.length > 0 ? `${done}/${items.length} lessons` : `${pl.videoCount ?? 0} videos`}
-                      </span>
-                      <span className="font-mono-stats font-semibold text-emerald-500">
-                        {pct}%
-                      </span>
-                    </div>
-                    <div
-                      className="h-1.5 w-full overflow-hidden rounded-full"
-                      style={{ backgroundColor: 'var(--bg-canvas)' }}
-                    >
-                      <div
-                        className="h-full rounded-full bg-emerald-500 transition-all duration-300"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  </div>
-                </Link>
-              );
-            })}
-          </div>
-        )}
-      </section>
-    </div>
-  );
 
   return (
     <motion.div
@@ -1019,7 +554,7 @@ export function UserDashboardPage() {
       transition={{ duration: 0.2 }}
       className="space-y-6 pb-12"
     >
-      {/* Personalized Study Profile Hero */}
+      {/* 1. Stable Native Study Profile Hero (always mounted, zero swap!) */}
       <section
         className="surface-card relative overflow-hidden rounded-2xl p-6 sm:p-7"
         style={{
@@ -1078,7 +613,36 @@ export function UserDashboardPage() {
             </div>
           </div>
 
-          <div className="flex flex-col items-start sm:items-end gap-1.5 shrink-0">
+          <div className="flex flex-col items-start sm:items-end gap-2 shrink-0">
+            {/* Subtle Monitor Navigation Links — STRICTLY for allowlisted monitor users */}
+            {viewModel.showHeaderMonitorLinks && monitorHandle && (
+              <div className="flex flex-wrap items-center gap-1.5" data-testid="dashboard-monitor-links">
+                <button
+                  type="button"
+                  onClick={() => void loadMonitorReport({ silent: true })}
+                  disabled={monitorRefreshing}
+                  className="btn-secondary inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3 w-3 ${monitorRefreshing ? 'animate-spin text-rose-500' : ''}`} />
+                  Refresh
+                </button>
+                <Link
+                  to="/monitor"
+                  className="btn-secondary inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold hover:text-rose-500"
+                >
+                  <ShieldCheck className="h-3 w-3 text-rose-500" />
+                  Monitor Hub
+                </Link>
+                <Link
+                  to={`/u/${monitorHandle}`}
+                  className="btn-secondary inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold hover:text-emerald-500"
+                >
+                  <ExternalLink className="h-3 w-3 text-emerald-500" />
+                  Public View
+                </Link>
+              </div>
+            )}
+
             <Link
               to={resumeTarget.to}
               data-testid="dashboard-resume-btn"
@@ -1104,7 +668,7 @@ export function UserDashboardPage() {
           </div>
         </div>
 
-        {/* Today's Cross-Device Study Goal Progress Bar (uses Monitor dailyGoalMinutes e.g. 10h!) */}
+        {/* Compact Today's Study Goal (Hub-only for normal users; combined compact breakdown for allowlisted users) */}
         <div
           className="mt-5 border-t pt-4 space-y-2"
           style={{ borderColor: 'var(--border-subtle)' }}
@@ -1124,7 +688,7 @@ export function UserDashboardPage() {
               <span style={{ color: 'var(--text-muted)' }}>
                 / {formatStudyMinutes(metrics.dailyGoalMinutes)}
               </span>
-              <span className="font-semibold text-emerald-500">{metrics.dailyGoalPercent}%</span>
+              <span className="font-semibold text-emerald-500">({metrics.dailyGoalPercent}%)</span>
             </div>
           </div>
           <div
@@ -1136,9 +700,9 @@ export function UserDashboardPage() {
               style={{ width: `${metrics.dailyGoalPercent}%` }}
             />
           </div>
-          {metrics.hasMonitorData && (
+          {viewModel.showDeviceGoalSubtitle && (
             <p className="font-mono-stats text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              Hub {formatStudyDurationExact(metrics.todayHubSeconds)} • Laptop{' '}
+              Hub {formatStudyDurationExact(metrics.todayHubSeconds)} (Drive) • Laptop{' '}
               {formatStudyDurationExact(metrics.todayLaptopSeconds)} • Mobile{' '}
               {formatStudyDurationExact(metrics.todayMobileSeconds)}
             </p>
@@ -1146,8 +710,8 @@ export function UserDashboardPage() {
         </div>
       </section>
 
-      {/* Non-silent Monitor Error / Expired Token Unlock Banner */}
-      {monitorHandle && monitorError && !monitorReport && (
+      {/* 2. Dedicated Cross-Device Enrichment Slot (STRICTLY allowlisted monitor users; ZERO layout-swap of Drive sections!) */}
+      {viewModel.monitorSlotState === 'error' && monitorError && (
         <section
           className="surface-card rounded-2xl border border-amber-500/40 bg-amber-500/[0.06] p-4 sm:p-5 space-y-3"
           data-testid="dashboard-monitor-error"
@@ -1162,8 +726,8 @@ export function UserDashboardPage() {
               <div className="space-y-0.5 min-w-0">
                 <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
                   {monitorError.code === 'LOCKED'
-                    ? 'Multi-Device Monitor paused — verification needed'
-                    : 'Unable to load multi-device monitor stats'}
+                    ? 'Cross-device Monitor paused — verification needed'
+                    : 'Unable to load cross-device monitor stats'}
                 </p>
                 <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                   {monitorError.message}
@@ -1223,37 +787,34 @@ export function UserDashboardPage() {
         </section>
       )}
 
-      {/* Subtle Loading Skeleton for Monitor Strip (while initial fetch runs) */}
-      {monitorHandle && monitorLoading && !monitorReport && !monitorError && (
-        <div className="surface-card flex items-center gap-2.5 rounded-2xl px-5 py-4 text-xs" style={{ color: 'var(--text-muted)' }}>
-          <Loader2 className="h-4 w-4 animate-spin text-rose-500" />
-          Loading live multi-device stats for @{monitorHandle}...
-        </div>
+      {viewModel.monitorSlotState === 'loading' && (
+        <section
+          className="surface-card rounded-2xl p-5 space-y-4 min-h-[168px]"
+          data-testid="dashboard-monitor-skeleton"
+          aria-busy="true"
+        >
+          <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-rose-500" />
+            <span>Loading cross-device study breakdown for @{monitorHandle}...</span>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            {[0, 1, 2, 3].map((i) => (
+              <div
+                key={i}
+                className="h-24 rounded-xl border animate-pulse"
+                style={{
+                  borderColor: 'var(--border-subtle)',
+                  backgroundColor: 'var(--bg-canvas)',
+                }}
+              />
+            ))}
+          </div>
+        </section>
       )}
 
-      {/* Unified Live Multi-Device Monitor Strip (Hub Player + Laptop + Mobile) */}
-      {monitorHandle && monitorReport && (
-        <UnifiedMultiDeviceLiveStrip
-          status={monitorReport.profile.liveStatus}
-          watching={monitorReport.profile.currentlyWatching ?? null}
-          visibleSessions={monitorReport.profile.visibleSessions ?? []}
-          backgroundMedia={monitorReport.profile.backgroundMedia ?? []}
-          mobileState={monitorReport.profile.mobileState ?? monitorProfile?.mobileState ?? null}
-          serverNow={monitorReport.serverNow}
-          realtimeStatus={realtimeStatus}
-          monitorHandle={monitorHandle}
-          lastActiveAt={monitorReport.profile.lastActiveAt ?? monitorProfile?.lastSeenAt ?? null}
-          lastSeenAt={monitorReport.profile.lastSeenAt ?? monitorProfile?.lastSeenAt ?? null}
-          onRefresh={() => void loadMonitorReport({ silent: true })}
-          isRefreshing={monitorRefreshing}
-        />
-      )}
-
-      {/* Full /u/:handle Parity Report (Tabs + Date Pills + 4 KPIs + Trend + Time by Source + Timeline + Hub Library!) */}
-      {monitorReport ? (
-        <MonitorReportBody
-          mode="owner"
-          report={monitorReport}
+      {viewModel.monitorSlotState === 'ready' && effectiveMonitorReport && (
+        <DashboardMonitorSection
+          report={effectiveMonitorReport}
           range={range}
           onRangeChange={setRange}
           selectedDate={selectedDate}
@@ -1265,110 +826,477 @@ export function UserDashboardPage() {
           onSyncCoding={() => void handleSyncCoding()}
           mergedCurrentStreak={metrics.currentStreak}
           mergedLongestStreak={metrics.longestStreak}
-          showBuiltinHeatmap={false}
-          showLectureLog={false}
-          librarySection={hubLibrarySection}
+          localHubTodayMinutes={todayEntry?.studyMinutes ?? 0}
         />
-      ) : (
-        <>
-          {/* Guest / No-Monitor Fallback: Clean Hub-Local KPIs + Preserved Library Analytics */}
-          <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                  {t.dashboard.currentStreak}
-                </span>
-                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500/12 text-amber-500">
-                  <Flame className="h-4 w-4" />
-                </div>
-              </div>
-              <div className="mt-3 flex items-baseline justify-between gap-2">
-                <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                  {metrics.currentStreak}
-                  <span className="ml-1 text-sm font-medium" style={{ color: 'var(--text-muted)' }}>
-                    {t.dashboard.days}
-                  </span>
-                </p>
-                <span className="inline-flex items-center gap-1 text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  <Award className="h-3.5 w-3.5 text-violet-400" />
-                  {tf(t.dashboard.bestStreak, { count: metrics.longestStreak })}
-                </span>
-              </div>
-            </div>
-
-            <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                  {t.dashboard.studiedToday}
-                </span>
-                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-500/12 text-rose-500">
-                  <Clock className="h-4 w-4" />
-                </div>
-              </div>
-              <div className="mt-3 flex items-baseline justify-between gap-2">
-                <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                  {formatStudyDurationExact(metrics.todayTotalSeconds, metrics.todayTotalMinutes)}
-                </p>
-                <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  {tf(t.dashboard.openedToday, { count: todayEntry?.opened ?? 0 })}
-                </span>
-              </div>
-            </div>
-
-            <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                  {t.dashboard.totalStudyHours}
-                </span>
-                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-cyan-500/12 text-cyan-500">
-                  <Timer className="h-4 w-4" />
-                </div>
-              </div>
-              <div className="mt-3 space-y-1">
-                <div className="flex items-baseline justify-between gap-2">
-                  <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                    {totalHoursNumeric}
-                    <span className="ml-1 text-sm font-medium" style={{ color: 'var(--text-muted)' }}>
-                      {t.dashboard.hrs}
-                    </span>
-                  </p>
-                  <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                    {tf(t.dashboard.activeDays, { count: activeDaysCount })}
-                  </span>
-                </div>
-                {metrics.hasMonitorData && (
-                  <p className="font-mono-stats truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    Hub {totalHubHoursNumeric}h • Devices {totalDevicesHoursNumeric}h
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                  {t.dashboard.lessonsCompleted}
-                </span>
-                <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-500">
-                  <CheckCircle2 className="h-4 w-4" />
-                </div>
-              </div>
-              <div className="mt-3 flex items-baseline justify-between gap-2">
-                <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                  {stats.totalCompleted}
-                </p>
-                <span className="font-mono-stats text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  {totalTrackedItems > 0
-                    ? tf(t.dashboard.pctOfLibrary, { pct: overallCompletionPct })
-                    : t.dashboard.markedDone}
-                </span>
-              </div>
-            </div>
-          </section>
-
-          {hubLibrarySection}
-        </>
       )}
+
+      {/* 3. Pure Original Hub-Only KPIs (for Guest & Non-Allowlisted users ONLY) */}
+      {viewModel.showHubOnlyKpis && (
+        <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" data-testid="dashboard-hub-kpis">
+          <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                {t.dashboard.currentStreak}
+              </span>
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500/12 text-amber-500">
+                <Flame className="h-4 w-4" />
+              </div>
+            </div>
+            <div className="mt-3 flex items-baseline justify-between gap-2">
+              <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                {metrics.currentStreak}
+                <span className="ml-1 text-sm font-medium" style={{ color: 'var(--text-muted)' }}>
+                  {t.dashboard.days}
+                </span>
+              </p>
+              <span className="inline-flex items-center gap-1 text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                <Award className="h-3.5 w-3.5 text-violet-400" />
+                {tf(t.dashboard.bestStreak, { count: metrics.longestStreak })}
+              </span>
+            </div>
+          </div>
+
+          <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                {t.dashboard.studiedToday}
+              </span>
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-500/12 text-rose-500">
+                <Clock className="h-4 w-4" />
+              </div>
+            </div>
+            <div className="mt-3 flex items-baseline justify-between gap-2">
+              <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                {formatStudyDurationExact(metrics.todayTotalSeconds, metrics.todayTotalMinutes)}
+              </p>
+              <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                {tf(t.dashboard.openedToday, { count: todayEntry?.opened ?? 0 })}
+              </span>
+            </div>
+          </div>
+
+          <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                {t.dashboard.totalStudyHours}
+              </span>
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-cyan-500/12 text-cyan-500">
+                <Timer className="h-4 w-4" />
+              </div>
+            </div>
+            <div className="mt-3 flex items-baseline justify-between gap-2">
+              <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                {totalHoursNumeric}
+                <span className="ml-1 text-sm font-medium" style={{ color: 'var(--text-muted)' }}>
+                  {t.dashboard.hrs}
+                </span>
+              </p>
+              <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                {tf(t.dashboard.activeDays, { count: activeDaysCount })}
+              </span>
+            </div>
+          </div>
+
+          <div className="surface-card-hover flex h-full flex-col justify-between rounded-2xl p-5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+                {t.dashboard.lessonsCompleted}
+              </span>
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-500">
+                <CheckCircle2 className="h-4 w-4" />
+              </div>
+            </div>
+            <div className="mt-3 flex items-baseline justify-between gap-2">
+              <p className="font-mono-stats text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                {stats.totalCompleted}
+              </p>
+              <span className="font-mono-stats text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                {totalTrackedItems > 0
+                  ? tf(t.dashboard.pctOfLibrary, { pct: overallCompletionPct })
+                  : t.dashboard.markedDone}
+              </span>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* 4. ALWAYS STABLY MOUNTED DRIVE / HUB LIBRARY SECTIONS (NEVER hidden or swapped out!) */}
+      <div className="space-y-6" data-testid="dashboard-drive-sections">
+        {/* Full-Width GitHub/LeetCode-Style Study Consistency Heatmap */}
+        <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-rose-500/15 text-rose-500">
+                <Flame className="h-4.5 w-4.5" />
+              </div>
+              <div>
+                <h2 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                  {t.dashboard.heatmapTitle}
+                </h2>
+                <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
+                  {metrics.hasMonitorData
+                    ? '20-week merged study activity (Google Drive Hub + cross-device Supabase logs)'
+                    : t.dashboard.heatmapSub}
+                </p>
+              </div>
+            </div>
+
+            <span className="font-mono-stats text-xs" style={{ color: 'var(--text-secondary)' }}>
+              {hoveredCell
+                ? `${hoveredCell.label}: ${formatStudyMinutes(hoveredCell.studyMinutes)} studied • ${hoveredCell.opened} opened • ${hoveredCell.completed} completed`
+                : `${activeDaysCount} active day${activeDaysCount === 1 ? '' : 's'} logged`}
+            </span>
+          </div>
+
+          <div className="overflow-x-auto pb-1">
+            <div className="inline-flex flex-col gap-1.5 pr-4">
+              <div className="flex gap-1.5 pl-6 text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                {heatmapWeeks.map((week) => (
+                  <div
+                    key={week.weekIndex}
+                    className="relative h-3.5 w-4 shrink-0 overflow-visible font-mono"
+                  >
+                    {week.monthLabel && (
+                      <span className="absolute left-0 top-0 whitespace-nowrap">{week.monthLabel}</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex items-start gap-1.5">
+                <div
+                  className="flex w-4.5 shrink-0 flex-col gap-1.5 pt-0.5 font-mono text-[9px] leading-4"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  <span className="h-4 opacity-0">S</span>
+                  <span className="h-4">M</span>
+                  <span className="h-4 opacity-0">T</span>
+                  <span className="h-4">W</span>
+                  <span className="h-4 opacity-0">T</span>
+                  <span className="h-4">F</span>
+                  <span className="h-4 opacity-0">S</span>
+                </div>
+
+                <div className="flex gap-1.5">
+                  {heatmapWeeks.map((week) => (
+                    <div key={week.weekIndex} className="flex flex-col gap-1.5">
+                      {week.days.map((cell) => {
+                        if (cell.isFuture) {
+                          return <div key={cell.dateKey} className="h-4 w-4 shrink-0" aria-hidden="true" />;
+                        }
+                        return (
+                          <button
+                            key={cell.dateKey}
+                            type="button"
+                            onMouseEnter={() => setHoveredCell(cell)}
+                            onMouseLeave={() => setHoveredCell(null)}
+                            onFocus={() => setHoveredCell(cell)}
+                            onBlur={() => setHoveredCell(null)}
+                            title={`${cell.label} — ${formatStudyMinutes(cell.studyMinutes)} studied, ${cell.opened} opened, ${cell.completed} completed`}
+                            aria-label={`${cell.label}: ${formatStudyMinutes(cell.studyMinutes)} studied, ${cell.opened} opened, ${cell.completed} completed`}
+                            className={`h-4 w-4 shrink-0 rounded-[4px] border transition-transform hover:scale-125 ${LEVEL_CLASSES[cell.level]} ${
+                              cell.isToday ? 'ring-1 ring-zinc-900 dark:ring-zinc-100' : ''
+                            }`}
+                          />
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+            <span>Hover any square to inspect daily watch minutes and completed lessons</span>
+            <div className="flex items-center gap-1.5">
+              <span>Less</span>
+              {([0, 1, 2, 3, 4] as const).map((lvl) => (
+                <span key={lvl} className={`h-3 w-3 rounded-[3px] border ${LEVEL_CLASSES[lvl]}`} />
+              ))}
+              <span>More</span>
+            </div>
+          </div>
+        </section>
+
+        {/* Two-Column Analytics Charts: Restored Smooth Line/Area 14-Day Activity + Subject Progress */}
+        <section className="grid gap-5 lg:grid-cols-2">
+          <div className="surface-card rounded-2xl p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <TrendingUp className="h-4.5 w-4.5 text-rose-500" />
+                <h2 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                  {t.dashboard.activityChartTitle}
+                </h2>
+              </div>
+
+              <div
+                className="inline-flex rounded-lg border p-0.5"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setChartMode('minutes')}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                    chartMode === 'minutes' ? 'bg-rose-600 text-white' : 'hover:opacity-80'
+                  }`}
+                  style={chartMode === 'minutes' ? undefined : { color: 'var(--text-muted)' }}
+                >
+                  {t.dashboard.studyTimeTab}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartMode('lessons')}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                    chartMode === 'lessons' ? 'bg-emerald-600 text-white' : 'hover:opacity-80'
+                  }`}
+                  style={chartMode === 'lessons' ? undefined : { color: 'var(--text-muted)' }}
+                >
+                  {t.dashboard.lessonsTab}
+                </button>
+              </div>
+            </div>
+
+            {chartMode === 'minutes' ? (
+              !hasChartMinutes ? (
+                <div className="flex h-56 flex-col items-center justify-center text-center px-4">
+                  <Clock className="h-7 w-7 mb-2 opacity-40" style={{ color: 'var(--text-muted)' }} />
+                  <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    No watch time recorded in the last 14 days
+                  </p>
+                  <p className="mt-1 text-xs max-w-sm" style={{ color: 'var(--text-muted)' }}>
+                    Study minutes accumulate automatically while watching lectures inside the Player.
+                  </p>
+                </div>
+              ) : (
+                <div className="h-56 w-full" data-testid="dashboard-14d-area-chart">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={studySeries14d} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
+                      <defs>
+                        <linearGradient id="studyMinutesGradient" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#f43f5e" stopOpacity={0.35} />
+                          <stop offset="95%" stopColor="#f43f5e" stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-subtle)" />
+                      <XAxis
+                        dataKey="date"
+                        tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
+                        axisLine={false}
+                        tickLine={false}
+                        minTickGap={16}
+                      />
+                      <YAxis
+                        allowDecimals={false}
+                        tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <Tooltip
+                        content={<Activity14dTooltip showDeviceBreakdown={metrics.hasMonitorData} />}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="studyMinutes"
+                        name="Minutes Studied"
+                        stroke="#f43f5e"
+                        strokeWidth={2.25}
+                        fillOpacity={1}
+                        fill="url(#studyMinutesGradient)"
+                        dot={{ r: 2.5, fill: '#f43f5e', strokeWidth: 0 }}
+                        activeDot={{ r: 5, fill: '#f43f5e', stroke: 'var(--bg-surface)', strokeWidth: 2 }}
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              )
+            ) : !hasChartLessons ? (
+              <div className="flex h-56 flex-col items-center justify-center text-center px-4">
+                <BarChart3 className="h-7 w-7 mb-2 opacity-40" style={{ color: 'var(--text-muted)' }} />
+                <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  No lesson activity recorded in the last 14 days
+                </p>
+                <p className="mt-1 text-xs max-w-sm" style={{ color: 'var(--text-muted)' }}>
+                  Lessons opened or marked complete automatically appear here.
+                </p>
+              </div>
+            ) : (
+              <div className="h-56 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={studySeries14d} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-subtle)" />
+                    <XAxis
+                      dataKey="date"
+                      tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
+                      axisLine={false}
+                      tickLine={false}
+                      minTickGap={16}
+                    />
+                    <YAxis
+                      allowDecimals={false}
+                      tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <Tooltip
+                      cursor={{ fill: 'rgba(255,255,255,0.04)' }}
+                      contentStyle={{
+                        backgroundColor: 'var(--bg-surface)',
+                        border: '1px solid var(--border-strong)',
+                        borderRadius: '10px',
+                        fontSize: '12px',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                    <Bar dataKey="opened" name="Opened" fill="#71717a" radius={[4, 4, 0, 0]} maxBarSize={18} />
+                    <Bar dataKey="completed" name="Completed" fill="#10b981" radius={[4, 4, 0, 0]} maxBarSize={18} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </div>
+
+          {/* Subject Completion Progress (Google Drive Library) */}
+          <div className="surface-card rounded-2xl p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <GraduationCap className="h-4.5 w-4.5 text-emerald-500" />
+                <h2 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                  {t.dashboard.categoryMastery}
+                </h2>
+              </div>
+              {totalTrackedItems > 0 && (
+                <span className="font-mono-stats text-xs" style={{ color: 'var(--text-muted)' }}>
+                  {fallbackCompletedCount}/{totalTrackedItems} lessons done
+                </span>
+              )}
+            </div>
+
+            {categoryProgress.length === 0 ? (
+              <div className="flex h-56 flex-col items-center justify-center text-center px-4">
+                <BookOpen className="h-7 w-7 mb-2 opacity-40" style={{ color: 'var(--text-muted)' }} />
+                <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  No tracked courses yet
+                </p>
+                <p className="mt-1 text-xs max-w-sm" style={{ color: 'var(--text-muted)' }}>
+                  Add playlists or videos to any learning category to visualize completion mastery here.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3.5 max-h-56 overflow-y-auto pr-1">
+                {categoryProgress.map((cat) => (
+                  <Link
+                    key={cat.id}
+                    to={`/category/${cat.id}`}
+                    className="block rounded-xl border p-3 transition-colors hover:bg-black/3 dark:hover:bg-white/4"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-sm">
+                      <span className="truncate font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {cat.name}
+                      </span>
+                      <span className="font-mono-stats shrink-0 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                        {cat.completedItems}/{cat.totalItems} ({cat.completionPercent}%)
+                      </span>
+                    </div>
+                    <div
+                      className="mt-2 h-2 w-full overflow-hidden rounded-full"
+                      style={{ backgroundColor: 'var(--bg-canvas)' }}
+                    >
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${cat.accent.barColor}`}
+                        style={{ width: `${cat.completionPercent}%` }}
+                      />
+                    </div>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Active Courses (Google Drive Library) */}
+        <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ListVideo className="h-4.5 w-4.5 text-rose-500" />
+              <h2 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                {t.dashboard.activeCoursesTitle}
+              </h2>
+            </div>
+            <Link
+              to="/playlists"
+              className="inline-flex items-center gap-1 text-sm font-medium hover:underline"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              {t.dashboard.allPlaylists}
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+
+          {activeCourses.length === 0 ? (
+            <div className="py-8 text-center">
+              <p className="text-[15px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                {t.dashboard.noCoursesYet}
+              </p>
+              <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
+                {t.dashboard.noCoursesDesc}
+              </p>
+            </div>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {activeCourses.map((pl) => {
+                const items = pl.items ?? [];
+                const done = items.filter((i) => i.completed).length;
+                const pct = items.length > 0 ? Math.round((done / items.length) * 100) : 0;
+                const cat = getCategoryById(pl.categoryId);
+                return (
+                  <Link
+                    key={pl.id}
+                    to={`/watch/playlist/${pl.id}`}
+                    className="surface-card-hover group flex flex-col justify-between rounded-xl p-4 gap-3"
+                  >
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex items-center justify-between gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+                        <span className="truncate font-medium">{cat?.name ?? 'Course'}</span>
+                        <span className="shrink-0">
+                          {pl.lastAccessedAt ? formatRelativeTime(pl.lastAccessedAt) : 'Not started'}
+                        </span>
+                      </div>
+                      <h3
+                        className="line-clamp-2 text-[15px] font-semibold leading-snug transition-colors group-hover:text-rose-500"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {pl.title}
+                      </h3>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span style={{ color: 'var(--text-muted)' }}>
+                          {items.length > 0 ? `${done}/${items.length} lessons` : `${pl.videoCount ?? 0} videos`}
+                        </span>
+                        <span className="font-mono-stats font-semibold text-emerald-500">
+                          {pct}%
+                        </span>
+                      </div>
+                      <div
+                        className="h-1.5 w-full overflow-hidden rounded-full"
+                        style={{ backgroundColor: 'var(--bg-canvas)' }}
+                      >
+                        <div
+                          className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
     </motion.div>
   );
 }

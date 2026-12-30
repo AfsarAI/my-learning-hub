@@ -3,6 +3,116 @@ import type { DailyActivity } from '../types';
 import { formatStudyMinutes, getLastNDays, getLocalDateKey } from './format';
 import type { StreakStats } from './streaks';
 
+export interface DashboardViewModelInput {
+  authMode: 'guest' | 'authenticated' | 'unauthenticated';
+  isMonitorAllowed: boolean;
+  monitorHandle: string | null;
+  monitorLoading: boolean;
+  monitorError: string | null;
+  monitorReport: MonitorViewResponse | null;
+}
+
+export interface DashboardViewModel {
+  isMonitorEligible: boolean;
+  tabsVisible: boolean;
+  shouldFetchMonitor: boolean;
+  showHeaderMonitorLinks: boolean;
+  showDeviceGoalSubtitle: boolean;
+  showHubOnlyKpis: boolean;
+  driveSectionsAlwaysMounted: true;
+  monitorSlotState: 'hidden' | 'loading' | 'error' | 'ready';
+}
+
+export function resolveDashboardViewModel(input: DashboardViewModelInput): DashboardViewModel {
+  const isMonitorEligible =
+    input.authMode === 'authenticated' &&
+    input.isMonitorAllowed &&
+    Boolean(input.monitorHandle);
+
+  const monitorSlotState: DashboardViewModel['monitorSlotState'] = !isMonitorEligible
+    ? 'hidden'
+    : input.monitorReport
+      ? 'ready'
+      : input.monitorError
+        ? 'error'
+        : 'loading';
+
+  return {
+    isMonitorEligible,
+    tabsVisible: isMonitorEligible && Boolean(input.monitorReport),
+    shouldFetchMonitor: isMonitorEligible,
+    showHeaderMonitorLinks: isMonitorEligible,
+    showDeviceGoalSubtitle: isMonitorEligible && Boolean(input.monitorReport),
+    showHubOnlyKpis: !isMonitorEligible,
+    driveSectionsAlwaysMounted: true,
+    monitorSlotState,
+  };
+}
+
+export interface ReconciledLaptopSummary {
+  studySeconds: number;
+  distractionSeconds: number;
+  shortsSeconds: number;
+  otherSeconds: number;
+  nonStudySeconds: number;
+  totalActiveSeconds: number;
+}
+
+export function reconcileLaptopSummary(summary: {
+  studySeconds: number;
+  distractionSeconds: number;
+  shortsSeconds: number;
+  otherSeconds: number;
+}): ReconciledLaptopSummary {
+  const studySeconds = Math.max(0, Math.round(summary.studySeconds || 0));
+  const distractionSeconds = Math.max(0, Math.round(summary.distractionSeconds || 0));
+  const shortsSeconds = Math.max(0, Math.round(summary.shortsSeconds || 0));
+  const otherSeconds = Math.max(0, Math.round(summary.otherSeconds || 0));
+  const nonStudySeconds = distractionSeconds + shortsSeconds + otherSeconds;
+  return {
+    studySeconds,
+    distractionSeconds,
+    shortsSeconds,
+    otherSeconds,
+    nonStudySeconds,
+    totalActiveSeconds: studySeconds + nonStudySeconds,
+  };
+}
+
+export interface ReconciledMobileSummary {
+  studySeconds: number;
+  distractionSeconds: number;
+  otherNonStudySeconds: number;
+  nonStudySeconds: number;
+  callsSeconds: number;
+  totalActiveSeconds: number;
+}
+
+export function reconcileMobileSummary(summary: {
+  totalScreenSeconds: number;
+  studySeconds: number;
+  distractionSeconds: number;
+  callsSeconds: number;
+}): ReconciledMobileSummary {
+  const studySeconds = Math.max(0, Math.round(summary.studySeconds || 0));
+  const rawTotal = Math.max(studySeconds, Math.round(summary.totalScreenSeconds || 0));
+  const nonStudySeconds = Math.max(0, rawTotal - studySeconds);
+  const distractionSeconds = Math.min(
+    nonStudySeconds,
+    Math.max(0, Math.round(summary.distractionSeconds || 0))
+  );
+  const otherNonStudySeconds = Math.max(0, nonStudySeconds - distractionSeconds);
+  const callsSeconds = Math.max(0, Math.round(summary.callsSeconds || 0));
+  return {
+    studySeconds,
+    distractionSeconds,
+    otherNonStudySeconds,
+    nonStudySeconds,
+    callsSeconds,
+    totalActiveSeconds: studySeconds + nonStudySeconds,
+  };
+}
+
 export interface UnifiedDashboardMetrics {
   hasMonitorData: boolean;
   todayHubSeconds: number;
