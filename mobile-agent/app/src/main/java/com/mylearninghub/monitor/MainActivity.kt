@@ -31,6 +31,8 @@ class MainActivity : Activity() {
     private lateinit var tvLiveStatus: TextView
     private lateinit var tvLastSync: TextView
     private lateinit var tvCurrentDetail: TextView
+    private lateinit var tvPrivacyGuard: TextView
+    private lateinit var tvChromeNotifTip: TextView
     private lateinit var btnToggleMonitor: Button
 
     private lateinit var badgeTokenState: TextView
@@ -83,6 +85,8 @@ class MainActivity : Activity() {
         tvLiveStatus = findViewById(R.id.tvLiveStatus)
         tvLastSync = findViewById(R.id.tvLastSync)
         tvCurrentDetail = findViewById(R.id.tvCurrentDetail)
+        tvPrivacyGuard = findViewById(R.id.tvPrivacyGuard)
+        tvChromeNotifTip = findViewById(R.id.tvChromeNotifTip)
         btnToggleMonitor = findViewById(R.id.btnToggleMonitor)
 
         badgeTokenState = findViewById(R.id.badgeTokenState)
@@ -144,6 +148,10 @@ class MainActivity : Activity() {
 
         btnOpenAppInfo.setOnClickListener {
             openAppInfo()
+        }
+
+        tvChromeNotifTip.setOnClickListener {
+            openChromeNotifSettings()
         }
 
         cardUsageAccess.setOnClickListener {
@@ -247,6 +255,26 @@ class MainActivity : Activity() {
             startActivity(intent)
         } catch (_: Exception) {
             startActivity(Intent(Settings.ACTION_SETTINGS))
+        }
+    }
+
+    private fun openChromeNotifSettings() {
+        val chromePkg = "com.android.chrome"
+        try {
+            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, chromePkg)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.parse("package:$chromePkg")
+                    }
+                )
+            } catch (_: Exception) {
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            }
         }
     }
 
@@ -442,6 +470,20 @@ class MainActivity : Activity() {
         )
 
         cardRestrictedHelp.visibility = if (!usageOk || !notifOk || !a11yOk) View.VISIBLE else View.GONE
+
+        // Zero-URL Browser Privacy Guard Diagnostics
+        val chromeNotifOn = notifOk && LiveSignalBus.hasObservedNotifForAny(LiveSignalBus.chromePackages)
+        val braveNotifOn = notifOk && LiveSignalBus.hasObservedNotifForAny(LiveSignalBus.bravePackages)
+        val incPkgs = LiveSignalBus.allIncognitoPackages()
+        val incLabels = buildList {
+            if (incPkgs.any { it in LiveSignalBus.chromePackages }) add("Chrome")
+            if (incPkgs.any { it in LiveSignalBus.bravePackages }) add("Brave")
+            if (incPkgs.any { it !in LiveSignalBus.chromePackages && it !in LiveSignalBus.bravePackages }) add("Other")
+        }
+        val incText = if (incLabels.isEmpty()) "none" else incLabels.joinToString(", ")
+        tvPrivacyGuard.text =
+            "Browser Privacy Guard: Chrome notif=${if (chromeNotifOn) "ON" else "MISSING"} • Brave notif=${if (braveNotifOn) "ON" else "MISSING"} • Incognito=[$incText]"
+        tvChromeNotifTip.visibility = if (!chromeNotifOn) View.VISIBLE else View.GONE
 
         applyPermissionCard(cardUsageAccess, badgeUsageAccess, usageOk, required = true)
         applyPermissionCard(cardNotifAccess, badgeNotifAccess, notifOk, required = true)

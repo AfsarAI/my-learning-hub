@@ -61,7 +61,7 @@
                         android:paddingTop="2dp"
                         android:paddingEnd="7dp"
                         android:paddingBottom="2dp"
-                        android:text="v1.3"
+                        android:text="v1.4"
                         android:textColor="#FB7185"
                         android:textSize="10sp"
                         android:textStyle="bold" />
@@ -147,6 +147,37 @@
                     android:text="Zero screenshots, call audio, SMS/OTP, or chat message bodies."
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
+            </LinearLayout>
+
+            <!-- Zero-URL Browser Privacy Guard Diagnostics -->
+            <LinearLayout
+                android:id="@+id/boxPrivacyGuard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/preview_box"
+                android:orientation="vertical"
+                android:padding="10dp">
+
+                <TextView
+                    android:id="@+id/tvPrivacyGuard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Browser Privacy Guard: Chrome notif=MISSING • Brave notif=MISSING • Incognito=none"
+                    android:textColor="@color/text_muted"
+                    android:textSize="10.5sp" />
+
+                <TextView
+                    android:id="@+id/tvChromeNotifTip"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:text="Tip: Ensure Chrome → App Notifications is ON so Android posts Incognito status. (Tap to open)"
+                    android:textColor="@color/accent_amber_text"
+                    android:textSize="10.5sp"
+                    android:visibility="gone" />
             </LinearLayout>
 
             <Button

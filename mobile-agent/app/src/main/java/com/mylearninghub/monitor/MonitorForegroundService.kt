@@ -43,6 +43,7 @@ class MonitorForegroundService : Service() {
         private const val DELTA_FLUSH_MS = 20_000L
         private const val KEEPALIVE_SCREEN_ON_MS = 30_000L
         private const val KEEPALIVE_SCREEN_OFF_MS = 90_000L
+        private const val BROWSER_URL_SETTLE_MS = 700L
 
         @Volatile
         var isRunning = false
@@ -66,8 +67,15 @@ class MonitorForegroundService : Service() {
     private val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
     private var tickFuture: ScheduledFuture<*>? = null
     private var coalescedSendFuture: ScheduledFuture<*>? = null
+    private var browserSettleFuture: ScheduledFuture<*>? = null
     private val pendingSeconds = ConcurrentHashMap<String, Int>()
     private val labelCache = ConcurrentHashMap<String, String>()
+
+    // 700ms browser domain settle window (eliminates URL-before-Incognito-notification race!)
+    @Volatile
+    private var browserSettleKey: String? = null
+    @Volatile
+    private var browserSettleSinceMs: Long = 0L
 
     private val transientSystemPackages = setOf(
         "com.android.systemui",
@@ -187,6 +195,7 @@ class MonitorForegroundService : Service() {
     override fun onDestroy() {
         isRunning = false
         LiveSignalBus.setChangeListener(null)
+        browserSettleFuture?.cancel(true)
         coalescedSendFuture?.cancel(true)
         tickFuture?.cancel(true)
         try {
@@ -230,9 +239,54 @@ class MonitorForegroundService : Service() {
             p.endsWith(".launcher")
     }
 
+    private fun isBrowserUrlSettled(pkg: String, domain: String, nowMs: Long): Boolean {
+        val key = "${pkg.lowercase()}|${domain.lowercase()}"
+        if (browserSettleKey != key) {
+            browserSettleKey = key
+            browserSettleSinceMs = nowMs
+            browserSettleFuture?.cancel(false)
+            if (!executor.isShutdown) {
+                browserSettleFuture = executor.schedule({
+                    try {
+                        LiveSignalBus.refreshBrowserIncognitoNotifications()
+                        sendSnapshot(forceFlushDeltas = false)
+                    } catch (_: Exception) {
+                    }
+                }, BROWSER_URL_SETTLE_MS + 40L, TimeUnit.MILLISECONDS)
+            }
+            return false
+        }
+        return nowMs - browserSettleSinceMs >= BROWSER_URL_SETTLE_MS
+    }
+
+    private fun clearBrowserSettle() {
+        browserSettleKey = null
+        browserSettleSinceMs = 0L
+        browserSettleFuture?.cancel(false)
+        browserSettleFuture = null
+    }
+
+    private fun shouldAccumulateTimeForPkg(pkg: String): Boolean {
+        val low = pkg.lowercase()
+        val isYtApp = low.contains("youtube")
+        val incPkgs = LiveSignalBus.allIncognitoPackages()
+        val isBrowser = LiveSignalBus.isBrowserPkg(low)
+        val isInc = isBrowser && low in incPkgs
+        if (isInc) return true // Logs strictly generic "<Browser> (Incognito)" screen time (0 study!)
+        val activeBrowser = LiveSignalBus.browserPage.get()
+        val isBrowserYt = isBrowser && activeBrowser?.packageName.equals(low, true) &&
+            (activeBrowser?.videoId != null || activeBrowser?.domain?.contains("youtube.com") == true)
+        if (isYtApp || isBrowserYt) {
+            // Strict play-only rule: paused YouTube lectures MUST NOT accumulate time!
+            val fgMedia = resolveForegroundMedia(pkg, fgIsIncognito = false)
+            return fgMedia != null && fgMedia.isPlaying
+        }
+        return true
+    }
+
     private fun onTick() {
         val now = System.currentTimeMillis()
-        val dtSec = ((now - lastTickMs) / 1000L).toInt().coerceIn(0, 15)
+        val dtSec = ((now - lastTickMs) / 1000L).toInt().coerceIn(0, 5)
         lastTickMs = now
 
         if (!screenOn && LiveSignalBus.currentCall() == null) {
@@ -247,6 +301,7 @@ class MonitorForegroundService : Service() {
         if (!usageGranted) {
             lastPackage = null
             lastAppName = null
+            clearBrowserSettle()
             LiveSignalBus.currentForegroundPkg.set(null)
             MlhNotificationListener.rescanMediaSessions(null)
             if (now - lastKeepAliveMs >= KEEPALIVE_SCREEN_ON_MS) {
@@ -261,17 +316,19 @@ class MonitorForegroundService : Service() {
 
         if (!fgPkg.isNullOrBlank()) {
             val isLauncher = isHomeLauncher(fgPkg)
-            if (dtSec > 0 && lastPackage == fgPkg && !isLauncher) {
-                pendingSeconds[fgPkg] = (pendingSeconds[fgPkg] ?: 0) + dtSec
+            if (dtSec > 0 && lastPackage == fgPkg && !isLauncher && shouldAccumulateTimeForPkg(fgPkg)) {
+                pendingSeconds[fgPkg] = ((pendingSeconds[fgPkg] ?: 0) + dtSec).coerceAtMost(45)
             }
             val changed = fgPkg != lastPackage
             if (changed) {
                 val prevPkg = lastPackage
-                if (prevPkg != null && dtSec > 0 && !isHomeLauncher(prevPkg)) {
-                    pendingSeconds[prevPkg] = (pendingSeconds[prevPkg] ?: 0) + dtSec
+                if (prevPkg != null && dtSec > 0 && !isHomeLauncher(prevPkg) && shouldAccumulateTimeForPkg(prevPkg)) {
+                    pendingSeconds[prevPkg] = ((pendingSeconds[prevPkg] ?: 0) + dtSec).coerceAtMost(45)
                 }
                 lastPackage = fgPkg
                 lastAppName = resolveAppName(fgPkg)
+                clearBrowserSettle()
+                LiveSignalBus.refreshBrowserIncognitoNotifications()
                 LiveSignalBus.clearBrowserIfNot(fgPkg)
                 LiveSignalBus.clearYouTubeIfNot(fgPkg)
                 sendSnapshot(forceFlushDeltas = pendingSeconds.isNotEmpty())
@@ -377,29 +434,51 @@ class MonitorForegroundService : Service() {
         val notifGranted = PermissionHelper.hasNotificationAccess(this)
         val call = LiveSignalBus.currentCall()
 
+        // Final synchronous notification re-poll BEFORE reading ANY browser URL!
         val effectivePkg = if (usageGranted) lastPackage else null
         val effectiveApp = if (usageGranted) lastAppName else null
         val isLauncher = isHomeLauncher(effectivePkg, effectiveApp)
+        val fgIsBrowser = LiveSignalBus.isBrowserPkg(effectivePkg)
+        if (fgIsBrowser) {
+            LiveSignalBus.refreshBrowserIncognitoNotifications()
+        }
 
         val incPackages = LiveSignalBus.allIncognitoPackages()
-        val fgIsBrowser = LiveSignalBus.isBrowserPkg(effectivePkg)
         val fgIsIncognito = fgIsBrowser && effectivePkg!!.lowercase() in incPackages
+        if (fgIsIncognito || !fgIsBrowser) {
+            clearBrowserSettle()
+        }
 
-        // Strict fail-closed scrub for Incognito browsers!
-        val browser = if (!isLauncher && fgIsBrowser && !fgIsIncognito) {
+        // Strict fail-closed scrub + 700ms settle window for new/changed browser domains!
+        val rawBrowser = if (!isLauncher && fgIsBrowser && !fgIsIncognito) {
             LiveSignalBus.browserPage.get()?.takeIf { it.packageName.equals(effectivePkg, ignoreCase = true) }
         } else null
+        val browser = if (rawBrowser != null && isBrowserUrlSettled(effectivePkg!!, rawBrowser.domain, now)) {
+            // Re-poll one last time at the end of the 700ms settle window!
+            LiveSignalBus.refreshBrowserIncognitoNotifications()
+            if (LiveSignalBus.isBrowserIncognito(effectivePkg)) {
+                LiveSignalBus.clearBrowserFor(effectivePkg)
+                clearBrowserSettle()
+                null
+            } else {
+                rawBrowser
+            }
+        } else {
+            null
+        }
+        val finalIncPackages = LiveSignalBus.allIncognitoPackages()
+        val finalFgIsIncognito = fgIsBrowser && effectivePkg!!.lowercase() in finalIncPackages
 
-        val fgMedia = if (!isLauncher) resolveForegroundMedia(effectivePkg, fgIsIncognito) else null
+        val fgMedia = if (!isLauncher) resolveForegroundMedia(effectivePkg, finalFgIsIncognito) else null
         val bgMedia = LiveSignalBus.backgroundMediaList.get()
             .filter { item ->
                 val pLow = item.packageName.lowercase()
                 (effectivePkg == null || !item.packageName.equals(effectivePkg, ignoreCase = true)) &&
-                    !(LiveSignalBus.isBrowserPkg(pLow) && pLow in incPackages)
+                    !(LiveSignalBus.isBrowserPkg(pLow) && pLow in finalIncPackages)
             }
             .take(2)
 
-        val isShort = !fgIsIncognito &&
+        val isShort = !finalFgIsIncognito &&
             (fgMedia?.isShort == true || (effectivePkg?.contains("youtube", true) == true && LiveSignalBus.youtubeShortVisible.get()))
 
         // Seek / scrub detection (forward OR backward jump >= 3s!)
@@ -423,8 +502,8 @@ class MonitorForegroundService : Service() {
             append(usageGranted).append('|')
             append(notifGranted).append('|')
             append(effectivePkg.orEmpty()).append('|')
-            append(fgIsIncognito).append('|')
-            append(incPackages.sorted().joinToString(",")).append('|')
+            append(finalFgIsIncognito).append('|')
+            append(finalIncPackages.sorted().joinToString(",")).append('|')
             append(call?.type.orEmpty()).append('|')
             append(call?.app.orEmpty()).append('|')
             append(browser?.domain.orEmpty()).append('|')
@@ -457,7 +536,7 @@ class MonitorForegroundService : Service() {
         }
 
         val incPkgArray = JSONArray()
-        for (p in incPackages.sorted()) incPkgArray.put(p)
+        for (p in finalIncPackages.sorted()) incPkgArray.put(p)
 
         val body = JSONObject().apply {
             put("liveStatus", liveStatus)
@@ -466,13 +545,13 @@ class MonitorForegroundService : Service() {
             put("notificationAccessGranted", notifGranted)
             put("packageName", effectivePkg ?: JSONObject.NULL)
             put("appName", if (isLauncher) "Home Screen" else (effectiveApp ?: JSONObject.NULL))
-            put("incognitoOpen", fgIsIncognito || incPackages.isNotEmpty())
-            put("isPrivateWindow", fgIsIncognito)
+            put("incognitoOpen", finalFgIsIncognito || finalIncPackages.isNotEmpty())
+            put("isPrivateWindow", finalFgIsIncognito)
             put("incognitoPackages", incPkgArray)
             if (seekDetected) put("seekDetected", true)
 
-            if (!fgIsIncognito && browser?.domain != null) put("browserDomain", browser.domain)
-            if (!fgIsIncognito && browser?.url != null) put("browserUrl", browser.url)
+            if (!finalFgIsIncognito && browser?.domain != null) put("browserDomain", browser.domain)
+            if (!finalFgIsIncognito && browser?.url != null) put("browserUrl", browser.url)
             if (batteryPct != null) put("batteryPercent", batteryPct)
             if (isCharging != null) put("isCharging", isCharging)
             put("studyDate", studyDate)
@@ -489,7 +568,7 @@ class MonitorForegroundService : Service() {
                 })
             }
 
-            if (!fgIsIncognito && fgMedia != null) {
+            if (!finalFgIsIncognito && fgMedia != null) {
                 put("media", JSONObject().apply {
                     put("title", fgMedia.title)
                     put("app", fgMedia.appName)
@@ -497,13 +576,14 @@ class MonitorForegroundService : Service() {
                     if (fgMedia.channelName != null) put("channelName", fgMedia.channelName)
                     put("isShort", fgMedia.isShort)
                     put("isPlaying", fgMedia.isPlaying)
+                    put("mediaState", if (fgMedia.isPlaying) "playing" else "paused")
                     put("playbackRate", fgMedia.playbackRate.toDouble())
                     put("positionSampledAtMs", fgMedia.positionSampledAtMs)
                     if (fgMedia.positionSeconds != null) put("positionSeconds", fgMedia.positionSeconds)
                     if (fgMedia.durationSeconds != null) put("durationSeconds", fgMedia.durationSeconds)
                     put("source", fgMedia.source)
                 })
-            } else if (!fgIsIncognito && isShort && effectivePkg?.contains("youtube", true) == true) {
+            } else if (!finalFgIsIncognito && isShort && effectivePkg?.contains("youtube", true) == true) {
                 // Never drop Shorts even if MediaSession and videoId are completely absent!
                 put("media", JSONObject().apply {
                     put("title", "YouTube Short")
@@ -541,13 +621,15 @@ class MonitorForegroundService : Service() {
                     if (secs <= 0 || isHomeLauncher(pkg)) continue
                     val pkgLow = pkg.lowercase()
                     val pkgIsBrowser = LiveSignalBus.isBrowserPkg(pkgLow)
-                    val pkgIsIncognito = pkgIsBrowser && pkgLow in incPackages
+                    val pkgIsIncognito = pkgIsBrowser && pkgLow in finalIncPackages
                     val pkgBrowser = if (pkgIsBrowser && !pkgIsIncognito && pkg.equals(effectivePkg, true)) browser else null
                     val pkgMedia = if (!pkgIsIncognito && pkg.equals(effectivePkg, true)) fgMedia else null
+                    val pkgIsYt = pkgLow.contains("youtube") || pkgBrowser?.videoId != null || pkgBrowser?.domain?.contains("youtube.com") == true
+                    val effectiveSecs = if (pkgIsYt && pkgMedia != null && !pkgMedia.isPlaying) 0 else secs.coerceAtMost(45)
                     arr.put(JSONObject().apply {
                         put("packageName", pkg)
                         put("appName", resolveAppName(pkg))
-                        put("secondsDelta", secs.coerceAtMost(1800))
+                        put("secondsDelta", effectiveSecs)
                         if (pkgIsIncognito) {
                             put("isPrivateWindow", true)
                         } else {
@@ -556,11 +638,15 @@ class MonitorForegroundService : Service() {
                             if (pkgMedia != null) {
                                 if (pkgMedia.videoId != null) put("videoId", pkgMedia.videoId)
                                 put("title", pkgMedia.title)
+                                put("isPlaying", pkgMedia.isPlaying)
+                                put("mediaState", if (pkgMedia.isPlaying) "playing" else "paused")
+                                put("hasVideoElement", true)
                                 if (pkgMedia.channelName != null) put("channelName", pkgMedia.channelName)
                                 put("isShort", pkgMedia.isShort)
                                 if (pkgMedia.durationSeconds != null) put("durationSeconds", pkgMedia.durationSeconds)
                             } else if (pkgLow.contains("youtube") && isShort) {
                                 put("isShort", true)
+                                put("isPlaying", true)
                                 put("title", "YouTube Short")
                             }
                         }
@@ -588,7 +674,7 @@ class MonitorForegroundService : Service() {
                 !screenOn -> "Screen locked • Idle"
                 !usageGranted -> "Grant Usage Access below to detect active apps (WhatsApp, YouTube, etc.)"
                 isLauncher -> if (bgMedia.isNotEmpty()) "Home Screen • Playing ${bgMedia.first().appName}" else "Home Screen • Idle"
-                fgIsIncognito -> "${effectiveApp ?: "Browser"} • Incognito (Site hidden)"
+                finalFgIsIncognito -> "${effectiveApp ?: "Browser"} • Incognito (Site hidden)"
                 isShort -> {
                     val handleTag = fgMedia?.channelName?.let { " • @$it" }.orEmpty()
                     "YouTube Shorts • Active$handleTag"
@@ -605,7 +691,7 @@ class MonitorForegroundService : Service() {
                 !effectiveApp.isNullOrBlank() -> "$effectiveApp • Active"
                 else -> "Waiting for first app switch..."
             }
-            val incTag = if (incPackages.isNotEmpty() && !fgIsIncognito) " • Incognito" else ""
+            val incTag = if (finalIncPackages.isNotEmpty() && !finalFgIsIncognito) " • Incognito" else ""
             LiveSignalBus.lastPreview.set("$statusLabel$incTag")
             MonitorPrefs.recordSync(this, "$statusLabel$incTag")
             LiveSignalBus.notifyUiOnly()

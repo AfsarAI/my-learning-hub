@@ -2,7 +2,7 @@
   'use strict';
 
   const HUB_BASE_DEFAULT = 'https://my-learning-hub-steel.vercel.app';
-  const FLUSH_INTERVAL_MS = 20_000;
+  const FLUSH_INTERVAL_MS = 15_000;
   const URL_CHECK_INTERVAL_MS = 1_000;
   const SEEK_THRESHOLD_SEC = 4;
 
@@ -17,6 +17,9 @@
   let accumulatedSec = 0;
   let lastTickMs = null;
   let lastExpectedPos = null;
+  let lastObservedTime = null;
+  let lastTimeAdvanceMs = 0;
+  let isBufferingOrStalled = false;
   let lastUrlSeen = location.href;
   let seekDebounceTimer = null;
 
@@ -114,17 +117,39 @@
     return main || candidates[0];
   }
 
+  function isVideoActivelyAdvancing(v, nowMs) {
+    if (!v || v.paused || v.ended || v.readyState < 2 || isBufferingOrStalled) {
+      return false;
+    }
+    const cur = Number.isFinite(v.currentTime) ? v.currentTime : 0;
+    if (lastObservedTime === null) {
+      lastObservedTime = cur;
+      lastTimeAdvanceMs = nowMs;
+      return false;
+    }
+    if (cur > lastObservedTime + 0.04) {
+      lastObservedTime = cur;
+      lastTimeAdvanceMs = nowMs;
+      return true;
+    }
+    if (cur < lastObservedTime - 0.5) {
+      // User scrubbed backward: re-baseline without counting a jump
+      lastObservedTime = cur;
+      lastTimeAdvanceMs = nowMs;
+      return false;
+    }
+    // Brief grace only for < 1.5s jitter between 1s ticks
+    return nowMs - lastTimeAdvanceMs <= 1_500;
+  }
+
   function accumulateActiveTime() {
     if (lastTickMs === null) return;
     const now = Date.now();
     const isActivelyPlaying =
-      boundVideoEl &&
-      !boundVideoEl.paused &&
-      !boundVideoEl.ended &&
-      document.visibilityState === 'visible';
+      document.visibilityState === 'visible' && isVideoActivelyAdvancing(boundVideoEl, now);
     if (isActivelyPlaying) {
-      const dtSec = Math.max(0, Math.min(30, (now - lastTickMs) / 1000));
-      accumulatedSec += dtSec;
+      const dtSec = Math.max(0, Math.min(15, (now - lastTickMs) / 1000));
+      accumulatedSec = Math.min(45, accumulatedSec + dtSec);
     }
     lastTickMs = now;
   }
@@ -148,7 +173,7 @@
     if (meta.title) activeTitle = meta.title;
     if (meta.channel) activeChannel = meta.channel;
 
-    const secondsDelta = Math.round(accumulatedSec);
+    const secondsDelta = Math.min(45, Math.round(accumulatedSec));
     if (!opts.keepDelta) {
       accumulatedSec = Math.max(0, accumulatedSec - secondsDelta);
     }
@@ -167,10 +192,35 @@
         : 1;
     const isPlaying =
       statusOverride === 'watching' ||
-      (!statusOverride && Boolean(boundVideoEl && !boundVideoEl.paused && !boundVideoEl.ended));
+      (!statusOverride &&
+        Boolean(boundVideoEl && !boundVideoEl.paused && !boundVideoEl.ended && boundVideoEl.readyState >= 2 && !isBufferingOrStalled));
     const liveStatus = statusOverride || (isPlaying ? 'watching' : 'paused');
 
     lastExpectedPos = pos;
+
+    // On transition to paused/offline, flush strictly verified pre-pause playing time separately
+    // so the paused heartbeat ALWAYS carries secondsDelta: 0 & isPlaying: false!
+    if (liveStatus !== 'watching' && secondsDelta > 0) {
+      sendToBackground({
+        liveStatus: 'watching',
+        flushOnly: true,
+        videoId: activeVideoId,
+        title: activeTitle || (activeIsShort ? 'YouTube Short' : 'YouTube Video'),
+        channelName: activeChannel || null,
+        url: activeUrl,
+        isShort: activeIsShort,
+        positionSeconds: pos,
+        durationSeconds: dur,
+        isPlaying: true,
+        mediaState: 'playing',
+        hasVideoElement: true,
+        playbackRate: rate,
+        secondsDelta,
+        studyDate: getLocalDateKey(),
+        tzOffset: new Date().getTimezoneOffset(),
+        sessionStartedAt: sessionStartedAt || new Date().toISOString(),
+      });
+    }
 
     sendToBackground({
       liveStatus,
@@ -182,8 +232,10 @@
       positionSeconds: pos,
       durationSeconds: dur,
       isPlaying: liveStatus === 'watching',
+      mediaState: liveStatus === 'watching' ? 'playing' : 'paused',
+      hasVideoElement: true,
       playbackRate: rate,
-      secondsDelta,
+      secondsDelta: liveStatus === 'watching' ? secondsDelta : 0,
       studyDate: getLocalDateKey(),
       tzOffset: new Date().getTimezoneOffset(),
       sessionStartedAt: sessionStartedAt || new Date().toISOString(),
@@ -199,6 +251,9 @@
     boundVideoEl = null;
     lastTickMs = null;
     lastExpectedPos = null;
+    lastObservedTime = null;
+    lastTimeAdvanceMs = 0;
+    isBufferingOrStalled = false;
   }
 
   function bindVideoElement(videoEl) {
@@ -206,33 +261,54 @@
     clearVideoBindings();
     boundVideoEl = videoEl;
     lastTickMs = Date.now();
-    lastExpectedPos = Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0;
+    const initCur = Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0;
+    lastExpectedPos = initCur;
+    lastObservedTime = initCur;
+    lastTimeAdvanceMs = Date.now();
+    isBufferingOrStalled = false;
 
     const onPlay = () => {
+      isBufferingOrStalled = false;
       lastTickMs = Date.now();
+      lastObservedTime = Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0;
+      lastTimeAdvanceMs = Date.now();
       flushHeartbeat('watching');
     };
+    const onPlaying = () => {
+      isBufferingOrStalled = false;
+      lastTickMs = Date.now();
+    };
+    const onWaiting = () => {
+      isBufferingOrStalled = true;
+    };
     const onPause = () => {
+      isBufferingOrStalled = false;
       flushHeartbeat('paused');
     };
     const onEnded = () => {
+      isBufferingOrStalled = false;
       flushHeartbeat('paused');
     };
     const onRateChange = () => {
-      flushHeartbeat(videoEl.paused ? 'paused' : 'watching');
+      flushHeartbeat(videoEl.paused || videoEl.ended ? 'paused' : 'watching');
     };
     const onSeeked = () => {
       const cur = Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0;
+      lastObservedTime = cur;
+      lastTimeAdvanceMs = Date.now();
       if (lastExpectedPos !== null && Math.abs(cur - lastExpectedPos) <= SEEK_THRESHOLD_SEC) {
         return;
       }
       if (seekDebounceTimer) window.clearTimeout(seekDebounceTimer);
       seekDebounceTimer = window.setTimeout(() => {
-        flushHeartbeat(videoEl.paused ? 'paused' : 'watching');
+        flushHeartbeat(videoEl.paused || videoEl.ended ? 'paused' : 'watching');
       }, 600);
     };
 
     videoEl.addEventListener('play', onPlay);
+    videoEl.addEventListener('playing', onPlaying);
+    videoEl.addEventListener('waiting', onWaiting);
+    videoEl.addEventListener('stalled', onWaiting);
     videoEl.addEventListener('pause', onPause);
     videoEl.addEventListener('ended', onEnded);
     videoEl.addEventListener('ratechange', onRateChange);
@@ -240,6 +316,9 @@
 
     listenersCleanup = () => {
       videoEl.removeEventListener('play', onPlay);
+      videoEl.removeEventListener('playing', onPlaying);
+      videoEl.removeEventListener('waiting', onWaiting);
+      videoEl.removeEventListener('stalled', onWaiting);
       videoEl.removeEventListener('pause', onPause);
       videoEl.removeEventListener('ended', onEnded);
       videoEl.removeEventListener('ratechange', onRateChange);

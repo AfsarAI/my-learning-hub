@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "My Learning Hub — Study & Browser Monitor",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Sub-second, multi-browser study & accountability monitor across YouTube.com, WhatsApp Web, IITM BS Portal, LeetCode, GitHub, AI tools, and background audio tabs.",
   "permissions": ["storage", "tabs", "idle", "alarms"],
   "host_permissions": [
@@ -23,7 +23,14 @@
         "https://*.onlinedegree.iitm.ac.in/*",
         "https://study.iitm.ac.in/*",
         "https://leetcode.com/*",
-        "https://github.com/*"
+        "https://github.com/*",
+        "https://*.coursera.org/*",
+        "https://*.udemy.com/*",
+        "https://*.edx.org/*",
+        "https://*.nptel.ac.in/*",
+        "https://swayam.gov.in/*",
+        "https://*.khanacademy.org/*",
+        "https://*.freecodecamp.org/*"
       ],
       "js": ["browser-content.js"],
       "run_at": "document_idle"

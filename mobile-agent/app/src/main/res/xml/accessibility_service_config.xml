@@ -6,4 +6,4 @@
     android:canRetrieveWindowContent="true"
     android:description="@string/a11y_service_description"
     android:notificationTimeout="250"
-    android:packageNames="com.android.chrome,com.chrome.beta,com.chrome.dev,com.brave.browser,com.brave.browser_beta,com.microsoft.emmx,org.mozilla.firefox,org.mozilla.firefox_beta,com.sec.android.app.sbrowser,com.opera.browser,com.google.android.youtube,app.revanced.android.youtube,com.google.android.apps.youtube.music" />
+    android:packageNames="com.android.chrome,com.chrome.beta,com.chrome.dev,com.chrome.canary,com.brave.browser,com.brave.browser_beta,com.microsoft.emmx,org.mozilla.firefox,org.mozilla.firefox_beta,com.sec.android.app.sbrowser,com.opera.browser,com.google.android.youtube,app.revanced.android.youtube,com.google.android.apps.youtube.music" />

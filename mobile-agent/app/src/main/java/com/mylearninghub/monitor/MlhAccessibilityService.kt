@@ -2,8 +2,10 @@ package com.mylearninghub.monitor
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
+import android.os.Build
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import java.net.URI
 import java.net.URLDecoder
 import java.util.ArrayDeque
@@ -63,6 +65,33 @@ class MlhAccessibilityService : AccessibilityService() {
         "inprivate"
     )
 
+    private val privateExactIdSuffixes = setOf(
+        "incognito_indicator",
+        "incognito_badge",
+        "incognito_icon",
+        "incognito_mode_indicator",
+        "incognito_ntp_container",
+        "incognito_reauth_view",
+        "incognito_tabs_layout",
+        "incognito_description_container",
+        "toolbar_incognito_badge",
+        "incognito_tabs_stub",
+        "incognito_tab_switcher",
+        "incognito_cookie_controls_icon"
+    )
+
+    private val chromeToolbarProbeIdSuffixes = setOf(
+        "location_bar_status_icon",
+        "location_bar_status_icon_frame",
+        "tab_switcher_button",
+        "optional_toolbar_button",
+        "toolbar",
+        "cookie_controls_icon",
+        "url_bar",
+        "location_bar_edit_text",
+        "search_box_text"
+    )
+
     private val privateTextMarkers = listOf(
         "you've gone incognito",
         "you\u2019ve gone incognito",
@@ -73,6 +102,7 @@ class MlhAccessibilityService : AccessibilityService() {
         "private tabs",
         "inprivate",
         "secret mode",
+        "search in incognito",
         "incognito"
     )
 
@@ -135,9 +165,13 @@ class MlhAccessibilityService : AccessibilityService() {
     @Volatile
     private var stickyYtPosSec: Int? = null
     @Volatile
-    private var stickyYtPlaying: Boolean = true
+    private var stickyYtPlaying: Boolean = false
     @Volatile
     private var stickyYtUpdatedMs: Long = 0L
+    @Volatile
+    private var lastObservedYtPosSec: Int? = null
+    @Volatile
+    private var lastObservedYtPosChangedMs: Long = 0L
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString()?.lowercase().orEmpty()
@@ -186,58 +220,167 @@ class MlhAccessibilityService : AccessibilityService() {
         }
     }
 
-    /**
-     * Checks top toolbar + NTP private-mode banner (never arbitrary webpage body!).
-     */
-    private fun detectPrivateBrowserWindow(root: AccessibilityNodeInfo, screenHeight: Int): Boolean {
-        val maxToolbarY = (screenHeight * 0.24f).toInt()
+    private fun isInsidePopupMenu(node: AccessibilityNodeInfo): Boolean {
+        var cur: AccessibilityNodeInfo? = node
+        var steps = 0
+        while (cur != null && steps < 4) {
+            val cls = cur.className?.toString()?.lowercase().orEmpty()
+            val id = cur.viewIdResourceName?.lowercase().orEmpty()
+            if (cls.contains("listview") ||
+                cls.contains("dropdownlistview") ||
+                cls.contains("menuitem") ||
+                cls.contains("popupwindow") ||
+                id.contains("app_menu") ||
+                id.contains("menu_item") ||
+                id.contains("overflow_menu")
+            ) {
+                return true
+            }
+            cur = try {
+                cur.parent
+            } catch (_: Exception) {
+                null
+            }
+            steps++
+        }
+        return false
+    }
+
+    private fun readNodePrivateHaystack(node: AccessibilityNodeInfo): String {
+        val sb = StringBuilder(128)
+        node.text?.let { sb.append(it).append(' ') }
+        node.contentDescription?.let { sb.append(it).append(' ') }
+        node.hintText?.let { sb.append(it).append(' ') }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            node.tooltipText?.let { sb.append(it).append(' ') }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            node.stateDescription?.let { sb.append(it).append(' ') }
+        }
+        return sb.toString().trim().lowercase()
+    }
+
+    private fun inspectSingleBrowserRoot(root: AccessibilityNodeInfo, screenHeight: Int): Boolean {
+        val maxToolbarY = (screenHeight * 0.28f).toInt()
         val rect = Rect()
         val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
         queue.add(root to 0)
         var visited = 0
 
-        while (queue.isNotEmpty() && visited < 150) {
+        while (queue.isNotEmpty() && visited < 260) {
             val (node, depth) = queue.removeFirst()
             visited++
             if (node.isPassword || !node.isVisibleToUser) continue
 
             val resId = node.viewIdResourceName?.lowercase().orEmpty()
-            val isLauncherBtnId =
+            val idTail = resId.substringAfter(":id/", resId)
+            val inPopupMenu = isInsidePopupMenu(node)
+
+            // Exact known Chrome/Brave Incognito resource IDs (never skipped unless inside popup menu!)
+            if (idTail in privateExactIdSuffixes && !inPopupMenu) {
+                return true
+            }
+
+            val isLauncherBtnId = inPopupMenu && (
                 resId.contains("new_incognito") ||
                     resId.contains("open_incognito") ||
                     resId.contains("incognito_toggle") ||
                     resId.contains("incognito_menu")
+                )
             if (resId.isNotBlank() && !isLauncherBtnId && privateIdMarkers.any { resId.contains(it) }) {
                 return true
             }
 
             node.getBoundsInScreen(rect)
-            val txt = node.text?.toString()?.trim()?.lowercase().orEmpty()
-            val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
-
-            // Explicit Chrome/Brave Incognito NTP greeting anywhere (strictly exact phrase)
-            if (txt.contains("you've gone incognito") || txt.contains("you\u2019ve gone incognito") ||
-                txt.contains("private browsing") || desc.contains("you've gone incognito")
-            ) {
-                return true
-            }
-
-            // Short UI chrome indicators inside top toolbar region only (prevents webpage & menu false positives!)
-            val isMenuPrompt =
-                txt.contains("new incognito") || desc.contains("new incognito") ||
-                    txt.contains("new private") || desc.contains("new private")
-            if (rect.top in 0..maxToolbarY && !isMenuPrompt) {
-                if (txt.isNotEmpty() && txt.length <= 48 && privateTextMarkers.any { txt.contains(it) }) {
+            val hay = readNodePrivateHaystack(node)
+            if (hay.isNotEmpty()) {
+                // Explicit Chrome/Brave Incognito NTP / hint greeting anywhere on screen
+                if (hay.contains("you've gone incognito") ||
+                    hay.contains("you\u2019ve gone incognito") ||
+                    hay.contains("search in incognito") ||
+                    hay.contains("private browsing")
+                ) {
                     return true
                 }
-                if (desc.isNotEmpty() && desc.length <= 48 && privateTextMarkers.any { desc.contains(it) }) {
-                    return true
+
+                // Skip popup menu launch items strictly inside menus (ListView / MenuItem / PopupWindow)
+                val isMenuPrompt = inPopupMenu && (
+                    hay.contains("new incognito") || hay.contains("new private")
+                    )
+
+                // Always inspect Chrome/Brave toolbar & status icon nodes (even if slightly below 24%)
+                if (idTail in chromeToolbarProbeIdSuffixes && !isMenuPrompt) {
+                    if (privateTextMarkers.any { hay.contains(it) }) {
+                        return true
+                    }
+                }
+
+                // Short UI chrome indicators inside top toolbar region
+                if (rect.top in 0..maxToolbarY && !isMenuPrompt && hay.length <= 96) {
+                    if (privateTextMarkers.any { hay.contains(it) }) {
+                        return true
+                    }
                 }
             }
 
-            if (depth < 9) {
-                for (i in 0 until node.childCount.coerceAtMost(12)) {
+            if (depth < 12) {
+                for (i in 0 until node.childCount.coerceAtMost(16)) {
                     node.getChild(i)?.let { queue.add(it to (depth + 1)) }
+                }
+            }
+        }
+        return false
+    }
+
+    /**
+     * Checks BOTH rootInActiveWindow AND interactive windows from getWindows() for the active browser.
+     */
+    private fun detectPrivateBrowserWindow(root: AccessibilityNodeInfo, pkg: String, screenHeight: Int): Boolean {
+        if (inspectSingleBrowserRoot(root, screenHeight)) return true
+        val winList: List<AccessibilityWindowInfo> = try {
+            windows ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        for (win in winList) {
+            val wRoot = try {
+                win.root
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            val wPkg = wRoot.packageName?.toString()?.lowercase().orEmpty()
+            if (wPkg != pkg) continue
+            if (wRoot == root) continue
+            if (inspectSingleBrowserRoot(wRoot, screenHeight)) return true
+        }
+        return false
+    }
+
+    /**
+     * Confirms a normal-mode browser toolbar/URL bar or normal NTP is genuinely visible on screen
+     * before clearing an active a11yPrivate latch (prevents Chrome scroll auto-hide toolbar leaks!).
+     */
+    private fun hasVisibleNormalBrowserToolbar(root: AccessibilityNodeInfo, pkg: String): Boolean {
+        val normalIds = listOf(
+            "$pkg:id/url_bar",
+            "$pkg:id/location_bar_edit_text",
+            "$pkg:id/omnibox_text",
+            "$pkg:id/mozac_browser_toolbar_url_view",
+            "$pkg:id/search_box_text",
+            "$pkg:id/mv_tiles_container",
+            "com.android.chrome:id/url_bar",
+            "com.brave.browser:id/url_bar"
+        )
+        val rect = Rect()
+        for (id in normalIds) {
+            val nodes = safeFindById(root, id)
+            for (node in nodes) {
+                if (!node.isVisibleToUser || node.isPassword) continue
+                node.getBoundsInScreen(rect)
+                if (rect.width() > 40 && rect.height() > 16 && rect.top >= 0) {
+                    val hay = readNodePrivateHaystack(node)
+                    if (privateTextMarkers.any { hay.contains(it) }) return false
+                    return true
                 }
             }
         }
@@ -247,25 +390,32 @@ class MlhAccessibilityService : AccessibilityService() {
     private fun inspectBrowser(root: AccessibilityNodeInfo, pkg: String, nowMs: Long) {
         val screenHeight = resources.displayMetrics.heightPixels.coerceAtLeast(800)
 
-        // FAIL-CLOSED PRIVACY GUARD 1: Notification listener already flagged this browser Incognito
+        // Synchronously re-poll active notifications BEFORE touching ANY URL bar node!
+        LiveSignalBus.refreshBrowserIncognitoNotifications()
+
+        // FAIL-CLOSED PRIVACY GUARD 1: Notification listener flagged this browser Incognito
         if (pkg in LiveSignalBus.notifIncognitoPackages) {
-            val added = LiveSignalBus.a11yPrivatePackages.add(pkg)
-            LiveSignalBus.clearBrowserFor(pkg)
+            val added = LiveSignalBus.markA11yPrivate(pkg)
             if (added) LiveSignalBus.notifyChanged(150L)
             return
         }
 
-        // FAIL-CLOSED PRIVACY GUARD 2: Independent toolbar / NTP private-mode detection
-        if (detectPrivateBrowserWindow(root, screenHeight)) {
-            val added = LiveSignalBus.a11yPrivatePackages.add(pkg)
-            LiveSignalBus.clearBrowserFor(pkg)
+        // FAIL-CLOSED PRIVACY GUARD 2: Independent toolbar / multi-window / NTP private-mode detection
+        if (detectPrivateBrowserWindow(root, pkg, screenHeight)) {
+            val added = LiveSignalBus.markA11yPrivate(pkg)
             if (added) LiveSignalBus.notifyChanged(150L)
             return
         }
 
-        // Safe to clear a11y private flag only if notification listener is also clear for this package
-        if (pkg !in LiveSignalBus.notifIncognitoPackages) {
-            val removed = LiveSignalBus.a11yPrivatePackages.remove(pkg)
+        // AUTO-HIDE TOOLBAR LATCH: If Chrome/browser is currently latched private (e.g., user scrolled down
+        // and auto-hid toolbar), do NOT unlatch unless a normal-mode toolbar/NTP is genuinely visible!
+        val normalToolbarVisible = hasVisibleNormalBrowserToolbar(root, pkg)
+        if (pkg in LiveSignalBus.a11yPrivatePackages) {
+            if (!normalToolbarVisible) {
+                LiveSignalBus.clearBrowserFor(pkg)
+                return
+            }
+            val removed = LiveSignalBus.clearA11yPrivate(pkg)
             if (removed) {
                 LiveSignalBus.notifyChanged(180L)
             }
@@ -325,6 +475,13 @@ class MlhAccessibilityService : AccessibilityService() {
         }
 
         if (rawCandidate == null) return
+
+        // Final synchronous notification re-check right before publishing URL candidate
+        LiveSignalBus.refreshBrowserIncognitoNotifications()
+        if (LiveSignalBus.isBrowserIncognito(pkg)) {
+            LiveSignalBus.clearBrowserFor(pkg)
+            return
+        }
 
         val parsed = sanitizeBrowserCandidate(rawCandidate)
         if (parsed == null) {
@@ -747,6 +904,20 @@ class MlhAccessibilityService : AccessibilityService() {
         }
 
         // Handle results + sticky fullscreen cache (ALWAYS override stickyYtPosSec when timebar visible!)
+        // Strict play-only rule: verify "Pause video" button OR advancing timebar!
+        if (posSec != null) {
+            if (lastObservedYtPosSec == null || posSec != lastObservedYtPosSec) {
+                lastObservedYtPosSec = posSec
+                lastObservedYtPosChangedMs = nowMs
+            }
+        }
+        val timebarAdvancing =
+            posSec != null &&
+                lastObservedYtPosSec != null &&
+                lastObservedYtPosChangedMs > 0L &&
+                nowMs - lastObservedYtPosChangedMs <= 3_000L
+        val verifiedPlaying = playing ?: (if (timebarAdvancing) true else if (posSec != null) false else stickyYtPlaying)
+
         val safeStickyTitle = stickyYtTitle
         if (title != null) {
             stickyYtTitle = title
@@ -755,7 +926,7 @@ class MlhAccessibilityService : AccessibilityService() {
             if (posSec != null) {
                 stickyYtPosSec = posSec // Explicit forward or backward scrub override!
             }
-            stickyYtPlaying = playing ?: stickyYtPlaying
+            stickyYtPlaying = verifiedPlaying
             stickyYtUpdatedMs = nowMs
             publishYt(pkg, appLabel, title, stickyYtChannel, stickyYtPlaying, stickyYtPosSec, stickyYtDurationSec, nowMs, wasShort)
         } else if (sawBottomBrowseTab && !sawWatchIndicator && !isLandscape) {
@@ -831,8 +1002,10 @@ class MlhAccessibilityService : AccessibilityService() {
         stickyYtChannel = null
         stickyYtDurationSec = null
         stickyYtPosSec = null
-        stickyYtPlaying = true
+        stickyYtPlaying = false
         stickyYtUpdatedMs = 0L
+        lastObservedYtPosSec = null
+        lastObservedYtPosChangedMs = 0L
     }
 
     private fun isValidVideoTitle(text: String): Boolean {
@@ -899,6 +1072,7 @@ class MlhAccessibilityService : AccessibilityService() {
         LiveSignalBus.clearBrowserIfNot(null)
         LiveSignalBus.clearYouTubeIfNot(null)
         LiveSignalBus.a11yPrivatePackages.clear()
+        LiveSignalBus.a11yPrivateLatchedAtMs.clear()
         return super.onUnbind(intent)
     }
 

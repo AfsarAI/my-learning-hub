@@ -34,7 +34,13 @@ class MlhNotificationListener : NotificationListenerService() {
         fun rescanMediaSessions(foregroundPkg: String?) {
             instance?.scanMediaSessions(foregroundPkg, notifyOnChange = true)
         }
+
+        fun refreshBrowserIncognitoNotifications() {
+            instance?.rescanActiveNotifications()
+        }
     }
+
+    private val scanLock = Any()
 
     private val callPackages = setOf(
         "com.whatsapp",
@@ -61,7 +67,8 @@ class MlhNotificationListener : NotificationListenerService() {
         "close all private",
         "private browsing",
         "inprivate",
-        "secret mode"
+        "secret mode",
+        "incognito_tabs"
     )
 
     private val sensitivePackages = listOf(
@@ -76,18 +83,26 @@ class MlhNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         instance = this
+        LiveSignalBus.isNotifListenerConnected.set(true)
+        LiveSignalBus.setNotifRescanHook { rescanActiveNotifications() }
         rescanActiveNotifications()
         scanMediaSessions(LiveSignalBus.currentForegroundPkg.get(), notifyOnChange = true)
     }
 
     override fun onListenerDisconnected() {
         unregisterAllCallbacks()
+        LiveSignalBus.isNotifListenerConnected.set(false)
+        LiveSignalBus.setNotifRescanHook(null)
+        LiveSignalBus.activeBrowserNotifPackages.clear()
         if (instance === this) instance = null
         super.onListenerDisconnected()
     }
 
     override fun onDestroy() {
         unregisterAllCallbacks()
+        LiveSignalBus.isNotifListenerConnected.set(false)
+        LiveSignalBus.setNotifRescanHook(null)
+        LiveSignalBus.activeBrowserNotifPackages.clear()
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -177,33 +192,65 @@ class MlhNotificationListener : NotificationListenerService() {
         return sensitivePackages.any { low.contains(it) }
     }
 
-    private fun rescanActiveNotifications() {
+    /**
+     * Boolean-only Incognito notification inspector across ALL browser notifications
+     * (including non-ongoing, FLAG_GROUP_SUMMARY, child notifications, extras, ticker,
+     * channelId, and action titles like "Close all Incognito tabs").
+     * All extracted text is immediately discarded after matching — NEVER stored or logged!
+     */
+    private fun isPrivateBrowserNotification(notif: Notification): Boolean {
+        val extras = notif.extras
+        val sb = StringBuilder(256)
+        if (extras != null) {
+            extras.getCharSequence(Notification.EXTRA_TITLE)?.let { sb.append(it).append(' ') }
+            extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.let { sb.append(it).append(' ') }
+            extras.getCharSequence(Notification.EXTRA_TEXT)?.let { sb.append(it).append(' ') }
+            extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.let { sb.append(it).append(' ') }
+            extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.let { sb.append(it).append(' ') }
+            extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.let { sb.append(it).append(' ') }
+            extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.forEach { line ->
+                if (line != null) sb.append(line).append(' ')
+            }
+        }
+        notif.tickerText?.let { sb.append(it).append(' ') }
+        notif.channelId?.let { sb.append(it).append(' ') }
+        notif.actions?.forEach { action ->
+            action?.title?.let { sb.append(it).append(' ') }
+        }
+        val combined = sb.toString().lowercase()
+        val matched = privateNotifMarkers.any { combined.contains(it) }
+        return matched
+    }
+
+    private fun rescanActiveNotifications() = synchronized(scanLock) {
         val list = try {
             activeNotifications ?: emptyArray()
         } catch (_: Exception) {
-            return
+            return@synchronized
         }
 
         var foundCall: CallSignal? = null
         val foundIncognitoPkgs = HashSet<String>()
+        val foundActiveBrowserNotifs = HashSet<String>()
         var fallbackNotifMedia: RichMediaSignal? = null
 
         for (sbn in list) {
             val pkg = sbn.packageName?.lowercase().orEmpty()
             val notif = sbn.notification ?: continue
-            val extras = notif.extras ?: continue
+            val extras = notif.extras
             val isOngoing = (notif.flags and Notification.FLAG_ONGOING_EVENT) != 0
 
-            // 1. Per-browser-package Incognito / Private / Secret / InPrivate check (boolean only — text discarded!)
-            if (LiveSignalBus.isBrowserPkg(pkg) && isOngoing) {
-                val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.lowercase().orEmpty()
-                val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.lowercase().orEmpty()
-                val combined = "$title $text"
-                if (privateNotifMarkers.any { combined.contains(it) }) {
+            // 1. Per-browser-package Incognito / Private / Secret / InPrivate check:
+            //    DO NOT skip non-ongoing or FLAG_GROUP_SUMMARY notifications!
+            if (LiveSignalBus.isBrowserPkg(pkg)) {
+                foundActiveBrowserNotifs.add(pkg)
+                if (isPrivateBrowserNotification(notif)) {
                     foundIncognitoPkgs.add(pkg)
                 }
                 continue
             }
+
+            if (extras == null) continue
 
             // 2. Call state check (strictly keywords, caller name/number immediately discarded!)
             val isCallCategory = notif.category == Notification.CATEGORY_CALL
@@ -267,6 +314,12 @@ class MlhNotificationListener : NotificationListenerService() {
             }
         }
 
+        LiveSignalBus.activeBrowserNotifPackages.clear()
+        LiveSignalBus.activeBrowserNotifPackages.addAll(foundActiveBrowserNotifs)
+        if (foundActiveBrowserNotifs.isNotEmpty()) {
+            LiveSignalBus.observedBrowserNotifPackages.addAll(foundActiveBrowserNotifs)
+        }
+
         val prevInc = HashSet(LiveSignalBus.notifIncognitoPackages)
         val incChanged = prevInc != foundIncognitoPkgs
         if (incChanged) {
@@ -275,10 +328,14 @@ class MlhNotificationListener : NotificationListenerService() {
             for (incPkg in foundIncognitoPkgs) {
                 LiveSignalBus.clearBrowserFor(incPkg)
             }
-            // Clear a11y private flag only if notification cleared AND browser not currently locked in private window
+            // Clear a11y private latch only when browser is NOT currently foreground
+            // (foreground clearing requires positive normal-mode toolbar proof in AccessibilityService!)
+            val currentFg = LiveSignalBus.currentForegroundPkg.get()?.lowercase()
             val cleared = prevInc - foundIncognitoPkgs
             for (cPkg in cleared) {
-                LiveSignalBus.a11yPrivatePackages.remove(cPkg)
+                if (cPkg != currentFg) {
+                    LiveSignalBus.clearA11yPrivate(cPkg)
+                }
             }
         }
 
@@ -310,13 +367,20 @@ class MlhNotificationListener : NotificationListenerService() {
         val nowMs = System.currentTimeMillis()
         val elapsedNow = SystemClock.elapsedRealtime()
 
+        var rescannedForBrowser = false
         for (ctrl in controllers) {
             val pkg = ctrl.packageName?.lowercase().orEmpty()
             if (pkg.isBlank() || isSensitive(pkg)) continue
 
-            // Fail-closed privacy scrub: NEVER emit MediaSession metadata for Incognito/Private browsers!
-            if (LiveSignalBus.isBrowserPkg(pkg) && LiveSignalBus.isBrowserIncognito(pkg)) {
-                continue
+            // Fail-closed privacy scrub: synchronously re-poll Incognito notifications BEFORE emitting ANY browser media!
+            if (LiveSignalBus.isBrowserPkg(pkg)) {
+                if (!rescannedForBrowser) {
+                    rescannedForBrowser = true
+                    rescanActiveNotifications()
+                }
+                if (LiveSignalBus.isBrowserIncognito(pkg)) {
+                    continue
+                }
             }
 
             val meta = ctrl.metadata

@@ -326,6 +326,10 @@ export interface HeartbeatPayload {
   completed?: boolean;
   explicitCompleted?: boolean;
   ifVideoIdMatches?: boolean;
+  flushOnly?: boolean;
+  isPlaying?: boolean;
+  mediaState?: 'playing' | 'paused' | 'ended' | 'none';
+  hasVideoElement?: boolean;
   currentStreak?: number;
   longestStreak?: number;
   windowFocused?: boolean;
@@ -642,6 +646,18 @@ export interface MonitorViewResponse {
       youtubeStudySeconds: number;
       totalStudySeconds: number;
     };
+    todayStudyBreakdown?: {
+      hubSeconds: number;
+      laptopStudySeconds: number;
+      mobileStudySeconds: number;
+      totalStudySeconds: number;
+    };
+    windowTotals?: {
+      hubSeconds: number;
+      laptopStudySeconds: number;
+      mobileStudySeconds: number;
+      totalStudySeconds: number;
+    };
     sourceBreakdown?: SourceBreakdownData;
   };
   subjectBreakdown: Array<{
@@ -653,6 +669,9 @@ export interface MonitorViewResponse {
   dailyTrend: Array<{
     date: string;
     minutes: number;
+    hubMinutes?: number;
+    laptopMinutes?: number;
+    mobileMinutes?: number;
     lectures: number;
     completed: number;
   }>;

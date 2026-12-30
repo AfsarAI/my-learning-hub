@@ -28,7 +28,7 @@ interface YouTubePlayerProps {
   onProgress?: (positionSeconds: number, durationSeconds?: number) => void;
   onEnded?: () => void;
   onPlaybackStateChange?: (
-    state: 'playing' | 'paused' | 'ended',
+    state: 'playing' | 'paused' | 'ended' | 'buffering' | 'unstarted' | 'cued',
     snapshot?: YouTubeLiveSnapshot
   ) => void;
   onSeek?: (snapshot: YouTubeLiveSnapshot) => void;
@@ -201,6 +201,9 @@ export function YouTubePlayer({
         const playingCode = YT.PlayerState?.PLAYING ?? 1;
         const pausedCode = YT.PlayerState?.PAUSED ?? 2;
         const endedCode = YT.PlayerState?.ENDED ?? 0;
+        const bufferingCode = YT.PlayerState?.BUFFERING ?? 3;
+        const cuedCode = YT.PlayerState?.CUED ?? 5;
+        const unstartedCode = YT.PlayerState?.UNSTARTED ?? -1;
 
         player = new YT.Player(iframe, {
           events: {
@@ -256,11 +259,19 @@ export function YouTubePlayer({
                 stopPolling();
                 onEndedRef.current?.();
               } else {
-                // Buffering / unstarted — keep last known state without clobbering playing
-                if (pollTimer !== null) {
-                  window.clearInterval(pollTimer);
-                  pollTimer = null;
-                }
+                // BUFFERING (3), UNSTARTED (-1), CUED (5) -> strictly pause study timers!
+                isCurrentlyPlaying = false;
+                const reason =
+                  state === bufferingCode
+                    ? 'buffering'
+                    : state === cuedCode
+                      ? 'cued'
+                      : state === unstartedCode
+                        ? 'unstarted'
+                        : 'paused';
+                const snap = readLiveSnapshot(false) ?? undefined;
+                onPlaybackStateChangeRef.current?.(reason, snap);
+                stopPolling();
               }
             },
           },

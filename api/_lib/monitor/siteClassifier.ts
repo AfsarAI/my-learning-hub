@@ -227,6 +227,17 @@ function sanitizeMeta(
   if (typeof incoming.isPlaying === 'boolean') {
     out.isPlaying = incoming.isPlaying;
   }
+  if (typeof incoming.hasVideoElement === 'boolean') {
+    out.hasVideoElement = incoming.hasVideoElement;
+  }
+  if (
+    incoming.mediaState === 'playing' ||
+    incoming.mediaState === 'paused' ||
+    incoming.mediaState === 'ended' ||
+    incoming.mediaState === 'none'
+  ) {
+    out.mediaState = incoming.mediaState;
+  }
   if (typeof incoming.playbackRate === 'number' && Number.isFinite(incoming.playbackRate) && incoming.playbackRate >= 0.25 && incoming.playbackRate <= 4) {
     out.playbackRate = incoming.playbackRate;
   }

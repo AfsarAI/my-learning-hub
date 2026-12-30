@@ -36,7 +36,8 @@ FAST_CONFIRM_SEC = 0.2
 SWITCH_DEBOUNCE_SEC = 0.15
 STEADY_FLUSH_SEC = 25.0
 KEEPALIVE_FLUSH_SEC = 8.0  # Keep OS visibleWindows layout <15s fresh on the server!
-IDLE_AWAY_THRESHOLD_MS = 180_000  # 3 minutes -> 'away' (still Online!)
+IDLE_AWAY_THRESHOLD_MS = 120_000  # 2 minutes -> 'away' (stops study accumulation immediately!)
+MAX_DELTA_SEC = 45
 SUSPEND_DRIFT_THRESHOLD_SEC = 15.0
 
 PRIVACY_SKIP_RE = re.compile(
@@ -308,6 +309,31 @@ def get_idle_ms(session_type: str) -> int:
     return 0
 
 
+def is_screen_locked() -> bool:
+    raw = _run_cmd(
+        [
+            "gdbus",
+            "call",
+            "--session",
+            "--dest",
+            "org.gnome.ScreenSaver",
+            "--object-path",
+            "/org/gnome/ScreenSaver",
+            "--method",
+            "org.gnome.ScreenSaver.GetActive",
+        ],
+        timeout=1.0,
+    )
+    if raw and "true" in raw.lower():
+        return True
+    sess_id = os.environ.get("XDG_SESSION_ID", "").strip()
+    if sess_id:
+        hint = _run_cmd(["loginctl", "show-session", sess_id, "-p", "LockedHint", "--value"], timeout=1.0)
+        if hint and hint.strip().lower() == "yes":
+            return True
+    return False
+
+
 def post_desktop_heartbeat(api_base: str, token: str, payload: Dict[str, Any]) -> bool:
     url = f"{api_base}/api/monitor?action=desktop-heartbeat"
     body = json.dumps(payload).encode("utf-8")
@@ -385,7 +411,7 @@ def main() -> int:
                     "appClass": app_class[:120],
                     "appName": app_class[:120],
                     "windowTitle": title[:200],
-                    "secondsDelta": max(0, min(1800, secs)),
+                    "secondsDelta": max(0, min(MAX_DELTA_SEC, secs)),
                     "sessionStartedAt": session_started_iso or _dt.datetime.now(_dt.timezone.utc).isoformat(),
                 }
             )
@@ -417,6 +443,7 @@ def main() -> int:
                 continue
 
             idle_ms = get_idle_ms(session_type)
+            locked = is_screen_locked()
             win, vis_windows, backend = get_layout(session_type)
             layout_sig = "|".join(
                 f"{w.get('wmClass')}:{'1' if w.get('focused') else '0'}" for w in vis_windows
@@ -424,7 +451,10 @@ def main() -> int:
             layout_changed = layout_sig != last_layout_sig
             last_layout_sig = layout_sig
 
-            if idle_ms >= IDLE_AWAY_THRESHOLD_MS:
+            if locked or idle_ms >= IDLE_AWAY_THRESHOLD_MS:
+                # Immediately drop active window so idle/locked duration NEVER credits study time!
+                current_key = None
+                pending_key = None
                 if layout_changed or now_mono - last_flush_mono >= KEEPALIVE_FLUSH_SEC:
                     flush("away", vis_windows=vis_windows)
                 time.sleep(POLL_INTERVAL_SEC)
@@ -465,7 +495,7 @@ def main() -> int:
             # Browser focused -> flush OS visibleWindows immediately on layout change, zero duplicate study time!
             if BROWSER_RE.search(app_class):
                 if current_key is not None:
-                    secs = int(round(max(0.0, min(60.0, now_mono - last_flush_mono))))
+                    secs = int(round(max(0.0, min(float(MAX_DELTA_SEC), now_mono - last_flush_mono))))
                     if secs > 0:
                         flush("window", current_key[0], current_key[1], secs, flush_only=True)
                     current_key = None
@@ -485,7 +515,7 @@ def main() -> int:
                     sleep_for = FAST_CONFIRM_SEC
                 elif now_mono - pending_since_mono >= SWITCH_DEBOUNCE_SEC:
                     if current_key is not None:
-                        secs = int(round(max(0.0, min(60.0, now_mono - last_flush_mono))))
+                        secs = int(round(max(0.0, min(float(MAX_DELTA_SEC), now_mono - last_flush_mono))))
                         if secs > 0:
                             flush("window", current_key[0], current_key[1], secs, flush_only=True)
                     current_key = next_key
@@ -495,7 +525,7 @@ def main() -> int:
             else:
                 pending_key = None
                 if layout_changed or now_mono - last_flush_mono >= STEADY_FLUSH_SEC:
-                    secs = int(round(max(0.0, min(60.0, now_mono - last_flush_mono))))
+                    secs = int(round(max(0.0, min(float(MAX_DELTA_SEC), now_mono - last_flush_mono))))
                     flush("window", current_key[0], current_key[1], secs, vis_windows=vis_windows)
 
             time.sleep(sleep_for)

@@ -59,6 +59,7 @@ const BROWSER_PACKAGE_LABELS = new Map<string, string>([
   ['com.android.chrome', 'Chrome'],
   ['com.chrome.beta', 'Chrome'],
   ['com.chrome.dev', 'Chrome'],
+  ['com.chrome.canary', 'Chrome'],
   ['com.microsoft.emmx', 'Edge'],
   ['org.mozilla.firefox', 'Firefox'],
   ['org.mozilla.firefox_beta', 'Firefox'],

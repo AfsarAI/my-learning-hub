@@ -79,6 +79,8 @@ export interface BrowserActivityContextMeta {
   positionSeconds?: number | null;
   durationSeconds?: number | null;
   isPlaying?: boolean | null;
+  hasVideoElement?: boolean | null;
+  mediaState?: 'playing' | 'paused' | 'ended' | 'none' | null;
   playbackRate?: number | null;
   thumbnailUrl?: string | null;
   channelName?: string | null;

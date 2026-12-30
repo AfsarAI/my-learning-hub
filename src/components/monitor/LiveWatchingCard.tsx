@@ -10,18 +10,22 @@ import {
   Laptop,
   Pause,
   PhoneCall,
+  Play,
   Radio,
+  ShieldCheck,
   Smartphone,
   Video,
   Volume2,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import type { RealtimeConnectionStatus } from '../../services/monitorRealtime';
 import type {
   CurrentlyWatchingInfo,
   LiveStatus,
   MobileLiveState,
 } from '../../services/monitorService';
-import { formatStudyMinutes, formatTimestamp } from '../../utils/format';
+import { formatRelativeTime, formatStudyMinutes, formatTimestamp } from '../../utils/format';
 import { PlatformLogo } from './PlatformLogo';
 
 interface LiveWatchingCardProps {
@@ -123,10 +127,12 @@ function MobileLiveCard({
   mobileState,
   serverNow,
   compact = false,
+  stacked = false,
 }: {
   mobileState: MobileLiveState;
   serverNow?: string;
   compact?: boolean;
+  stacked?: boolean;
 }) {
   const isCall =
     mobileState.status === 'call' ||
@@ -322,11 +328,15 @@ function MobileLiveCard({
       transition={{ duration: 0.16 }}
       className={`rounded-2xl border p-3.5 sm:p-4 transition-colors ${cardSurfaceClass}`}
     >
-      <div className={`flex flex-col gap-3.5 ${compact ? 'sm:flex-row sm:items-center' : 'md:flex-row md:items-center md:gap-4'}`}>
+      <div
+        className={`flex flex-col gap-3 ${
+          stacked ? '' : compact ? 'sm:flex-row sm:items-center sm:gap-3.5' : 'md:flex-row md:items-center md:gap-4'
+        }`}
+      >
         {thumbUrl ? (
           <div
             className={`relative aspect-video shrink-0 overflow-hidden rounded-xl border bg-black ${
-              compact ? 'w-full sm:w-44' : 'w-full md:w-64 lg:w-72'
+              stacked ? 'w-full' : compact ? 'w-full sm:w-44' : 'w-full md:w-64 lg:w-72'
             }`}
             style={{ borderColor: 'var(--border-strong)' }}
           >
@@ -635,6 +645,7 @@ function SingleSessionCard({
   watching,
   serverNow,
   compact = false,
+  stacked = false,
   showSideBySideBadge = false,
   showDeviceBadge = false,
 }: {
@@ -642,6 +653,7 @@ function SingleSessionCard({
   watching: CurrentlyWatchingInfo;
   serverNow?: string;
   compact?: boolean;
+  stacked?: boolean;
   showSideBySideBadge?: boolean;
   showDeviceBadge?: boolean;
 }) {
@@ -814,12 +826,16 @@ function SingleSessionCard({
       transition={{ duration: 0.16 }}
       className={`rounded-2xl border p-3.5 sm:p-4 transition-colors ${cardSurfaceClass}`}
     >
-      <div className={`flex flex-col gap-3.5 ${compact ? 'sm:flex-row sm:items-center' : 'md:flex-row md:items-center md:gap-4'}`}>
+      <div
+        className={`flex flex-col gap-3 ${
+          stacked ? '' : compact ? 'sm:flex-row sm:items-center sm:gap-3.5' : 'md:flex-row md:items-center md:gap-4'
+        }`}
+      >
         {/* Left: Real Video Thumbnail OR Crisp Brand Logo Tile */}
         {thumbUrl && isVideoLike ? (
           <div
             className={`relative aspect-video shrink-0 overflow-hidden rounded-xl border bg-black ${
-              compact ? 'w-full sm:w-44' : 'w-full md:w-64 lg:w-72'
+              stacked ? 'w-full' : compact ? 'w-full sm:w-44' : 'w-full md:w-64 lg:w-72'
             }`}
             style={{ borderColor: 'var(--border-strong)' }}
           >
@@ -1162,6 +1178,138 @@ function SingleSessionCard({
   );
 }
 
+function buildCombinedBackgroundMedia(
+  backgroundMedia?: CurrentlyWatchingInfo[],
+  mobileState?: MobileLiveState | null
+): CurrentlyWatchingInfo[] {
+  const combined: CurrentlyWatchingInfo[] = [];
+  const seenBg = new Set<string>();
+  for (const bg of backgroundMedia ?? []) {
+    const key = bg.videoId ? `vid:${bg.videoId}` : `pk:${bg.pageKey || bg.url || bg.title}`;
+    if (seenBg.has(key)) continue;
+    seenBg.add(key);
+    combined.push(bg);
+  }
+  for (const mbg of mobileState?.mobileBackgroundMedia ?? []) {
+    if (!mbg || !mbg.title) continue;
+    const key = mbg.videoId
+      ? `vid:${mbg.videoId}`
+      : `mob:${mbg.packageName || mbg.appName}:${mbg.title.toLowerCase()}`;
+    if (seenBg.has(key)) continue;
+    seenBg.add(key);
+    const isYt = Boolean(
+      mbg.videoId ||
+        (mbg.packageName || '').toLowerCase().includes('youtube') ||
+        mbg.appName.toLowerCase().includes('youtube')
+    );
+    combined.push({
+      source: 'mobile',
+      sourceBucket: isYt ? 'yt_entertainment' : 'mobile_other',
+      domain: mbg.packageName || mbg.appName,
+      videoId: mbg.videoId || '',
+      title: mbg.title,
+      channelName: mbg.channelName || null,
+      thumbnailUrl:
+        mbg.thumbnailUrl ||
+        (mbg.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(mbg.videoId)}/hqdefault.jpg` : null),
+      positionSeconds: mbg.positionSeconds ?? 0,
+      durationSeconds: mbg.durationSeconds ?? null,
+      isPlaying: mbg.isPlaying !== false,
+      playbackRate: 1,
+      sessionStartedAt: mobileState?.syncedAt || new Date().toISOString(),
+      startedAt: mobileState?.syncedAt || new Date().toISOString(),
+      browserName: `Mobile • ${mbg.appName}`,
+      clientId: 'mobile-bg',
+      isBackgroundMedia: true,
+    });
+  }
+  return combined;
+}
+
+function BackgroundMediaStrip({ items }: { items: CurrentlyWatchingInfo[] }) {
+  if (items.length === 0) return null;
+  return (
+    <div className="space-y-2">
+      <div
+        className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider"
+        style={{ color: 'var(--text-muted)' }}
+      >
+        <Volume2 className="h-3.5 w-3.5 text-emerald-500" />
+        <span>Playing in Background</span>
+      </div>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+        {items.map((bg, i) => {
+          const bgHref =
+            bg.url ||
+            (bg.videoId
+              ? `https://www.youtube.com/watch?v=${encodeURIComponent(bg.videoId)}`
+              : bg.source !== 'mobile' && bg.domain
+                ? `https://${bg.domain}`
+                : null);
+          const inner = (
+            <>
+              {bg.thumbnailUrl ? (
+                <img
+                  src={bg.thumbnailUrl}
+                  alt={bg.title}
+                  loading="lazy"
+                  className="h-10 w-16 shrink-0 rounded-lg object-cover border"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                />
+              ) : (
+                <PlatformLogo
+                  sourceBucket={bg.sourceBucket}
+                  domain={bg.domain}
+                  source={bg.source}
+                  size="sm"
+                  label={bg.browserName}
+                />
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {bg.title}
+                </p>
+                <p className="truncate text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                  {bg.browserName || 'Browser'}
+                  {bg.source !== 'mobile' && bg.domain ? ` • ${bg.domain}` : ''}
+                  {bg.channelName && bg.channelName !== bg.domain ? ` • ${bg.channelName}` : ''}
+                </p>
+              </div>
+              <Volume2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+            </>
+          );
+          return bgHref ? (
+            <a
+              key={`${bg.clientId ?? i}:${bg.videoId || bg.pageKey || bg.url || i}`}
+              href={bgHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center gap-2.5 rounded-xl border px-3 py-2 transition-colors hover:border-emerald-500/40"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'var(--bg-canvas)',
+              }}
+            >
+              {inner}
+            </a>
+          ) : (
+            <div
+              key={`${bg.clientId ?? i}:${bg.videoId || bg.pageKey || i}`}
+              className="flex items-center gap-2.5 rounded-xl border px-3 py-2"
+              style={{
+                borderColor: 'var(--border-subtle)',
+                backgroundColor: 'var(--bg-canvas)',
+              }}
+            >
+              {inner}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function LiveWatchingCard({
   status,
   watching,
@@ -1188,40 +1336,7 @@ export function LiveWatchingCard({
     (mobileState?.status === 'screen_off' ||
       (isHomeScreenIdle && (sessions.length > 0 || (mobileState?.mobileBackgroundMedia?.length ?? 0) > 0)));
 
-  // Merge Laptop backgroundMedia[] + Mobile mobileBackgroundMedia[] cleanly (deduplicated!)
-  const combinedBackgroundMedia: CurrentlyWatchingInfo[] = [];
-  const seenBg = new Set<string>();
-  for (const bg of backgroundMedia ?? []) {
-    const key = bg.videoId ? `vid:${bg.videoId}` : `pk:${bg.pageKey || bg.url || bg.title}`;
-    if (seenBg.has(key)) continue;
-    seenBg.add(key);
-    combinedBackgroundMedia.push(bg);
-  }
-  for (const mbg of mobileState?.mobileBackgroundMedia ?? []) {
-    if (!mbg || !mbg.title) continue;
-    const key = mbg.videoId ? `vid:${mbg.videoId}` : `mob:${mbg.packageName || mbg.appName}:${mbg.title.toLowerCase()}`;
-    if (seenBg.has(key)) continue;
-    seenBg.add(key);
-    const isYt = Boolean(mbg.videoId || (mbg.packageName || '').toLowerCase().includes('youtube') || mbg.appName.toLowerCase().includes('youtube'));
-    combinedBackgroundMedia.push({
-      source: 'mobile',
-      sourceBucket: isYt ? 'yt_entertainment' : 'mobile_other',
-      domain: mbg.packageName || mbg.appName,
-      videoId: mbg.videoId || '',
-      title: mbg.title,
-      channelName: mbg.channelName || null,
-      thumbnailUrl: mbg.thumbnailUrl || (mbg.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(mbg.videoId)}/hqdefault.jpg` : null),
-      positionSeconds: mbg.positionSeconds ?? 0,
-      durationSeconds: mbg.durationSeconds ?? null,
-      isPlaying: mbg.isPlaying !== false,
-      playbackRate: 1,
-      sessionStartedAt: mobileState?.syncedAt || new Date().toISOString(),
-      startedAt: mobileState?.syncedAt || new Date().toISOString(),
-      browserName: `Mobile • ${mbg.appName}`,
-      clientId: 'mobile-bg',
-      isBackgroundMedia: true,
-    });
-  }
+  const combinedBackgroundMedia = buildCombinedBackgroundMedia(backgroundMedia, mobileState);
 
   if (sessions.length === 0 && !showMobileHero && !showMobileCompactPill && combinedBackgroundMedia.length === 0) {
     return null;
@@ -1304,87 +1419,374 @@ export function LiveWatchingCard({
         </div>
       )}
 
-      {/* Compact "Playing in Background" Strip (same-browser audio tabs + occluded browsers + mobile background media) */}
-      {combinedBackgroundMedia.length > 0 && (
-        <div className="space-y-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-            <Volume2 className="h-3.5 w-3.5 text-emerald-500" />
-            <span>Playing in Background</span>
-          </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {combinedBackgroundMedia.map((bg, i) => {
-              const bgHref =
-                bg.url ||
-                (bg.videoId
-                  ? `https://www.youtube.com/watch?v=${encodeURIComponent(bg.videoId)}`
-                  : bg.source !== 'mobile' && bg.domain
-                    ? `https://${bg.domain}`
-                    : null);
-              const inner = (
-                <>
-                  {bg.thumbnailUrl ? (
-                    <img
-                      src={bg.thumbnailUrl}
-                      alt={bg.title}
-                      loading="lazy"
-                      className="h-10 w-16 shrink-0 rounded-lg object-cover border"
-                      style={{ borderColor: 'var(--border-subtle)' }}
-                    />
-                  ) : (
-                    <PlatformLogo
-                      sourceBucket={bg.sourceBucket}
-                      domain={bg.domain}
-                      source={bg.source}
-                      size="sm"
-                      label={bg.browserName}
-                    />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <p
-                      className="truncate text-xs font-semibold"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      {bg.title}
-                    </p>
-                    <p className="truncate text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      {bg.browserName || 'Browser'}
-                      {bg.source !== 'mobile' && bg.domain ? ` • ${bg.domain}` : ''}
-                      {bg.channelName && bg.channelName !== bg.domain ? ` • ${bg.channelName}` : ''}
-                    </p>
-                  </div>
-                  <Volume2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                </>
-              );
-              return bgHref ? (
-                <a
-                  key={`${bg.clientId ?? i}:${bg.videoId || bg.pageKey || bg.url || i}`}
-                  href={bgHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center gap-2.5 rounded-xl border px-3 py-2 transition-colors hover:border-emerald-500/40"
-                  style={{
-                    borderColor: 'var(--border-subtle)',
-                    backgroundColor: 'var(--bg-canvas)',
-                  }}
-                >
-                  {inner}
-                </a>
-              ) : (
-                <div
-                  key={`${bg.clientId ?? i}:${bg.videoId || bg.pageKey || i}`}
-                  className="flex items-center gap-2.5 rounded-xl border px-3 py-2"
-                  style={{
-                    borderColor: 'var(--border-subtle)',
-                    backgroundColor: 'var(--bg-canvas)',
-                  }}
-                >
-                  {inner}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+      <BackgroundMediaStrip items={combinedBackgroundMedia} />
     </div>
+  );
+}
+
+interface UnifiedMultiDeviceLiveStripProps {
+  status: LiveStatus;
+  watching?: CurrentlyWatchingInfo | null;
+  visibleSessions?: CurrentlyWatchingInfo[];
+  backgroundMedia?: CurrentlyWatchingInfo[];
+  mobileState?: MobileLiveState | null;
+  serverNow?: string;
+  realtimeStatus: RealtimeConnectionStatus;
+  monitorHandle?: string | null;
+  lastActiveAt?: string | null;
+}
+
+export function UnifiedMultiDeviceLiveStrip({
+  status,
+  watching,
+  visibleSessions,
+  backgroundMedia,
+  mobileState,
+  serverNow,
+  realtimeStatus,
+  monitorHandle,
+  lastActiveAt,
+}: UnifiedMultiDeviceLiveStripProps) {
+  const allSessions =
+    visibleSessions && visibleSessions.length > 0
+      ? visibleSessions
+      : watching
+        ? [watching]
+        : [];
+
+  const hubSession =
+    allSessions.find((s) => s.source === 'learning_hub' || s.sourceBucket === 'hub') ?? null;
+  const laptopSessions = allSessions.filter((s) => s !== hubSession && s.source !== 'mobile');
+  const showMobileHero = isMobileActivelyLive(mobileState);
+  const combinedBackgroundMedia = buildCombinedBackgroundMedia(backgroundMedia, mobileState);
+
+  const hubIsPlaying = Boolean(
+    hubSession &&
+      (hubSession.sessionStatus ?? status) !== 'paused' &&
+      (hubSession.sessionStatus ?? status) !== 'away' &&
+      hubSession.isPlaying !== false
+  );
+  const hubIsPaused = Boolean(hubSession && !hubIsPlaying);
+  const laptopActive = laptopSessions.length > 0;
+  const laptopPlaying = laptopSessions.some((s) => {
+    const st = s.sessionStatus ?? status;
+    const videoLike = s.source === 'youtube_com' || Boolean(s.videoId);
+    return (st === 'watching' || st === 'active') && (!videoLike || s.isPlaying !== false);
+  });
+
+  const activeSources: string[] = [];
+  if (hubSession) activeSources.push(hubIsPlaying ? 'Hub Playing' : 'Hub Paused');
+  if (laptopActive) activeSources.push(laptopPlaying ? 'Laptop active' : 'Laptop paused');
+  if (showMobileHero) activeSources.push('Mobile active');
+
+  const isAnyLive = hubIsPlaying || laptopPlaying || showMobileHero;
+  const presenceLabel =
+    activeSources.length > 0
+      ? `${isAnyLive ? 'Online' : 'Paused'} • ${activeSources.join(' & ')}`
+      : lastActiveAt
+        ? `Idle • Last seen ${formatRelativeTime(lastActiveAt)}`
+        : 'Idle • All devices quiet';
+
+  return (
+    <section
+      className="surface-card rounded-2xl p-4 sm:p-5 space-y-4"
+      data-testid="dashboard-live-strip"
+    >
+      {/* Header Row: Combined Presence Pill + Realtime Indicator + Quick Links */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold ${
+              isAnyLive
+                ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                : hubIsPaused || laptopActive
+                  ? 'border-amber-500/40 bg-amber-500/12 text-amber-600 dark:text-amber-400'
+                  : 'border-zinc-500/30 bg-zinc-500/10'
+            }`}
+            style={!isAnyLive && !hubIsPaused && !laptopActive ? { color: 'var(--text-secondary)' } : undefined}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                isAnyLive
+                  ? 'live-dot-blink bg-emerald-500'
+                  : hubIsPaused || laptopActive
+                    ? 'bg-amber-500'
+                    : 'bg-zinc-400'
+              }`}
+            />
+            <span className="truncate">{presenceLabel}</span>
+          </span>
+
+          <span
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+              realtimeStatus === 'connected'
+                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                : realtimeStatus === 'connecting'
+                  ? 'border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                  : ''
+            }`}
+            style={
+              realtimeStatus === 'disconnected'
+                ? {
+                    borderColor: 'var(--border-subtle)',
+                    backgroundColor: 'var(--bg-canvas)',
+                    color: 'var(--text-muted)',
+                  }
+                : undefined
+            }
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                realtimeStatus === 'connected'
+                  ? 'bg-emerald-500'
+                  : realtimeStatus === 'connecting'
+                    ? 'bg-amber-500 animate-pulse'
+                    : 'bg-zinc-400'
+              }`}
+            />
+            {realtimeStatus === 'connected'
+              ? 'Realtime'
+              : realtimeStatus === 'connecting'
+                ? 'Connecting'
+                : '20s Poll'}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Link
+            to="/monitor"
+            className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors hover:border-rose-500/45 hover:text-rose-500"
+            style={{
+              borderColor: 'var(--border-strong)',
+              backgroundColor: 'var(--bg-canvas)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-rose-500" />
+            Open Monitor Hub
+          </Link>
+          {monitorHandle && (
+            <Link
+              to={`/u/${monitorHandle}`}
+              className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors hover:border-emerald-500/45 hover:text-emerald-500"
+              style={{
+                borderColor: 'var(--border-strong)',
+                backgroundColor: 'var(--bg-canvas)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <ExternalLink className="h-3.5 w-3.5 text-emerald-500" />
+              Public View
+            </Link>
+          )}
+        </div>
+      </div>
+
+      {/* 3 Independent Live Source Lanes */}
+      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-3">
+        {/* Lane 1: Hub Player (In-App) */}
+        <div className="flex min-w-0 flex-col gap-2">
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <span
+              className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <Play className="h-3.5 w-3.5 text-rose-500" />
+              Hub Player <span className="font-normal opacity-75">(In-App)</span>
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                hubIsPlaying
+                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                  : hubIsPaused
+                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                    : 'bg-zinc-500/12'
+              }`}
+              style={!hubSession ? { color: 'var(--text-muted)' } : undefined}
+            >
+              {hubIsPlaying ? 'Playing' : hubIsPaused ? 'Paused • Time paused' : 'Idle'}
+            </span>
+          </div>
+
+          {hubSession ? (
+            <SingleSessionCard
+              status={hubSession.sessionStatus ?? status}
+              watching={hubSession}
+              serverNow={serverNow}
+              compact
+              stacked
+            />
+          ) : (
+            <div
+              className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed px-4 py-7 text-center"
+              style={{
+                borderColor: 'var(--border-strong)',
+                backgroundColor: 'var(--bg-canvas)',
+              }}
+            >
+              <Play className="mb-1.5 h-5 w-5 opacity-35" style={{ color: 'var(--text-muted)' }} />
+              <p className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                Idle • No Hub lecture playing
+              </p>
+              <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                Open any lecture in My Learning Hub to see live progress.
+              </p>
+            </div>
+          )}
+        </div>
+
+        {/* Lane 2: Laptop */}
+        <div className="flex min-w-0 flex-col gap-2">
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <span
+              className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <Laptop className="h-3.5 w-3.5 text-emerald-500" />
+              Laptop
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                laptopPlaying
+                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                  : laptopActive
+                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                    : 'bg-zinc-500/12'
+              }`}
+              style={!laptopActive ? { color: 'var(--text-muted)' } : undefined}
+            >
+              {laptopPlaying
+                ? laptopSessions.length > 1
+                  ? `${laptopSessions.length} Active`
+                  : 'Playing'
+                : laptopActive
+                  ? 'Paused'
+                  : 'Idle'}
+            </span>
+          </div>
+
+          {laptopActive ? (
+            <div className="flex flex-col gap-2.5">
+              {laptopSessions.slice(0, 2).map((session) => (
+                <SingleSessionCard
+                  key={
+                    session.clientId
+                      ? `${session.clientId}:${session.pageKey ?? session.videoId}`
+                      : `${session.source ?? 'browser'}:${session.title}`
+                  }
+                  status={session.sessionStatus ?? status}
+                  watching={session}
+                  serverNow={serverNow}
+                  compact
+                  stacked
+                  showSideBySideBadge={laptopSessions.length > 1}
+                />
+              ))}
+            </div>
+          ) : (
+            <div
+              className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed px-4 py-7 text-center"
+              style={{
+                borderColor: 'var(--border-strong)',
+                backgroundColor: 'var(--bg-canvas)',
+              }}
+            >
+              <Laptop className="mb-1.5 h-5 w-5 opacity-35" style={{ color: 'var(--text-muted)' }} />
+              <p className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                Idle • No active laptop session
+              </p>
+              <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                Browser extension & Desktop Agent sync live here.
+              </p>
+            </div>
+          )}
+        </div>
+
+        {/* Lane 3: Mobile */}
+        <div className="flex min-w-0 flex-col gap-2">
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <span
+              className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <Smartphone className="h-3.5 w-3.5 text-sky-400" />
+              Mobile
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                showMobileHero
+                  ? mobileState?.isPlaying === false &&
+                    (Boolean(mobileState.videoId) || (mobileState.packageName || '').toLowerCase().includes('youtube'))
+                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                    : 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                  : 'bg-zinc-500/12'
+              }`}
+              style={!showMobileHero ? { color: 'var(--text-muted)' } : undefined}
+            >
+              {showMobileHero
+                ? mobileState?.status === 'call' || mobileState?.status === 'video_call' || mobileState?.status === 'incoming_call'
+                  ? 'On Call'
+                  : mobileState?.isShort
+                    ? 'Watching Short'
+                    : mobileState?.isPlaying === false &&
+                        (Boolean(mobileState.videoId) || (mobileState.packageName || '').toLowerCase().includes('youtube'))
+                      ? 'Paused'
+                      : 'Active'
+                : mobileState?.status === 'screen_off'
+                  ? 'Screen Off'
+                  : 'Idle'}
+            </span>
+          </div>
+
+          {showMobileHero && mobileState ? (
+            <MobileLiveCard mobileState={mobileState} serverNow={serverNow} compact stacked />
+          ) : (
+            <div
+              className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed px-4 py-7 text-center"
+              style={{
+                borderColor: 'var(--border-strong)',
+                backgroundColor: 'var(--bg-canvas)',
+              }}
+            >
+              <Smartphone className="mb-1.5 h-5 w-5 opacity-35" style={{ color: 'var(--text-muted)' }} />
+              <p className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                {mobileState?.status === 'screen_off'
+                  ? 'Screen locked (Idle)'
+                  : mobileState?.usageAccessGranted === false
+                    ? 'Connected (Grant Usage Access)'
+                    : mobileState?.appName === 'Home Screen'
+                      ? 'Home Screen (Idle)'
+                      : mobileState
+                        ? 'Mobile • Connected (Idle)'
+                        : 'Mobile • Offline'}
+              </p>
+              <div className="mt-1 flex flex-wrap items-center justify-center gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                {mobileState?.incognitoOpen && (
+                  <span className="inline-flex items-center gap-1 font-semibold text-rose-500">
+                    <EyeOff className="h-3 w-3" /> Incognito open
+                  </span>
+                )}
+                {typeof mobileState?.batteryPercent === 'number' && (
+                  <span className="font-mono-stats inline-flex items-center gap-1">
+                    {mobileState.isCharging ? (
+                      <BatteryCharging className="h-3 w-3 text-emerald-500" />
+                    ) : (
+                      <BatteryMedium className="h-3 w-3" />
+                    )}
+                    {mobileState.batteryPercent}%
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <BackgroundMediaStrip items={combinedBackgroundMedia} />
+
+      <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+        Study time counts only while videos play (paused lectures add 0s).
+      </p>
+    </section>
   );
 }

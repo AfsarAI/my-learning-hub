@@ -35,6 +35,7 @@ import {
   sanitizeMobileBrowserUrl,
   shouldScrubBrowserForIncognito,
 } from './_lib/monitor/mobileVideoResolver.js';
+import { computeSafeStudySecondsDelta } from './_lib/monitor/playIntegrity.js';
 import {
   computeEffectiveLiveStatus,
   computeEffectiveMobileState,
@@ -1063,17 +1064,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         rawStatus === 'offline'
           ? rawStatus
           : 'watching';
+      const isFlushOnlyHub = body.flushOnly === true;
 
       const nowIso = new Date().toISOString();
+      const nowMs = Date.parse(nowIso);
       const videoId = sanitizeText(body.videoId, 64);
       const title = sanitizeText(body.title, 240);
+      const hubBodyIsPlaying =
+        typeof body.isPlaying === 'boolean'
+          ? body.isPlaying
+          : body.currentlyWatching && typeof body.currentlyWatching === 'object'
+            ? (body.currentlyWatching as Record<string, unknown>).isPlaying !== false
+            : liveStatus === 'watching';
+      const hubMediaState = typeof body.mediaState === 'string' ? body.mediaState : null;
 
       // Guard against stale unmount/offline requests from a previously opened video or different source!
       const isDifferentSource =
         profile.currently_watching?.source === 'youtube_com' ||
         profile.currently_watching?.source === 'browser' ||
         profile.currently_watching?.source === 'desktop';
-      if (
+      if (isFlushOnlyHub) {
+        // Pure pre-pause / pre-close playing-seconds flush: NEVER overwrites live_status or active_sessions!
+      } else if (
         (liveStatus === 'offline' || liveStatus === 'idle') &&
         ((body.ifVideoIdMatches === true &&
           videoId &&
@@ -1210,27 +1222,33 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         ]);
       }
 
-      // Optional lecture_logs upsert with exact second-level tracking
+      // Optional lecture_logs upsert with strict play-only second-level integrity enforcement
       const studyDate = isValidDateKey(body.studyDate)
         ? body.studyDate
         : getClientTodayKey(Number(body.tzOffset) || 0);
 
       if (videoId && title) {
-        const rawSecDelta = Number(body.secondsDelta);
-        const rawMinDelta = Number(body.minutesDelta ?? 0);
-        const secondsDelta = Number.isFinite(rawSecDelta) && rawSecDelta > 0
-          ? Math.min(1800, Math.round(rawSecDelta))
-          : Number.isFinite(rawMinDelta) && rawMinDelta > 0
-            ? Math.min(1800, Math.round(rawMinDelta * 60))
-            : 0;
+        const rawSecDelta =
+          body.secondsDelta !== undefined && body.secondsDelta !== null
+            ? Number(body.secondsDelta)
+            : Number(body.minutesDelta ?? 0) * 60;
         const rawDur = Number(body.durationSeconds);
         const durationSeconds =
           Number.isFinite(rawDur) && rawDur > 0 ? Math.min(86_400, Math.round(rawDur)) : null;
 
         const existingRows = await supabaseRest<LectureLogRow[]>(
-          `lecture_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&video_id=eq.${encodeURIComponent(videoId)}&select=id,minutes_watched,seconds_watched,completed,duration_seconds&limit=1`
+          `lecture_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&video_id=eq.${encodeURIComponent(videoId)}&select=id,minutes_watched,seconds_watched,completed,duration_seconds,last_watched_at&limit=1`
         );
         const existingLog = existingRows[0];
+        const secondsDelta = computeSafeStudySecondsDelta({
+          rawDelta: rawSecDelta,
+          liveStatus: isFlushOnlyHub ? 'watching' : liveStatus,
+          isVideoOrMedia: true,
+          isPlaying: hubBodyIsPlaying,
+          mediaState: hubMediaState,
+          lastWatchedAt: existingLog?.last_watched_at ?? null,
+          nowMs,
+        });
         const thumbFallback = `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`;
 
         if (existingLog) {
@@ -1257,7 +1275,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
                 minutes_watched: nextMinutes,
                 duration_seconds: durationSeconds ?? existingLog.duration_seconds,
                 completed: nextCompleted,
-                last_watched_at: nowIso,
+                ...(secondsDelta > 0 ? { last_watched_at: nowIso } : {}),
               },
             }
           );
@@ -1761,6 +1779,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         rawStatus === 'offline'
           ? rawStatus
           : 'watching';
+      const isFlushOnlyYt = body.flushOnly === true;
+      const ytIsPlaying =
+        typeof body.isPlaying === 'boolean'
+          ? body.isPlaying
+          : liveStatus === 'watching';
+      const ytMediaState = typeof body.mediaState === 'string' ? body.mediaState : null;
+      const nowMs = Date.parse(nowIso);
 
       const videoId = sanitizeText(body.videoId, 64);
       const rawTitle = sanitizeText(body.title, 240);
@@ -1914,52 +1939,58 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         }
       }
 
-      const resolvedYt = resolveVisibleSessions(nextSessions);
-      const nextPrimary = resolvedYt.visibleSessions[0] ?? null;
-      await Promise.all([
-        supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
-          method: 'PATCH',
-          prefer: 'return=minimal',
-          body: {
-            active_sessions: nextSessions,
-            live_status: resolvedYt.primarySession ? resolvedYt.effectiveStatus : profile.live_status === 'offline' ? 'offline' : 'online',
-            currently_watching: nextPrimary,
-            device_online_at: nowIso,
-            ext_last_connected_at: nowIso,
-            ...(windowFocused || (liveStatus === 'watching' && body.isPlaying !== false)
-              ? { last_active_at: nowIso, active_device_source: 'browser' }
-              : {}),
-          },
-        }),
-        broadcastPresenceUpdate(
-          profile.id,
-          buildBroadcastSnapshot(
-            { ...profile, ext_last_connected_at: nowIso, device_online_at: nowIso, last_active_at: nowIso },
-            nextSessions,
-            computeEffectiveMobileState(profile),
-            nowIso
-          )
-        ),
-      ]);
+      if (!isFlushOnlyYt) {
+        const resolvedYt = resolveVisibleSessions(nextSessions);
+        const nextPrimary = resolvedYt.visibleSessions[0] ?? null;
+        await Promise.all([
+          supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: {
+              active_sessions: nextSessions,
+              live_status: resolvedYt.primarySession ? resolvedYt.effectiveStatus : profile.live_status === 'offline' ? 'offline' : 'online',
+              currently_watching: nextPrimary,
+              device_online_at: nowIso,
+              ext_last_connected_at: nowIso,
+              ...(windowFocused || (liveStatus === 'watching' && ytIsPlaying)
+                ? { last_active_at: nowIso, active_device_source: 'browser' }
+                : {}),
+            },
+          }),
+          broadcastPresenceUpdate(
+            profile.id,
+            buildBroadcastSnapshot(
+              { ...profile, ext_last_connected_at: nowIso, device_online_at: nowIso, last_active_at: nowIso },
+              nextSessions,
+              computeEffectiveMobileState(profile),
+              nowIso
+            )
+          ),
+        ]);
+      }
 
-      // Accumulate 100% of direct youtube.com watch history in youtube_activity_logs (ZERO filtering!)
+      // Accumulate 100% of direct youtube.com watch history with strict play-only integrity!
       if (videoId) {
         const studyDate = isValidDateKey(body.studyDate)
           ? body.studyDate
           : getClientTodayKey(Number(body.tzOffset) || -330);
-        const rawSecDelta = Number(body.secondsDelta ?? 0);
-        const secondsDelta =
-          Number.isFinite(rawSecDelta) && rawSecDelta > 0
-            ? Math.min(1800, Math.round(rawSecDelta))
-            : 0;
         const rawDur = Number(body.durationSeconds);
         const durationSeconds =
           Number.isFinite(rawDur) && rawDur > 0 ? Math.min(86_400, Math.round(rawDur)) : null;
 
         const existingRows = await supabaseRest<YouTubeActivityLogRow[]>(
-          `youtube_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&video_id=eq.${encodeURIComponent(videoId)}&select=id,seconds_watched,minutes_watched,duration_seconds&limit=1`
+          `youtube_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&video_id=eq.${encodeURIComponent(videoId)}&select=id,seconds_watched,minutes_watched,duration_seconds,last_watched_at&limit=1`
         );
         const existingLog = existingRows[0];
+        const secondsDelta = computeSafeStudySecondsDelta({
+          rawDelta: body.secondsDelta,
+          liveStatus: isFlushOnlyYt ? 'watching' : liveStatus,
+          isVideoOrMedia: true,
+          isPlaying: ytIsPlaying,
+          mediaState: ytMediaState,
+          lastWatchedAt: existingLog?.last_watched_at ?? null,
+          nowMs,
+        });
 
         if (existingLog) {
           const prevSecs = Math.max(existingLog.seconds_watched ?? 0, (existingLog.minutes_watched ?? 0) * 60);
@@ -1982,7 +2013,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
               seconds_watched: nextSecs,
               minutes_watched: nextMins,
               duration_seconds: durationSeconds ?? existingLog.duration_seconds,
-              last_watched_at: nowIso,
+              ...(secondsDelta > 0 || !isFlushOnlyYt ? { last_watched_at: nowIso } : {}),
             },
           });
         } else {
@@ -2105,59 +2136,86 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       if (body.flushOnly === true) {
         const rawUrlFlush = typeof body.url === 'string' ? body.url : '';
         const rawTitleFlush = sanitizeText(body.title, 200) ?? '';
+        const flushMeta =
+          body.contextMeta && typeof body.contextMeta === 'object'
+            ? (body.contextMeta as Partial<BrowserActivityContextMeta>)
+            : undefined;
         const clsFlush = classifyBrowserSite({
           url: rawUrlFlush,
           title: rawTitleFlush,
-          contextMeta:
-            body.contextMeta && typeof body.contextMeta === 'object'
-              ? (body.contextMeta as Partial<BrowserActivityContextMeta>)
-              : undefined,
+          contextMeta: flushMeta,
         });
-        const rawSecDelta = Number(body.secondsDelta ?? 0);
-        const secondsDelta =
-          Number.isFinite(rawSecDelta) && rawSecDelta > 0
-            ? Math.min(1800, Math.round(rawSecDelta))
-            : 0;
-        if (!clsFlush.excluded && secondsDelta > 0) {
+        const nowFlushMs = Date.parse(nowIso);
+        const flushHasVideo = Boolean(
+          body.hasVideoElement === true ||
+            flushMeta?.hasVideoElement === true ||
+            clsFlush.contextMeta.videoId
+        );
+        const flushIsPlaying =
+          typeof body.isPlaying === 'boolean'
+            ? body.isPlaying
+            : typeof flushMeta?.isPlaying === 'boolean'
+              ? flushMeta.isPlaying
+              : undefined;
+        const flushMediaState =
+          typeof body.mediaState === 'string'
+            ? body.mediaState
+            : typeof flushMeta?.mediaState === 'string'
+              ? flushMeta.mediaState
+              : null;
+        if (!clsFlush.excluded) {
           const studyDate = isValidDateKey(body.studyDate)
             ? body.studyDate
             : getClientTodayKey(Number(body.tzOffset) || -330);
           const existingRows = await supabaseRest<BrowserActivityLogRow[]>(
-            `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&page_key=eq.${encodeURIComponent(clsFlush.pageKey)}&select=id,seconds_watched,minutes_watched,context_meta&limit=1`
+            `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&page_key=eq.${encodeURIComponent(clsFlush.pageKey)}&select=id,seconds_watched,minutes_watched,context_meta,last_watched_at&limit=1`
           );
           const existingLog = existingRows[0];
-          if (existingLog) {
-            const prevSecs = Math.max(existingLog.seconds_watched ?? 0, (existingLog.minutes_watched ?? 0) * 60);
-            const nextSecs = prevSecs + secondsDelta;
-            await supabaseRest(`browser_activity_logs?id=eq.${encodeURIComponent(existingLog.id)}`, {
-              method: 'PATCH',
-              prefer: 'return=minimal',
-              body: {
-                seconds_watched: nextSecs,
-                minutes_watched: secondsToDisplayMinutes(nextSecs, existingLog.minutes_watched ?? 0),
-                last_watched_at: nowIso,
-              },
-            });
-          } else {
-            await supabaseRest('browser_activity_logs', {
-              method: 'POST',
-              prefer: 'return=minimal',
-              body: {
-                profile_id: profile.id,
-                study_date: studyDate,
-                page_key: clsFlush.pageKey,
-                domain: clsFlush.domain,
-                source_bucket: clsFlush.sourceBucket,
-                classification: clsFlush.classification,
-                title: clsFlush.safeTitle,
-                url: clsFlush.sanitizedUrl,
-                context_meta: clsFlush.contextMeta,
-                seconds_watched: secondsDelta,
-                minutes_watched: secondsToDisplayMinutes(secondsDelta, 0),
-                started_at: nowIso,
-                last_watched_at: nowIso,
-              },
-            });
+          const secondsDelta = computeSafeStudySecondsDelta({
+            rawDelta: body.secondsDelta,
+            liveStatus: 'watching',
+            hasVideoElement: flushHasVideo,
+            isVideoOrMedia: flushHasVideo,
+            isPlaying: flushIsPlaying,
+            mediaState: flushMediaState,
+            isIdle: body.isIdle === true,
+            lastWatchedAt: existingLog?.last_watched_at ?? null,
+            nowMs: nowFlushMs,
+          });
+          if (secondsDelta > 0) {
+            if (existingLog) {
+              const prevSecs = Math.max(existingLog.seconds_watched ?? 0, (existingLog.minutes_watched ?? 0) * 60);
+              const nextSecs = prevSecs + secondsDelta;
+              await supabaseRest(`browser_activity_logs?id=eq.${encodeURIComponent(existingLog.id)}`, {
+                method: 'PATCH',
+                prefer: 'return=minimal',
+                body: {
+                  seconds_watched: nextSecs,
+                  minutes_watched: secondsToDisplayMinutes(nextSecs, existingLog.minutes_watched ?? 0),
+                  last_watched_at: nowIso,
+                },
+              });
+            } else {
+              await supabaseRest('browser_activity_logs', {
+                method: 'POST',
+                prefer: 'return=minimal',
+                body: {
+                  profile_id: profile.id,
+                  study_date: studyDate,
+                  page_key: clsFlush.pageKey,
+                  domain: clsFlush.domain,
+                  source_bucket: clsFlush.sourceBucket,
+                  classification: clsFlush.classification,
+                  title: clsFlush.safeTitle,
+                  url: clsFlush.sanitizedUrl,
+                  context_meta: clsFlush.contextMeta,
+                  seconds_watched: secondsDelta,
+                  minutes_watched: secondsToDisplayMinutes(secondsDelta, 0),
+                  started_at: nowIso,
+                  last_watched_at: nowIso,
+                },
+              });
+            }
           }
         }
         res.status(200).json({ ok: true, flushedOnly: true, serverNow: nowIso });
@@ -2362,20 +2420,44 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         ),
       ]);
 
-      // Accumulate active watch time in browser_activity_logs
+      // Accumulate active watch time in browser_activity_logs with strict play-only integrity!
       const studyDate = isValidDateKey(body.studyDate)
         ? body.studyDate
         : getClientTodayKey(Number(body.tzOffset) || -330);
-      const rawSecDelta = Number(body.secondsDelta ?? 0);
-      const secondsDelta =
-        Number.isFinite(rawSecDelta) && rawSecDelta > 0
-          ? Math.min(1800, Math.round(rawSecDelta))
-          : 0;
+      const brHasVideo = Boolean(
+        body.hasVideoElement === true ||
+          cls.contextMeta.hasVideoElement === true ||
+          cls.contextMeta.videoId
+      );
+      const brIsPlaying =
+        typeof body.isPlaying === 'boolean'
+          ? body.isPlaying
+          : typeof cls.contextMeta.isPlaying === 'boolean'
+            ? cls.contextMeta.isPlaying
+            : liveStatus === 'watching';
+      const brMediaState =
+        typeof body.mediaState === 'string'
+          ? body.mediaState
+          : typeof cls.contextMeta.mediaState === 'string'
+            ? cls.contextMeta.mediaState
+            : null;
+      const nowBrMs = Date.parse(nowIso);
 
       const existingRows = await supabaseRest<BrowserActivityLogRow[]>(
-        `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&page_key=eq.${encodeURIComponent(cls.pageKey)}&select=id,seconds_watched,minutes_watched,context_meta&limit=1`
+        `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&page_key=eq.${encodeURIComponent(cls.pageKey)}&select=id,seconds_watched,minutes_watched,context_meta,last_watched_at&limit=1`
       );
       const existingLog = existingRows[0];
+      const secondsDelta = computeSafeStudySecondsDelta({
+        rawDelta: body.secondsDelta,
+        liveStatus,
+        hasVideoElement: brHasVideo,
+        isVideoOrMedia: brHasVideo,
+        isPlaying: brIsPlaying,
+        mediaState: brMediaState,
+        isIdle: body.isIdle === true,
+        lastWatchedAt: existingLog?.last_watched_at ?? null,
+        nowMs: nowBrMs,
+      });
 
       if (existingLog) {
         const prevSecs = Math.max(existingLog.seconds_watched ?? 0, (existingLog.minutes_watched ?? 0) * 60);
@@ -2394,7 +2476,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             context_meta: { ...(existingLog.context_meta ?? {}), ...cls.contextMeta },
             seconds_watched: nextSecs,
             minutes_watched: nextMins,
-            last_watched_at: nowIso,
+            ...(secondsDelta > 0 ? { last_watched_at: nowIso } : {}),
           },
         });
       } else {
@@ -2513,51 +2595,56 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           appName: typeof body.appName === 'string' ? body.appName : null,
           windowTitle: typeof body.windowTitle === 'string' ? body.windowTitle : null,
         });
-        const rawSecDelta = Number(body.secondsDelta ?? 0);
-        const secondsDelta =
-          Number.isFinite(rawSecDelta) && rawSecDelta > 0
-            ? Math.min(1800, Math.round(rawSecDelta))
-            : 0;
-        if (clsFlush.action === 'track' && secondsDelta > 0) {
+        const nowDeskMs = Date.parse(nowIso);
+        if (clsFlush.action === 'track') {
           const studyDate = isValidDateKey(body.studyDate)
             ? body.studyDate
             : getClientTodayKey(Number(body.tzOffset) || -330);
           const existingRows = await supabaseRest<BrowserActivityLogRow[]>(
-            `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&page_key=eq.${encodeURIComponent(clsFlush.pageKey)}&select=id,seconds_watched,minutes_watched&limit=1`
+            `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&page_key=eq.${encodeURIComponent(clsFlush.pageKey)}&select=id,seconds_watched,minutes_watched,last_watched_at&limit=1`
           );
           const existingLog = existingRows[0];
-          if (existingLog) {
-            const prevSecs = Math.max(existingLog.seconds_watched ?? 0, (existingLog.minutes_watched ?? 0) * 60);
-            const nextSecs = prevSecs + secondsDelta;
-            await supabaseRest(`browser_activity_logs?id=eq.${encodeURIComponent(existingLog.id)}`, {
-              method: 'PATCH',
-              prefer: 'return=minimal',
-              body: {
-                seconds_watched: nextSecs,
-                minutes_watched: secondsToDisplayMinutes(nextSecs, existingLog.minutes_watched ?? 0),
-                last_watched_at: nowIso,
-              },
-            });
-          } else {
-            await supabaseRest('browser_activity_logs', {
-              method: 'POST',
-              prefer: 'return=minimal',
-              body: {
-                profile_id: profile.id,
-                study_date: studyDate,
-                page_key: clsFlush.pageKey,
-                domain: clsFlush.appKey,
-                source_bucket: clsFlush.sourceBucket,
-                classification: clsFlush.classification,
-                title: clsFlush.safeTitle,
-                url: null,
-                context_meta: clsFlush.contextMeta,
-                seconds_watched: secondsDelta,
-                minutes_watched: secondsToDisplayMinutes(secondsDelta, 0),
-                started_at: nowIso,
-                last_watched_at: nowIso,
-              },
-            });
+          const secondsDelta = computeSafeStudySecondsDelta({
+            rawDelta: body.secondsDelta,
+            liveStatus: rawStatus,
+            isIdle: body.isIdle === true,
+            lastWatchedAt: existingLog?.last_watched_at ?? null,
+            nowMs: nowDeskMs,
+          });
+          if (secondsDelta > 0) {
+            if (existingLog) {
+              const prevSecs = Math.max(existingLog.seconds_watched ?? 0, (existingLog.minutes_watched ?? 0) * 60);
+              const nextSecs = prevSecs + secondsDelta;
+              await supabaseRest(`browser_activity_logs?id=eq.${encodeURIComponent(existingLog.id)}`, {
+                method: 'PATCH',
+                prefer: 'return=minimal',
+                body: {
+                  seconds_watched: nextSecs,
+                  minutes_watched: secondsToDisplayMinutes(nextSecs, existingLog.minutes_watched ?? 0),
+                  last_watched_at: nowIso,
+                },
+              });
+            } else {
+              await supabaseRest('browser_activity_logs', {
+                method: 'POST',
+                prefer: 'return=minimal',
+                body: {
+                  profile_id: profile.id,
+                  study_date: studyDate,
+                  page_key: clsFlush.pageKey,
+                  domain: clsFlush.appKey,
+                  source_bucket: clsFlush.sourceBucket,
+                  classification: clsFlush.classification,
+                  title: clsFlush.safeTitle,
+                  url: null,
+                  context_meta: clsFlush.contextMeta,
+                  seconds_watched: secondsDelta,
+                  minutes_watched: secondsToDisplayMinutes(secondsDelta, 0),
+                  started_at: nowIso,
+                  last_watched_at: nowIso,
+                },
+              });
+            }
           }
         }
         res.status(200).json({ ok: true, flushedOnly: true, serverNow: nowIso });
@@ -2779,16 +2866,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const studyDate = isValidDateKey(body.studyDate)
         ? body.studyDate
         : getClientTodayKey(Number(body.tzOffset) || -330);
-      const rawSecDelta = Number(body.secondsDelta ?? 0);
-      const secondsDelta =
-        Number.isFinite(rawSecDelta) && rawSecDelta > 0
-          ? Math.min(1800, Math.round(rawSecDelta))
-          : 0;
+      const nowDeskMainMs = Date.parse(nowIso);
 
       const existingRows = await supabaseRest<BrowserActivityLogRow[]>(
-        `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&page_key=eq.${encodeURIComponent(cls.pageKey)}&select=id,seconds_watched,minutes_watched,context_meta&limit=1`
+        `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&page_key=eq.${encodeURIComponent(cls.pageKey)}&select=id,seconds_watched,minutes_watched,context_meta,last_watched_at&limit=1`
       );
       const existingLog = existingRows[0];
+      const secondsDelta = computeSafeStudySecondsDelta({
+        rawDelta: body.secondsDelta,
+        liveStatus: rawStatus,
+        isIdle: body.isIdle === true,
+        lastWatchedAt: existingLog?.last_watched_at ?? null,
+        nowMs: nowDeskMainMs,
+      });
 
       if (existingLog) {
         const prevSecs = Math.max(existingLog.seconds_watched ?? 0, (existingLog.minutes_watched ?? 0) * 60);
@@ -2807,7 +2897,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             context_meta: { ...(existingLog.context_meta ?? {}), ...cls.contextMeta },
             seconds_watched: nextSecs,
             minutes_watched: nextMins,
-            last_watched_at: nowIso,
+            ...(secondsDelta > 0 ? { last_watched_at: nowIso } : {}),
           },
         });
       } else {
@@ -2914,7 +3004,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const fgIsIncognitoScrubbed =
         !isSensitivePkg &&
         !isLauncher &&
-        shouldScrubBrowserForIncognito(packageName, rawIncognitoOpen, incognitoPackages, isPrivateWindowRaw);
+        (isPrivateWindowRaw ||
+          shouldScrubBrowserForIncognito(packageName, rawIncognitoOpen, incognitoPackages, isPrivateWindowRaw));
       const incognitoOpen = rawIncognitoOpen || incognitoPackages.length > 0 || fgIsIncognitoScrubbed;
 
       const mediaObj =
@@ -3143,9 +3234,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           const dPkg = sanitizeText(item.packageName, 120);
           const dRawName = sanitizeText(item.appName, 80);
           if (!dPkg || isSensitiveMobilePackage(dPkg) || isHomeLauncherPackage(dPkg, dRawName)) continue;
-          const secsRaw = Number(item.secondsDelta ?? 0);
-          const secsDelta = Number.isFinite(secsRaw) && secsRaw > 0 ? Math.min(3600, Math.round(secsRaw)) : 0;
-          if (secsDelta <= 0) continue;
+          const rawMobDelta = Number(item.secondsDelta ?? 0);
+          if (!Number.isFinite(rawMobDelta) || rawMobDelta <= 0) continue;
 
           const dIsIncognito = shouldScrubBrowserForIncognito(
             dPkg,
@@ -3161,6 +3251,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           let titleVal: string;
           let urlVal: string | null = null;
           let ctxMeta: BrowserActivityContextMeta;
+          let dIsMediaRow = false;
+          let dIsPlaying: boolean | undefined;
+          let dMediaState: string | null = null;
 
           if (dIsIncognito) {
             const bName = getBrowserDisplayName(dPkg) || 'Browser';
@@ -3206,6 +3299,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
               !isDeltaYt && isBrowserPackage(dPkg) && Boolean(dSanBrowser.domain);
 
             if (isDeltaYt && dIsShort) {
+              dIsMediaRow = true;
+              dIsPlaying = typeof item.isPlaying === 'boolean' ? item.isPlaying : undefined;
+              dMediaState = typeof item.mediaState === 'string' ? item.mediaState : null;
               pKey = 'mobile:yt:shorts';
               domainVal = 'youtube.com';
               sourceBucketVal = 'mobile_other';
@@ -3225,6 +3321,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
                 classificationReason: 'YouTube Short',
               };
             } else if (isDeltaYt && (dVideoId || dTitle)) {
+              dIsMediaRow = true;
+              dIsPlaying =
+                typeof item.isPlaying === 'boolean'
+                  ? item.isPlaying
+                  : dPkg.toLowerCase() === (packageName ?? '').toLowerCase() && mediaObj && typeof mediaObj.isPlaying === 'boolean'
+                    ? mediaObj.isPlaying
+                    : undefined;
+              dMediaState = typeof item.mediaState === 'string' ? item.mediaState : null;
               const reuseFg =
                 resolvedFgYt &&
                 ((dVideoId && resolvedFgYt.videoId === dVideoId) ||
@@ -3311,9 +3415,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           }
 
           const existingRows = await supabaseRest<BrowserActivityLogRow[]>(
-            `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&page_key=eq.${encodeURIComponent(pKey)}&select=id,seconds_watched,minutes_watched,context_meta&limit=1`
+            `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&page_key=eq.${encodeURIComponent(pKey)}&select=id,seconds_watched,minutes_watched,context_meta,last_watched_at&limit=1`
           );
           const existing = existingRows[0];
+          const secsDelta = computeSafeStudySecondsDelta({
+            rawDelta: rawMobDelta,
+            liveStatus: mobileStatus === 'screen_off' ? 'offline' : 'watching',
+            isVideoOrMedia: dIsMediaRow,
+            hasVideoElement: item.hasVideoElement === true || dIsMediaRow,
+            isPlaying: dIsPlaying,
+            mediaState: dMediaState,
+            lastWatchedAt: existing?.last_watched_at ?? null,
+            nowMs: Date.parse(nowIso),
+          });
+          if (secsDelta <= 0) continue;
 
           if (existing) {
             const prevSecs = Math.max(existing.seconds_watched ?? 0, (existing.minutes_watched ?? 0) * 60);
@@ -3653,10 +3768,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         bToday.other;
       const totalMinutesToday = secondsToDisplayMinutes(
         totalStudySecondsToday,
-        Math.max(
-          lecMinutesToday + Math.round((ytStudySecondsToday + browserStudyToday) / 60),
-          backToday?.minutes_watched ?? 0
-        )
+        backToday?.minutes_watched ?? 0
       );
       const completedCountToday = Math.max(lecCompletedToday, backToday?.lessons_completed ?? 0);
       const lecturesCountToday = Math.max(todayLogs.length, completedCountToday);
@@ -4273,6 +4385,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
       let todayMinutes = 0;
       let todaySeconds = 0;
+      let todayHubSeconds = 0;
+      let todayLaptopStudySeconds = 0;
+      let todayMobileStudySeconds = 0;
+      let windowHubSeconds = 0;
+      let windowLaptopStudySeconds = 0;
+      let windowMobileStudySeconds = 0;
+      let windowTotalStudySeconds = 0;
+      const dailyDeviceSplit = new Map<string, { hubMinutes: number; laptopMinutes: number; mobileMinutes: number }>();
       let rangeMinutes = 0;
       let rangeSeconds = 0;
       let rangeLectures = 0;
@@ -4347,9 +4467,39 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           completed: effectiveCompleted,
         };
 
+        const dayLaptopSecs =
+          dayMergedSB.iitm +
+          dayMergedSB.leetcode +
+          dayMergedSB.github +
+          dayMergedSB.chatgpt +
+          dayMergedSB.gemini +
+          dayMergedSB.other_ai +
+          dayMergedSB.coding_other +
+          dayMergedSB.docs_research +
+          dayMergedSB.desktop_ide +
+          dayMergedSB.desktop_dev +
+          dayMergedSB.desktop_docs +
+          dayMergedSB.yt_study;
+        const dayHubSecs =
+          dayMergedSB.hub + Math.max(0, effectiveSeconds - mergedStudySecs);
+        const dayMobileSecs = dayMergedSB.mobile_study;
+
+        windowHubSeconds += dayHubSecs;
+        windowLaptopStudySeconds += dayLaptopSecs;
+        windowMobileStudySeconds += dayMobileSecs;
+        windowTotalStudySeconds += effectiveSeconds;
+        dailyDeviceSplit.set(dateKey, {
+          hubMinutes: Math.round(dayHubSecs / 60),
+          laptopMinutes: Math.round(dayLaptopSecs / 60),
+          mobileMinutes: Math.round(dayMobileSecs / 60),
+        });
+
         if (dateKey === windowInfo.todayKey) {
           todayMinutes = effectiveMinutes;
           todaySeconds = effectiveSeconds;
+          todayHubSeconds = dayHubSecs;
+          todayLaptopStudySeconds = dayLaptopSecs;
+          todayMobileStudySeconds = dayMobileSecs;
         }
 
         if (dateKey >= windowInfo.startDate && dateKey <= windowInfo.endDate) {
@@ -4375,6 +4525,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const dailyTrend: Array<{
         date: string;
         minutes: number;
+        hubMinutes: number;
+        laptopMinutes: number;
+        mobileMinutes: number;
         lectures: number;
         completed: number;
       }> = [];
@@ -4395,9 +4548,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       let guard = 0;
       while (cursor <= trendEnd && guard < 60) {
         const entry = heatmap[cursor] ?? { minutes: 0, lectures: 0, completed: 0 };
+        const split = dailyDeviceSplit.get(cursor) ?? { hubMinutes: 0, laptopMinutes: 0, mobileMinutes: 0 };
         dailyTrend.push({
           date: cursor,
           minutes: entry.minutes,
+          hubMinutes: split.hubMinutes,
+          laptopMinutes: split.laptopMinutes,
+          mobileMinutes: split.mobileMinutes,
           lectures: entry.lectures,
           completed: entry.completed,
         });
@@ -4532,6 +4689,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             mobileStudySeconds: rangeSB.mobile_study,
             youtubeStudySeconds: ytStudySeconds,
             totalStudySeconds: rangeSeconds,
+          },
+          todayStudyBreakdown: {
+            hubSeconds: todayHubSeconds,
+            laptopStudySeconds: todayLaptopStudySeconds,
+            mobileStudySeconds: todayMobileStudySeconds,
+            totalStudySeconds: todaySeconds,
+          },
+          windowTotals: {
+            hubSeconds: windowHubSeconds,
+            laptopStudySeconds: windowLaptopStudySeconds,
+            mobileStudySeconds: windowMobileStudySeconds,
+            totalStudySeconds: windowTotalStudySeconds,
           },
           sourceBreakdown: {
             hubSeconds: rangeSB.hub,

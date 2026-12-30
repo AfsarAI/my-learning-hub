@@ -3,7 +3,8 @@
 const DEFAULT_API_BASE = 'https://my-learning-hub-steel.vercel.app';
 const IDLE_THRESHOLD_SEC = 120; // 2m without mouse/keyboard -> evaluate away (unless AI dictation/audio/video active!)
 const ALARM_NAME = 'mlh_browser_tick';
-const FLUSH_MIN_INTERVAL_MS = 18_000;
+const MAX_HEARTBEAT_DELTA_SEC = 45;
+const FLUSH_MIN_INTERVAL_MS = 12_000;
 const TAB_SWITCH_DEBOUNCE_MS = 25; // Sub-second coalescing for instant tab switches!
 
 const EXCLUDED_HOSTS = [
@@ -37,19 +38,11 @@ const EXCLUDED_PATTERNS = [
   /^(netbanking|banking|upi|payments)\./i,
 ];
 
-const AI_DICTATION_HOSTS = [
-  'gemini.google.com',
-  'chatgpt.com',
-  'chat.openai.com',
-  'claude.ai',
-  'perplexity.ai',
-  'notebooklm.google.com',
-];
-
 // Runtime tracking state (NEVER assume windowFocused=true on service worker wake!)
 const tabYtVideoMap = new Map();
 const tabContextMetaMap = new Map();
 const tabIitmVideoMap = new Map();
+const tabMediaStateMap = new Map();
 
 let activeTabState = null; // { tabId, windowId, url, domain, title, audible, sessionStartedAt, lastTickMs, lastFlushMs }
 let currentIdleState = 'active';
@@ -134,11 +127,6 @@ function isYouTubeVideoUrl(url) {
   } catch {
     return false;
   }
-}
-
-function isAiDictationDomain(domain) {
-  const h = String(domain || '').toLowerCase();
-  return AI_DICTATION_HOSTS.some((d) => h === d || h.endsWith(`.${d}`));
 }
 
 function isPrivacyBlocked(tab) {
@@ -270,17 +258,37 @@ function getIitmVideoMeta(tabId) {
   return tabIitmVideoMap.get(tabId) || null;
 }
 
-function isTabVideoPlaying(tabId) {
-  const iitm = tabIitmVideoMap.get(tabId);
-  return Boolean(iitm && iitm.isPlaying);
+function getEffectiveTabMedia(tabId) {
+  const iitm = tabIitmVideoMap.get(tabId) || null;
+  const page = tabMediaStateMap.get(tabId) || null;
+  const hasVideoElement = Boolean(iitm || page?.hasVideoElement);
+  const isPlaying = Boolean(iitm?.isPlaying || page?.isPlaying);
+  const userIdleSec = typeof page?.userIdleSec === 'number' ? page.userIdleSec : 0;
+  const mediaState = hasVideoElement ? (isPlaying ? 'playing' : 'paused') : 'none';
+  return { hasVideoElement, isPlaying, mediaState, userIdleSec };
 }
 
-function shouldStayActiveWhileIdle(state, winFocused) {
-  if (!state) return false;
-  if (isTabVideoPlaying(state.tabId)) return true;
-  if (state.audible) return true;
-  if (winFocused && isAiDictationDomain(state.domain) && currentIdleState === 'idle') return true;
+function isTabVideoPlaying(tabId) {
+  const eff = getEffectiveTabMedia(tabId);
+  return eff.hasVideoElement && eff.isPlaying;
+}
+
+function isTabIdleByEngagement(tabId) {
+  const eff = getEffectiveTabMedia(tabId);
+  if (eff.hasVideoElement) return !eff.isPlaying;
+  if (currentIdleState !== 'active') return true;
+  const page = tabMediaStateMap.get(tabId);
+  if (page && typeof page.lastActivityAtMs === 'number' && page.lastActivityAtMs > 0) {
+    return Date.now() - page.lastActivityAtMs >= IDLE_THRESHOLD_SEC * 1000;
+  }
   return false;
+}
+
+function shouldStayActiveWhileIdle(state) {
+  if (!state) return false;
+  // Strict play-only rule: ONLY actively playing videos keep an idle tab alive!
+  // Reading/coding/AI tools (Gemini, ChatGPT, LeetCode, Docs) strictly stop at 120s idle!
+  return isTabVideoPlaying(state.tabId);
 }
 
 async function collectBackgroundMedia(excludeTabId) {
@@ -463,14 +471,25 @@ async function flushBrowserState(state, statusOverride, includeDelta = true) {
   }
 
   const isForeground = Boolean(winSnap.focused && isTabActive && statusOverride !== 'offline');
-  const keepActive = currentIdleState === 'active' || shouldStayActiveWhileIdle(state, isForeground);
-  const canCountTime = includeDelta && ((isForeground && keepActive) || isPlayingVid);
-  const secondsDelta =
-    canCountTime && state.lastTickMs
-      ? Math.max(0, Math.min(45, Math.round((now - state.lastTickMs) / 1000)))
-      : 0;
+  const effMedia = getEffectiveTabMedia(state.tabId);
+  const pageIdle = isTabIdleByEngagement(state.tabId);
+  const keepActive = !pageIdle || shouldStayActiveWhileIdle(state);
+  const canCountTime =
+    includeDelta &&
+    statusOverride !== 'paused' &&
+    statusOverride !== 'offline' &&
+    statusOverride !== 'away' &&
+    ((effMedia.hasVideoElement && effMedia.isPlaying) ||
+      (!effMedia.hasVideoElement && isForeground && keepActive));
+
+  // CRITICAL: Synchronously capture & reset lastTickMs to eliminate concurrent double-counting!
+  const prevTickMs = state.lastTickMs;
   state.lastTickMs = now;
   state.lastFlushMs = now;
+  const secondsDelta =
+    canCountTime && prevTickMs
+      ? Math.max(0, Math.min(MAX_HEARTBEAT_DELTA_SEC, Math.round((now - prevTickMs) / 1000)))
+      : 0;
 
   // CRITICAL: Unfocused non-playing tabs NEVER send competing foreground 'paused'/'active' pings!
   if (!isForeground && !isPlayingVid && statusOverride !== 'offline' && statusOverride !== 'away') {
@@ -481,11 +500,14 @@ async function flushBrowserState(state, statusOverride, includeDelta = true) {
   const extraMeta = {
     ...(tabContextMetaMap.get(state.tabId) || {}),
     ...(iitmVid || {}),
+    hasVideoElement: effMedia.hasVideoElement,
+    isPlaying: effMedia.hasVideoElement ? effMedia.isPlaying : undefined,
+    mediaState: effMedia.mediaState,
   };
   const liveStatus =
     statusOverride ||
-    (iitmVid
-      ? iitmVid.isPlaying
+    (effMedia.hasVideoElement
+      ? effMedia.isPlaying
         ? 'watching'
         : 'paused'
       : keepActive
@@ -503,7 +525,11 @@ async function flushBrowserState(state, statusOverride, includeDelta = true) {
     url: state.url,
     domain: state.domain,
     title: state.title,
-    secondsDelta,
+    secondsDelta: liveStatus === 'paused' || liveStatus === 'away' || liveStatus === 'offline' ? 0 : secondsDelta,
+    hasVideoElement: effMedia.hasVideoElement,
+    isPlaying: effMedia.hasVideoElement ? effMedia.isPlaying && liveStatus === 'watching' : liveStatus === 'active' || liveStatus === 'watching',
+    mediaState: liveStatus === 'paused' ? 'paused' : effMedia.mediaState,
+    isIdle: pageIdle && !isPlayingVid,
     studyDate: getLocalDateKey(),
     tzOffset: new Date().getTimezoneOffset(),
     sessionStartedAt: state.sessionStartedAt,
@@ -531,9 +557,15 @@ async function flushBrowserState(state, statusOverride, includeDelta = true) {
   }
 }
 
-async function flushPreviousSecondsOnly(state) {
+async function flushPreviousSecondsOnly(state, wasPlayingOverride) {
   if (!state || !state.lastTickMs) return;
-  const delta = Math.max(0, Math.min(45, Math.round((Date.now() - state.lastTickMs) / 1000)));
+  const eff = getEffectiveTabMedia(state.tabId);
+  const isPlaying = typeof wasPlayingOverride === 'boolean' ? wasPlayingOverride : eff.isPlaying;
+  if (eff.hasVideoElement && !isPlaying) return;
+  if (!eff.hasVideoElement && isTabIdleByEngagement(state.tabId)) return;
+  const prevTick = state.lastTickMs;
+  state.lastTickMs = Date.now();
+  const delta = Math.max(0, Math.min(MAX_HEARTBEAT_DELTA_SEC, Math.round((Date.now() - prevTick) / 1000)));
   if (delta <= 0) return;
   await postJson('ext-browser-heartbeat', {
     flushOnly: true,
@@ -541,6 +573,9 @@ async function flushPreviousSecondsOnly(state) {
     domain: state.domain,
     title: state.title,
     secondsDelta: delta,
+    hasVideoElement: eff.hasVideoElement,
+    isPlaying: true,
+    mediaState: eff.hasVideoElement ? 'playing' : 'none',
     studyDate: getLocalDateKey(),
     tzOffset: new Date().getTimezoneOffset(),
     contextMeta: tabContextMetaMap.get(state.tabId) || {},
@@ -585,9 +620,10 @@ async function handleActiveTabChange(tab, opts = {}) {
         .replace(/^\(\d+\)\s*/, '')
         .replace(/\s*-\s*YouTube$/i, '')
         .trim();
+      const ytPlaying = cachedYt ? Boolean(cachedYt.isPlaying) : Boolean(tab.audible);
       await sendYouTubeHeartbeat(
         {
-          liveStatus: tab.audible || cachedYt?.isPlaying ? 'watching' : 'paused',
+          liveStatus: ytPlaying ? 'watching' : 'paused',
           videoId: vid,
           title: cleanYtTitle,
           channelName: cachedYt?.channelName || null,
@@ -595,7 +631,9 @@ async function handleActiveTabChange(tab, opts = {}) {
           isShort,
           positionSeconds: cachedYt?.positionSeconds ?? 0,
           durationSeconds: cachedYt?.durationSeconds ?? null,
-          isPlaying: Boolean(tab.audible || cachedYt?.isPlaying),
+          isPlaying: ytPlaying,
+          mediaState: ytPlaying ? 'playing' : 'paused',
+          hasVideoElement: true,
           playbackRate: cachedYt?.playbackRate ?? 1,
           secondsDelta: 0,
           studyDate: getLocalDateKey(),
@@ -651,7 +689,7 @@ async function handleActiveTabChange(tab, opts = {}) {
 
   // Push NEW tab FIRST (atomic replace -> ~150-350ms, ZERO offline flicker!)
   const newTabPromise =
-    (winSnap.focused && (currentIdleState === 'active' || shouldStayActiveWhileIdle(activeTabState, true))) ||
+    (winSnap.focused && (currentIdleState === 'active' || shouldStayActiveWhileIdle(activeTabState))) ||
     isTabVideoPlaying(tab.id)
       ? flushBrowserState(activeTabState, 'active', false)
       : winSnap.focused
@@ -733,7 +771,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (now - activeTabState.lastFlushMs < FLUSH_MIN_INTERVAL_MS) return;
 
   // CRITICAL: Never let an unfocused background browser alarm hijack focus!
-  if ((winSnap.focused && (currentIdleState === 'active' || shouldStayActiveWhileIdle(activeTabState, true))) || isTabVideoPlaying(activeTabState.tabId)) {
+  if ((winSnap.focused && (currentIdleState === 'active' || shouldStayActiveWhileIdle(activeTabState))) || isTabVideoPlaying(activeTabState.tabId)) {
     await flushBrowserState(activeTabState, undefined, true);
   } else if (winSnap.focused) {
     await flushBrowserState(activeTabState, 'away', false);
@@ -797,11 +835,12 @@ chrome.idle.onStateChanged.addListener(async (nextState) => {
     return;
   }
 
+  // Clean up unused helper warnings / keep strict idle threshold check
   if (nextState !== 'active') {
-    if (activeTabState && shouldStayActiveWhileIdle(activeTabState, winSnap.focused)) {
-      await flushBrowserState(activeTabState, 'active', true);
+    if (activeTabState && shouldStayActiveWhileIdle(activeTabState)) {
+      await flushBrowserState(activeTabState, 'watching', true);
     } else if (activeTabState && winSnap.focused) {
-      await flushBrowserState(activeTabState, 'away', true);
+      await flushBrowserState(activeTabState, 'away', false);
     } else {
       await sendKeepAlivePing(false);
     }
@@ -833,6 +872,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   }
   tabContextMetaMap.delete(tabId);
   tabIitmVideoMap.delete(tabId);
+  tabMediaStateMap.delete(tabId);
   if (activeTabState && activeTabState.tabId === tabId) {
     const closing = activeTabState;
     activeTabState = null;
@@ -869,18 +909,52 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'IITM_IFRAME_VIDEO_STATE' && sender.tab?.id !== undefined && message.payload) {
+    const prevIitm = tabIitmVideoMap.get(sender.tab.id);
+    const wasPlaying = Boolean(prevIitm?.isPlaying);
+    const isPlaying = Boolean(message.payload.isPlaying);
     tabIitmVideoMap.set(sender.tab.id, message.payload);
     // CRITICAL: Guard IITM iframe heartbeats strictly against unfocused/background windows!
     if (sender.tab.active) {
       void (async () => {
         const winSnap = await getWindowSnapshot(sender.tab.windowId);
-        const isPlaying = Boolean(message.payload.isPlaying);
         if (!winSnap.focused && !isPlaying) {
           // Paused IITM video in background Chrome window -> NEVER hijack Brave!
           return;
         }
         if (activeTabState && activeTabState.tabId === sender.tab.id) {
-          await flushBrowserState(activeTabState, isPlaying ? 'watching' : 'paused', true);
+          if (wasPlaying && !isPlaying) {
+            await flushPreviousSecondsOnly(activeTabState, true);
+          }
+          await flushBrowserState(activeTabState, isPlaying ? 'watching' : 'paused', isPlaying);
+        }
+      })();
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message.type === 'BROWSER_MEDIA_STATE' && sender.tab?.id !== undefined && message.payload) {
+    const prevPage = tabMediaStateMap.get(sender.tab.id);
+    const wasPlaying = Boolean(prevPage?.isPlaying);
+    const nextPayload = message.payload;
+    tabMediaStateMap.set(sender.tab.id, nextPayload);
+    if (sender.tab.active && activeTabState && activeTabState.tabId === sender.tab.id) {
+      const hasVid = Boolean(nextPayload.hasVideoElement || tabIitmVideoMap.get(sender.tab.id));
+      const isPlaying = Boolean(nextPayload.isPlaying || tabIitmVideoMap.get(sender.tab.id)?.isPlaying);
+      void (async () => {
+        const winSnap = await getWindowSnapshot(sender.tab.windowId);
+        if (hasVid) {
+          if (!winSnap.focused && !isPlaying) return;
+          if (wasPlaying && !isPlaying) {
+            await flushPreviousSecondsOnly(activeTabState, true);
+            await flushBrowserState(activeTabState, 'paused', false);
+          } else if (!wasPlaying && isPlaying) {
+            activeTabState.lastTickMs = Date.now();
+            await flushBrowserState(activeTabState, 'watching', false);
+          }
+        } else if (winSnap.focused && typeof nextPayload.userIdleSec === 'number' && nextPayload.userIdleSec >= IDLE_THRESHOLD_SEC) {
+          // Pure reading/coding/AI tab hit 120s idle -> stop study time immediately!
+          await flushBrowserState(activeTabState, 'away', false);
         }
       })();
     }
@@ -942,6 +1016,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       tabYtVideoMap.clear();
       tabContextMetaMap.clear();
       tabIitmVideoMap.clear();
+      tabMediaStateMap.clear();
       activeTabState = null;
       await chrome.storage.local.remove([
         'extToken',

@@ -61,6 +61,7 @@ object LiveSignalBus {
         "com.android.chrome",
         "com.chrome.beta",
         "com.chrome.dev",
+        "com.chrome.canary",
         "com.brave.browser",
         "com.brave.browser_beta",
         "com.microsoft.emmx",
@@ -70,6 +71,18 @@ object LiveSignalBus {
         "com.opera.browser"
     )
 
+    val chromePackages: Set<String> = setOf(
+        "com.android.chrome",
+        "com.chrome.beta",
+        "com.chrome.dev",
+        "com.chrome.canary"
+    )
+
+    val bravePackages: Set<String> = setOf(
+        "com.brave.browser",
+        "com.brave.browser_beta"
+    )
+
     val cellularCall = AtomicReference<CallSignal?>(null)
     val notifCall = AtomicReference<CallSignal?>(null)
     val currentForegroundPkg = AtomicReference<String?>(null)
@@ -77,6 +90,12 @@ object LiveSignalBus {
     // Fail-closed per-browser-package Incognito / Private mode tracking
     val notifIncognitoPackages: MutableSet<String> = ConcurrentHashMap.newKeySet()
     val a11yPrivatePackages: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    val a11yPrivateLatchedAtMs: ConcurrentHashMap<String, Long> = ConcurrentHashMap()
+
+    // Strictly boolean/package-only notification presence telemetry (ZERO text stored!)
+    val activeBrowserNotifPackages: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    val observedBrowserNotifPackages: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    val isNotifListenerConnected = AtomicBoolean(false)
 
     val a11yMedia = AtomicReference<RichMediaSignal?>(null)
     val mediaSession = AtomicReference<RichMediaSignal?>(null)
@@ -92,12 +111,45 @@ object LiveSignalBus {
     @Volatile
     private var uiListener: (() -> Unit)? = null
 
+    @Volatile
+    private var notifRescanHook: (() -> Unit)? = null
+
     fun setChangeListener(listener: ((debounceMs: Long) -> Unit)?) {
         changeListener = listener
     }
 
     fun setUiListener(listener: (() -> Unit)?) {
         uiListener = listener
+    }
+
+    fun setNotifRescanHook(hook: (() -> Unit)?) {
+        notifRescanHook = hook
+    }
+
+    fun refreshBrowserIncognitoNotifications() {
+        try {
+            notifRescanHook?.invoke()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun markA11yPrivate(pkg: String): Boolean {
+        val low = pkg.lowercase()
+        a11yPrivateLatchedAtMs[low] = System.currentTimeMillis()
+        val added = a11yPrivatePackages.add(low)
+        clearBrowserFor(low)
+        return added
+    }
+
+    fun clearA11yPrivate(pkg: String): Boolean {
+        val low = pkg.lowercase()
+        a11yPrivateLatchedAtMs.remove(low)
+        return a11yPrivatePackages.remove(low)
+    }
+
+    fun hasObservedNotifForAny(pkgs: Set<String>): Boolean {
+        if (!isNotifListenerConnected.get()) return false
+        return pkgs.any { it in activeBrowserNotifPackages || it in observedBrowserNotifPackages }
     }
 
     fun notifyChanged(debounceMs: Long = 200L) {

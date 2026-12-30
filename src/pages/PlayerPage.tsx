@@ -220,7 +220,7 @@ export function PlayerPage() {
 
   const activePlaylistItem = activePlaylistIndex >= 0 ? playlistItems[activePlaylistIndex] : null;
 
-  // Record real study minutes strictly while tab is visible on PlayerPage (60s increments, never triggers sync loops)
+  // Record real study minutes strictly while video is actively PLAYING (YT.PlayerState.PLAYING === 1)
   const isPlayableRoute = Boolean(
     id &&
       ((isSavedVideo && savedVideo) ||
@@ -228,49 +228,64 @@ export function PlayerPage() {
         isExternalVideo ||
         isExternalPlaylist)
   );
+  const localPlayAccumMsRef = useRef<number>(0);
+  const localPlaySinceMsRef = useRef<number | null>(null);
+  const localIsPlayingRef = useRef<boolean>(false);
+  const lastVerifiedPlayPosRef = useRef<number | null>(null);
+
+  const harvestLocalPlayMinutes = useCallback((isUnmount = false) => {
+    const now = Date.now();
+    if (localPlaySinceMsRef.current !== null && localIsPlayingRef.current) {
+      const dt = Math.max(0, Math.min(45_000, now - localPlaySinceMsRef.current));
+      localPlayAccumMsRef.current += dt;
+      localPlaySinceMsRef.current =
+        document.visibilityState === 'visible' && !isUnmount ? now : null;
+    } else {
+      localPlaySinceMsRef.current = null;
+    }
+    if (localPlayAccumMsRef.current >= 60_000) {
+      const wholeMinutes = Math.floor(localPlayAccumMsRef.current / 60_000);
+      localPlayAccumMsRef.current -= wholeMinutes * 60_000;
+      recordStudyMinutes(wholeMinutes);
+    } else if (isUnmount && localPlayAccumMsRef.current >= 30_000) {
+      localPlayAccumMsRef.current = 0;
+      recordStudyMinutes(1);
+    }
+  }, [recordStudyMinutes]);
 
   useEffect(() => {
     if (!isPlayableRoute) return;
-
-    let accumulatedMs = 0;
-    let activeSinceMs: number | null =
-      document.visibilityState === 'visible' ? Date.now() : null;
-
-    const harvestAndCommit = (isUnmount = false) => {
-      if (activeSinceMs !== null) {
-        accumulatedMs += Math.max(0, Date.now() - activeSinceMs);
-        activeSinceMs = document.visibilityState === 'visible' && !isUnmount ? Date.now() : null;
-      }
-      if (accumulatedMs >= 60_000) {
-        const wholeMinutes = Math.floor(accumulatedMs / 60_000);
-        accumulatedMs -= wholeMinutes * 60_000;
-        recordStudyMinutes(wholeMinutes);
-      } else if (isUnmount && accumulatedMs >= 30_000) {
-        accumulatedMs = 0;
-        recordStudyMinutes(1);
-      }
-    };
+    localPlayAccumMsRef.current = 0;
+    localPlaySinceMsRef.current = null;
+    localIsPlayingRef.current = false;
+    lastVerifiedPlayPosRef.current = null;
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        activeSinceMs = Date.now();
+        if (localIsPlayingRef.current) {
+          localPlaySinceMsRef.current = Date.now();
+        }
       } else {
-        harvestAndCommit(false);
-        activeSinceMs = null;
+        harvestLocalPlayMinutes(false);
+        localPlaySinceMsRef.current = null;
       }
     };
 
     const intervalId = window.setInterval(() => {
-      harvestAndCommit(false);
-    }, 30_000);
+      if (localIsPlayingRef.current && document.visibilityState === 'visible') {
+        harvestLocalPlayMinutes(false);
+      }
+    }, 15_000);
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      harvestAndCommit(true);
+      harvestLocalPlayMinutes(true);
+      localIsPlayingRef.current = false;
+      localPlaySinceMsRef.current = null;
     };
-  }, [isPlayableRoute, id, recordStudyMinutes]);
+  }, [isPlayableRoute, id, harvestLocalPlayMinutes]);
 
   // Record access timestamp & lastPlayed strictly ONCE per (type, id, activePlaylistVideoId) change
   const lastRecordedAccessKeyRef = useRef<string | null>(null);
@@ -696,16 +711,32 @@ export function PlayerPage() {
 
   const harvestElapsedSeconds = useCallback((isClosing = false): number => {
     const now = Date.now();
-    if (telemetryActiveSinceRef.current !== null) {
-      telemetryAccumMsRef.current += Math.max(0, now - telemetryActiveSinceRef.current);
+    if (telemetryActiveSinceRef.current !== null && telemetryPlayingRef.current) {
+      const dtMs = Math.max(0, Math.min(45_000, now - telemetryActiveSinceRef.current));
+      // Verify playhead actually moved when player API snapshot is available (stalled buffers add 0s!)
+      const liveSnap = playerSnapshotGetterRef.current?.() ?? null;
+      let isAdvancing = true;
+      if (liveSnap && Number.isFinite(liveSnap.positionSeconds)) {
+        if (lastVerifiedPlayPosRef.current !== null) {
+          if (dtMs >= 2_500 && liveSnap.positionSeconds <= lastVerifiedPlayPosRef.current + 0.05) {
+            isAdvancing = false;
+          }
+        }
+        lastVerifiedPlayPosRef.current = liveSnap.positionSeconds;
+      }
+      if (isAdvancing) {
+        telemetryAccumMsRef.current += dtMs;
+      }
       telemetryActiveSinceRef.current =
         document.visibilityState === 'visible' && !isClosing && telemetryPlayingRef.current
           ? now
           : null;
+    } else {
+      telemetryActiveSinceRef.current = null;
     }
-    const wholeSec = Math.floor(telemetryAccumMsRef.current / 1000);
+    const wholeSec = Math.min(45, Math.floor(telemetryAccumMsRef.current / 1000));
     if (wholeSec > 0) {
-      telemetryAccumMsRef.current -= wholeSec * 1000;
+      telemetryAccumMsRef.current = Math.max(0, telemetryAccumMsRef.current - wholeSec * 1000);
     }
     return wholeSec;
   }, []);
@@ -718,6 +749,8 @@ export function PlayerPage() {
       explicitCompleted?: boolean;
       keepalive?: boolean;
       ifVideoIdMatches?: boolean;
+      flushOnly?: boolean;
+      isPlayingOverride?: boolean;
       snapshot?: YouTubeLiveSnapshot;
       overrideVideo?: {
         videoId: string;
@@ -742,13 +775,16 @@ export function PlayerPage() {
         meta.durationSeconds ??
         null;
       const playbackRate = liveSnap?.playbackRate ?? 1;
-      const isPlaying = opts.liveStatus === 'watching';
+      const isPlaying =
+        opts.isPlayingOverride !== undefined
+          ? opts.isPlayingOverride
+          : opts.liveStatus === 'watching';
       const thumbFallback = `https://i.ytimg.com/vi/${encodeURIComponent(vid)}/hqdefault.jpg`;
 
       // Cancel stale in-flight non-keepalive heartbeat so rapid lecture switches always land latest!
       const mySeq = ++telemetrySeqRef.current;
       let signal: AbortSignal | undefined;
-      if (!opts.keepalive) {
+      if (!opts.keepalive && !opts.flushOnly) {
         activeHeartbeatAbortRef.current?.abort();
         const controller = new AbortController();
         activeHeartbeatAbortRef.current = controller;
@@ -757,12 +793,16 @@ export function PlayerPage() {
 
       void getValidTokenRef.current().then((token) => {
         if (!token) return;
-        if (!opts.keepalive && mySeq !== telemetrySeqRef.current) return;
+        if (!opts.keepalive && !opts.flushOnly && mySeq !== telemetrySeqRef.current) return;
         const streakStats = calculateStreakStats(meta.activityLog);
         void sendMonitorHeartbeat(
           token,
           {
             liveStatus: opts.liveStatus,
+            ...(opts.flushOnly ? { flushOnly: true } : {}),
+            isPlaying,
+            mediaState: isPlaying ? 'playing' : 'paused',
+            hasVideoElement: true,
             currentlyWatching:
               opts.liveStatus === 'watching' || opts.liveStatus === 'paused'
                 ? {
@@ -787,7 +827,7 @@ export function PlayerPage() {
             playlistTitle: meta.playlistTitle,
             thumbnailUrl: meta.thumbnailUrl || thumbFallback,
             studyDate: getLocalDateKey(),
-            secondsDelta: Math.max(0, Math.round(opts.secondsDelta ?? 0)),
+            secondsDelta: isPlaying ? Math.max(0, Math.min(45, Math.round(opts.secondsDelta ?? 0))) : 0,
             durationSeconds: durSec ?? undefined,
             ...(opts.ifVideoIdMatches ? { ifVideoIdMatches: true } : {}),
             ...(opts.completed !== undefined ? { completed: opts.completed } : {}),
@@ -806,10 +846,20 @@ export function PlayerPage() {
   );
 
   const handlePlaybackStateChange = useCallback(
-    (state: 'playing' | 'paused' | 'ended', snapshot?: YouTubeLiveSnapshot) => {
-      if (!isTelemetryEnabled) return;
+    (
+      state: 'playing' | 'paused' | 'ended' | 'buffering' | 'unstarted' | 'cued',
+      snapshot?: YouTubeLiveSnapshot
+    ) => {
       const now = Date.now();
       if (state === 'playing') {
+        localIsPlayingRef.current = true;
+        if (document.visibilityState === 'visible') {
+          localPlaySinceMsRef.current = now;
+        }
+        if (snapshot && Number.isFinite(snapshot.positionSeconds)) {
+          lastVerifiedPlayPosRef.current = snapshot.positionSeconds;
+        }
+        if (!isTelemetryEnabled) return;
         telemetryPlayingRef.current = true;
         if (document.visibilityState === 'visible') {
           telemetryActiveSinceRef.current = now;
@@ -820,26 +870,53 @@ export function PlayerPage() {
           snapshot,
         });
       } else {
-        const deltaSec = harvestElapsedSeconds(false);
+        // Harvest verified pre-pause playing time strictly BEFORE pausing!
+        harvestLocalPlayMinutes(false);
+        localIsPlayingRef.current = false;
+        localPlaySinceMsRef.current = null;
+        if (!isTelemetryEnabled) return;
+        const deltaSec = telemetryPlayingRef.current ? harvestElapsedSeconds(false) : 0;
         telemetryPlayingRef.current = false;
         telemetryActiveSinceRef.current = null;
+        if (deltaSec > 0) {
+          flushMonitorHeartbeat({
+            liveStatus: 'watching',
+            flushOnly: true,
+            isPlayingOverride: true,
+            secondsDelta: deltaSec,
+            snapshot,
+            keepalive: true,
+          });
+        }
         flushMonitorHeartbeat({
-          liveStatus: state === 'paused' ? 'paused' : 'idle',
-          secondsDelta: deltaSec,
+          liveStatus: state === 'ended' ? 'idle' : 'paused',
+          isPlayingOverride: false,
+          secondsDelta: 0,
           snapshot,
         });
       }
     },
-    [isTelemetryEnabled, flushMonitorHeartbeat, harvestElapsedSeconds]
+    [isTelemetryEnabled, flushMonitorHeartbeat, harvestElapsedSeconds, harvestLocalPlayMinutes]
   );
 
   const handlePlayerSeek = useCallback(
     (snapshot: YouTubeLiveSnapshot) => {
       if (!isTelemetryEnabled) return;
       const deltaSec = telemetryPlayingRef.current ? harvestElapsedSeconds(false) : 0;
+      lastVerifiedPlayPosRef.current = snapshot.positionSeconds;
+      if (deltaSec > 0 && !snapshot.isPlaying) {
+        flushMonitorHeartbeat({
+          liveStatus: 'watching',
+          flushOnly: true,
+          isPlayingOverride: true,
+          secondsDelta: deltaSec,
+          snapshot,
+          keepalive: true,
+        });
+      }
       flushMonitorHeartbeat({
         liveStatus: snapshot.isPlaying ? 'watching' : 'paused',
-        secondsDelta: deltaSec,
+        secondsDelta: snapshot.isPlaying ? deltaSec : 0,
         snapshot,
       });
     },
@@ -854,14 +931,15 @@ export function PlayerPage() {
 
     sessionStartedAtRef.current = new Date().toISOString();
     telemetryAccumMsRef.current = 0;
-    telemetryPlayingRef.current = true;
-    telemetryActiveSinceRef.current =
-      document.visibilityState === 'visible' ? Date.now() : null;
+    // Strict play-only rule: start PAUSED until YT.PlayerState.PLAYING === 1 actually fires!
+    telemetryPlayingRef.current = false;
+    telemetryActiveSinceRef.current = null;
+    lastVerifiedPlayPosRef.current = null;
 
-    // Immediate opening heartbeat on lecture open or playlist switch!
-    flushMonitorHeartbeat({ liveStatus: 'watching', secondsDelta: 0 });
+    // Immediate opening heartbeat reports PAUSED with 0s added until user presses Play!
+    flushMonitorHeartbeat({ liveStatus: 'paused', secondsDelta: 0, isPlayingOverride: false });
 
-    // Sync exact accumulated seconds & live player position every 22 seconds while playing
+    // Sync exact accumulated seconds & live player position every 15 seconds while playing
     const intervalId = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       if (telemetryPlayingRef.current) {
@@ -871,13 +949,14 @@ export function PlayerPage() {
           secondsDelta: deltaSec,
         });
       } else {
-        // Keep paused live card alive past the 90s auto-stale window while tab stays open
+        // Keep paused live card alive past the 90s auto-stale window with 0 study seconds!
         flushMonitorHeartbeat({
           liveStatus: 'paused',
+          isPlayingOverride: false,
           secondsDelta: 0,
         });
       }
-    }, 22_000);
+    }, 15_000);
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -886,22 +965,45 @@ export function PlayerPage() {
           flushMonitorHeartbeat({ liveStatus: 'watching', secondsDelta: 0 });
         }
       } else {
-        const deltaSec = harvestElapsedSeconds(false);
-        if (deltaSec > 0 || telemetryPlayingRef.current) {
+        const deltaSec = telemetryPlayingRef.current ? harvestElapsedSeconds(false) : 0;
+        if (deltaSec > 0) {
           flushMonitorHeartbeat({
-            liveStatus: telemetryPlayingRef.current ? 'watching' : 'paused',
+            liveStatus: 'watching',
+            flushOnly: true,
+            isPlayingOverride: true,
             secondsDelta: deltaSec,
             keepalive: true,
           });
         }
+        flushMonitorHeartbeat({
+          liveStatus: telemetryPlayingRef.current ? 'watching' : 'paused',
+          secondsDelta: 0,
+          isPlayingOverride: telemetryPlayingRef.current,
+          keepalive: true,
+        });
       }
     };
 
     const handlePageHide = () => {
-      const deltaSec = harvestElapsedSeconds(true);
+      const deltaSec = telemetryPlayingRef.current ? harvestElapsedSeconds(true) : 0;
+      if (deltaSec > 0) {
+        flushMonitorHeartbeat({
+          liveStatus: 'watching',
+          flushOnly: true,
+          isPlayingOverride: true,
+          secondsDelta: deltaSec,
+          keepalive: true,
+          overrideVideo: {
+            videoId: activeVideoId,
+            title: activeVideoTitle,
+            durationSeconds: activeDuration,
+          },
+        });
+      }
       flushMonitorHeartbeat({
         liveStatus: 'offline',
-        secondsDelta: deltaSec,
+        secondsDelta: 0,
+        isPlayingOverride: false,
         keepalive: true,
         ifVideoIdMatches: true,
         overrideVideo: {
@@ -919,10 +1021,25 @@ export function PlayerPage() {
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('pagehide', handlePageHide);
-      const deltaSec = harvestElapsedSeconds(true);
+      const deltaSec = telemetryPlayingRef.current ? harvestElapsedSeconds(true) : 0;
+      if (deltaSec > 0) {
+        flushMonitorHeartbeat({
+          liveStatus: 'watching',
+          flushOnly: true,
+          isPlayingOverride: true,
+          secondsDelta: deltaSec,
+          keepalive: true,
+          overrideVideo: {
+            videoId: activeVideoId,
+            title: activeVideoTitle,
+            durationSeconds: activeDuration,
+          },
+        });
+      }
       flushMonitorHeartbeat({
         liveStatus: 'offline',
-        secondsDelta: deltaSec,
+        secondsDelta: 0,
+        isPlayingOverride: false,
         keepalive: true,
         ifVideoIdMatches: true,
         overrideVideo: {

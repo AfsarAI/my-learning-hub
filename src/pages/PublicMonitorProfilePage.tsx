@@ -401,6 +401,15 @@ export function PublicMonitorProfilePage() {
               ...prev.kpis,
               todayMinutes: Math.max(prev.kpis.todayMinutes, live.totalMinutesToday),
               todaySeconds: live.totalSecondsToday,
+              todayStudyBreakdown:
+                live.hubSecondsToday !== undefined
+                  ? {
+                      hubSeconds: live.hubSecondsToday ?? 0,
+                      laptopStudySeconds: live.laptopStudySecondsToday ?? 0,
+                      mobileStudySeconds: live.mobileStudySecondsToday ?? 0,
+                      totalStudySeconds: live.totalSecondsToday,
+                    }
+                  : prev.kpis.todayStudyBreakdown,
               currentStreak: live.currentStreak,
               longestStreak: live.longestStreak,
             },

@@ -1,10 +1,78 @@
 (() => {
   'use strict';
 
-  // Strictly metadata-only helper for IITM BS Portal, LeetCode, and GitHub.
+  // Strictly metadata-only helper for IITM BS Portal, LeetCode, GitHub, and LMS <video> state.
   // NEVER inspects ChatGPT/Gemini DOM, keystrokes, code editors, or private forms.
   const host = location.hostname.toLowerCase();
   let lastMetaKey = '';
+  let lastUserActivityMs = Date.now();
+  let lastMediaSentSig = '';
+  let lastVideoCheckTimeMap = new WeakMap();
+  const boundVideos = new WeakSet();
+
+  const markActivity = () => {
+    lastUserActivityMs = Date.now();
+  };
+  for (const evtName of ['mousemove', 'keydown', 'scroll', 'pointerdown', 'wheel']) {
+    window.addEventListener(evtName, markActivity, { passive: true, capture: true });
+  }
+
+  function inspectPageMedia() {
+    const videos = Array.from(document.querySelectorAll('video'));
+    const hasVideoElement = videos.length > 0;
+    const now = Date.now();
+    let isPlaying = false;
+
+    for (const v of videos) {
+      if (!boundVideos.has(v)) {
+        boundVideos.add(v);
+        v.addEventListener('play', () => pushMediaState(true));
+        v.addEventListener('playing', () => pushMediaState(true));
+        v.addEventListener('pause', () => pushMediaState(true));
+        v.addEventListener('ended', () => pushMediaState(true));
+        v.addEventListener('waiting', () => pushMediaState(true));
+        v.addEventListener('stalled', () => pushMediaState(true));
+      }
+      if (!v.paused && !v.ended && v.readyState >= 2) {
+        const cur = Number.isFinite(v.currentTime) ? v.currentTime : 0;
+        const prev = lastVideoCheckTimeMap.get(v);
+        if (prev && cur > prev.time + 0.04) {
+          isPlaying = true;
+        } else if (prev && now - prev.at <= 1_500 && cur >= prev.time) {
+          isPlaying = prev.advancing;
+        }
+        lastVideoCheckTimeMap.set(v, { time: cur, at: now, advancing: !prev || cur > prev.time + 0.04 || (now - prev.at <= 1_500 && prev.advancing) });
+      } else {
+        lastVideoCheckTimeMap.set(v, { time: Number.isFinite(v.currentTime) ? v.currentTime : 0, at: now, advancing: false });
+      }
+    }
+
+    const userIdleSec = Math.max(0, Math.round((now - lastUserActivityMs) / 1000));
+    const mediaState = hasVideoElement ? (isPlaying ? 'playing' : 'paused') : 'none';
+    return { hasVideoElement, isPlaying, mediaState, userIdleSec, lastActivityAtMs: lastUserActivityMs };
+  }
+
+  function pushMediaState(force = false) {
+    const info = inspectPageMedia();
+    const isIdle = !info.hasVideoElement && info.userIdleSec >= 120;
+    const sig = `${info.hasVideoElement ? 1 : 0}:${info.isPlaying ? 1 : 0}:${info.mediaState}:${isIdle ? 1 : 0}`;
+    if (!force && sig === lastMediaSentSig) return;
+    lastMediaSentSig = sig;
+    try {
+      chrome.runtime.sendMessage(
+        {
+          type: 'BROWSER_MEDIA_STATE',
+          url: location.href,
+          payload: info,
+        },
+        () => {
+          void chrome.runtime.lastError;
+        }
+      );
+    } catch {
+      // Ignore invalidated extension context after reload
+    }
+  }
 
   function sendMeta(meta, titleOverride) {
     const title = (titleOverride || document.title || '').trim().slice(0, 200);
@@ -181,13 +249,18 @@
   window.addEventListener('popstate', onRouteChange);
 
   runExtractor();
+  pushMediaState(true);
   window.setTimeout(runExtractor, 1500);
+  window.setTimeout(() => pushMediaState(true), 1200);
 
   let lastHref = location.href;
   window.setInterval(() => {
     if (location.href !== lastHref) {
       lastHref = location.href;
       onRouteChange();
+      pushMediaState(true);
+      return;
     }
+    pushMediaState(false);
   }, 1000);
 })();
