@@ -172,6 +172,7 @@ interface UpdateChannelInput {
 interface SyncStatusContextValue {
   isInitialBootLoading: boolean;
   hasHydratedOnce: boolean;
+  hasCompletedDriveSync: boolean;
   syncStatus: SyncStatus;
   lastSyncedAt: string | null;
   syncError: string | null;
@@ -311,11 +312,12 @@ function bumpActivity(
 }
 
 export function LearningProvider({ children }: { children: ReactNode }) {
-  const { authMode, user, getValidToken, reconnectDrive, clearTokenGrant } = useAuth();
+  const { authMode, user, hasLiveToken, tokenVersion, getValidToken, reconnectDrive, clearTokenGrant } = useAuth();
 
   const [data, setData] = useState<LearningHubData>(() => createInitialData());
   const [isInitialBootLoading, setIsInitialBootLoading] = useState(false);
   const [hasHydratedOnce, setHasHydratedOnce] = useState(false);
+  const [hasCompletedDriveSync, setHasCompletedDriveSync] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -352,6 +354,11 @@ export function LearningProvider({ children }: { children: ReactNode }) {
 
   const hasHydratedOnceRef = useRef(hasHydratedOnce);
   hasHydratedOnceRef.current = hasHydratedOnce;
+
+  const hasCompletedDriveSyncRef = useRef(hasCompletedDriveSync);
+  hasCompletedDriveSyncRef.current = hasCompletedDriveSync;
+
+  const reconciledTokenVersionRef = useRef<number>(0);
 
   const getValidTokenRef = useRef(getValidToken);
   getValidTokenRef.current = getValidToken;
@@ -397,6 +404,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       const payloadHash = computeWorkspaceHash(payload);
       if (!force && lastSyncedHashRef.current && payloadHash === lastSyncedHashRef.current) {
         setHasPendingChanges(false);
+        setSyncStatus('synced');
         return true;
       }
 
@@ -475,6 +483,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         syncTimerRef.current = null;
       }
       hydratedSubRef.current = null;
+      reconciledTokenVersionRef.current = 0;
       driveFileIdRef.current = undefined;
       guestUpgradeSnapshotRef.current = null;
       lastSyncedHashRef.current = '';
@@ -486,6 +495,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       setSyncStatus('idle');
       setIsInitialBootLoading(false);
       setHasHydratedOnce(false);
+      setHasCompletedDriveSync(false);
       setTourOpen(false);
       setTourJustCompleted(false);
       try {
@@ -507,6 +517,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         syncTimerRef.current = null;
       }
       hydratedSubRef.current = '__guest__';
+      reconciledTokenVersionRef.current = 0;
       driveFileIdRef.current = undefined;
       lastSyncedHashRef.current = '';
       lastSessionAccessRef.current = null;
@@ -521,6 +532,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       saveGuestWorkspace(guestData);
       setIsInitialBootLoading(false);
       setHasHydratedOnce(true);
+      setHasCompletedDriveSync(false);
 
       if (!isGuestTourCompleted()) {
         setTourOpen(true);
@@ -656,6 +668,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           setLastSyncedAt(syncedAt);
           setSyncStatus('synced');
           setHasPendingChanges(false);
+          setHasCompletedDriveSync(true);
           await saveDriveMetaToIdb(userSub, {
             fileId: cloudFile.id,
             lastSyncedAt: syncedAt,
@@ -682,7 +695,10 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           dataRef.current = initialChoice;
           setData(initialChoice);
           await saveUserWorkspaceToIdb(userSub, initialChoice);
-          await performDriveUpload(initialChoice, token, true);
+          const uploadedOk = await performDriveUpload(initialChoice, token, true);
+          if (uploadedOk) {
+            setHasCompletedDriveSync(true);
+          }
 
           if (!initialChoice.settings.onboarding.completedTour) {
             setTourOpen(true);
@@ -716,6 +732,98 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       }
     };
   }, [authMode, userSub, performDriveUpload]);
+
+  // Automatic silent Drive reconcile when OAuth token restores/refreshes after boot
+  // (e.g. silent token refresh succeeded or user reconnected — zero manual click needed!)
+  useEffect(() => {
+    if (authMode !== 'authenticated' || !userSub || !hasLiveToken || tokenVersion <= 0) {
+      return;
+    }
+    if (hydratedSubRef.current !== userSub) return;
+    if (hasCompletedDriveSyncRef.current) return;
+    if (!hasHydratedOnceRef.current) return;
+    if (reconciledTokenVersionRef.current === tokenVersion) return;
+
+    reconciledTokenVersionRef.current = tokenVersion;
+    let cancelled = false;
+
+    const autoReconcile = async () => {
+      const token = await getValidTokenRef.current();
+      if (!token || cancelled) return;
+
+      setSyncStatus('syncing');
+      setSyncError(null);
+      try {
+        const [cloudFile, driveMeta] = await Promise.all([
+          findWorkspaceFile(token),
+          loadDriveMetaFromIdb(userSub),
+        ]);
+        if (cancelled) return;
+
+        if (cloudFile) {
+          driveFileIdRef.current = cloudFile.id;
+          const cloudData = await downloadWorkspace(token, cloudFile.id);
+          if (cancelled) return;
+
+          const cloudTs = new Date(cloudData.updatedAt).getTime();
+          const localTs = new Date(dataRef.current.updatedAt).getTime();
+
+          if (driveMeta.hasPendingChanges && localTs > cloudTs) {
+            lastSyncedHashRef.current = computeWorkspaceHash(cloudData);
+            const ok = await performDriveUpload(dataRef.current, token, true);
+            if (ok && !cancelled) setHasCompletedDriveSync(true);
+            return;
+          }
+
+          const mergedLocalKey =
+            !cloudData.settings.syncApiKeyToDrive && dataRef.current.settings.youtubeApiKey
+              ? {
+                  ...cloudData,
+                  settings: {
+                    ...cloudData.settings,
+                    youtubeApiKey: dataRef.current.settings.youtubeApiKey,
+                  },
+                }
+              : cloudData;
+
+          lastSyncedHashRef.current = computeWorkspaceHash(mergedLocalKey);
+          dataRef.current = mergedLocalKey;
+          setData(mergedLocalKey);
+          await saveUserWorkspaceToIdb(userSub, mergedLocalKey);
+
+          const syncedAt = cloudFile.modifiedTime || new Date().toISOString();
+          setLastSyncedAt(syncedAt);
+          setSyncStatus('synced');
+          setHasPendingChanges(false);
+          setHasCompletedDriveSync(true);
+          await saveDriveMetaToIdb(userSub, {
+            fileId: cloudFile.id,
+            lastSyncedAt: syncedAt,
+            hasPendingChanges: false,
+          });
+        } else {
+          const ok = await performDriveUpload(dataRef.current, token, true);
+          if (ok && !cancelled) setHasCompletedDriveSync(true);
+        }
+      } catch (err) {
+        if (cancelled) return;
+        if (err instanceof DriveAuthError) {
+          clearTokenGrantRef.current();
+          setSyncStatus('paused_token_expired');
+          setSyncError(err.message);
+        } else {
+          setSyncStatus('error');
+          setSyncError(err instanceof Error ? err.message : 'Unable to sync with Google Drive.');
+        }
+      }
+    };
+
+    void autoReconcile();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authMode, userSub, hasLiveToken, tokenVersion, performDriveUpload]);
 
   /**
    * Pure event-driven state commit:
@@ -977,6 +1085,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         lastSyncedHashRef.current = computeWorkspaceHash(chosen);
         setSyncStatus('synced');
         setHasPendingChanges(false);
+        setHasCompletedDriveSync(true);
         await saveDriveMetaToIdb(activeUser.sub, {
           fileId: cloudFileId,
           lastSyncedAt: new Date().toISOString(),
@@ -984,7 +1093,8 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         });
         toast.success('Loaded your Google Drive backup');
       } else {
-        await performDriveUpload(chosen, undefined, true);
+        const ok = await performDriveUpload(chosen, undefined, true);
+        if (ok) setHasCompletedDriveSync(true);
         toast.success(
           choice === 'merge'
             ? 'Merged local changes with Google Drive'
@@ -2022,6 +2132,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     () => ({
       isInitialBootLoading,
       hasHydratedOnce,
+      hasCompletedDriveSync,
       syncStatus,
       lastSyncedAt,
       syncError,
@@ -2032,6 +2143,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     [
       isInitialBootLoading,
       hasHydratedOnce,
+      hasCompletedDriveSync,
       syncStatus,
       lastSyncedAt,
       syncError,

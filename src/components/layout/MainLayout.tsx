@@ -5,11 +5,13 @@ import {
   Loader2,
   LogIn,
   LogOut,
+  Play,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useLearning, useSyncStatus } from '../../context/LearningContext';
+import { useMonitor } from '../../context/MonitorContext';
 import { CategoryModal } from '../categories/CategoryModal';
 import { ChannelModal } from '../channels/ChannelModal';
 import { CommandPalette } from '../common/CommandPalette';
@@ -31,9 +33,14 @@ export function MainLayout({ children }: MainLayoutProps) {
   const {
     authMode,
     isAuthenticating,
+    isSessionInitializing,
     signInWithGoogle,
     exitGuestMode,
   } = useAuth();
+  const {
+    hasCachedEligibility,
+    isMonitorCheckPending,
+  } = useMonitor();
   const {
     data,
     updateSettings,
@@ -55,6 +62,27 @@ export function MainLayout({ children }: MainLayoutProps) {
   const [addPlaylistOpen, setAddPlaylistOpen] = useState(false);
   const [addVideoOpen, setAddVideoOpen] = useState(false);
   const [addChannelOpen, setAddChannelOpen] = useState(false);
+  const [bootGateTimedOut, setBootGateTimedOut] = useState(false);
+
+  // Brief safety ceiling (3.5s) so slow/offline networks or Brave Shields never hang boot
+  const needsPreUiBootGate =
+    authMode === 'authenticated' &&
+    !bootGateTimedOut &&
+    (isSessionInitializing ||
+      (!hasHydratedOnce && isInitialBootLoading) ||
+      (!hasCachedEligibility && isMonitorCheckPending));
+
+  useEffect(() => {
+    if (authMode !== 'authenticated') {
+      setBootGateTimedOut(false);
+      return;
+    }
+    if (!needsPreUiBootGate) return;
+    const timer = window.setTimeout(() => {
+      setBootGateTimedOut(true);
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [authMode, needsPreUiBootGate]);
 
   // Global Cmd/Ctrl + K Command Palette & '?' Keyboard Shortcuts
   useEffect(() => {
@@ -90,6 +118,29 @@ export function MainLayout({ children }: MainLayoutProps) {
     window.addEventListener('keydown', handleKeyDown, { capture: true });
     return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
   }, [commandPaletteOpen, setCommandPaletteOpen, shortcutsOpen, setShortcutsOpen, tourOpen]);
+
+  // Unified Pre-UI Workspace Bootstrap Gate (runs ONLY on fresh sign-in / uncached boot!)
+  if (needsPreUiBootGate) {
+    return (
+      <div
+        className="flex min-h-screen w-full flex-col items-center justify-center gap-4 px-6 text-center"
+        style={{ backgroundColor: 'var(--bg-canvas)' }}
+      >
+        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-600 text-white shadow-sm">
+          <Play className="h-5 w-5 fill-current ml-0.5" />
+        </div>
+        <div className="space-y-1.5">
+          <p className="text-sm font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+            {t.common.appName}
+          </p>
+          <p className="inline-flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-rose-500" />
+            Preparing your study desk...
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

@@ -27,7 +27,9 @@ export function getAllowedMonitorEmails(): Set<string> {
 }
 
 export function isEmailAllowlisted(email: string): boolean {
-  return getAllowedMonitorEmails().has(email.trim().toLowerCase());
+  const allowed = getAllowedMonitorEmails();
+  if (allowed.has('*')) return true;
+  return allowed.has(email.trim().toLowerCase());
 }
 
 export function extractBearerToken(req: VercelRequest): string | null {

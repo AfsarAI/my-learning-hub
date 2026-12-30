@@ -5,36 +5,33 @@ import { useMonitor } from '../../context/MonitorContext';
 import { backfillMonitorHistory } from '../../services/monitorService';
 import {
   buildBackfillPayload,
-  hasBackfillRun,
-  markBackfillDone,
+  computeBackfillFingerprint,
+  loadSavedBackfillFingerprint,
+  saveBackfillFingerprint,
 } from '../../utils/monitorBackfill';
 
 /**
- * Automatically performs a one-time idempotent historical Drive/IndexedDB -> Supabase backfill
- * for allowlisted Study Monitor owners once workspace hydration finishes.
- * Lives inside MainLayout (nested inside both MonitorProvider and LearningProvider).
+ * 100% automatic, fingerprint-deduplicated Drive/IndexedDB -> Supabase study history backfill.
+ * Waits until Google Drive initial sync completes so fresh browsers never lock in an empty state,
+ * then idempotently syncs past study days & lectures whenever historical counts advance.
  */
 export function MonitorAutoBackfill() {
   const { authMode, getValidToken } = useAuth();
   const { isAllowed, profile } = useMonitor();
   const { data } = useLearning();
-  const { hasHydratedOnce } = useSyncStatus();
-  const attemptedProfileIdRef = useRef<string | null>(null);
+  const { hasHydratedOnce, hasCompletedDriveSync, syncStatus } = useSyncStatus();
+  const inFlightKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (
       authMode !== 'authenticated' ||
       !hasHydratedOnce ||
+      !hasCompletedDriveSync ||
+      syncStatus === 'syncing' ||
       !isAllowed ||
       !profile?.id ||
       !profile.monitoringEnabled
     ) {
-      return;
-    }
-
-    if (attemptedProfileIdRef.current === profile.id) return;
-    if (hasBackfillRun(profile.id)) {
-      attemptedProfileIdRef.current = profile.id;
       return;
     }
 
@@ -43,7 +40,16 @@ export function MonitorAutoBackfill() {
       return;
     }
 
-    attemptedProfileIdRef.current = profile.id;
+    const fingerprint = computeBackfillFingerprint(payload);
+    const saved = loadSavedBackfillFingerprint(profile.id);
+    if (saved === fingerprint) {
+      return;
+    }
+
+    const runKey = `${profile.id}:${fingerprint}`;
+    if (inFlightKeyRef.current === runKey) return;
+    inFlightKeyRef.current = runKey;
+
     let cancelled = false;
 
     void (async () => {
@@ -52,17 +58,31 @@ export function MonitorAutoBackfill() {
         if (!token || cancelled) return;
         const res = await backfillMonitorHistory(token, payload);
         if (res.ok) {
-          markBackfillDone(profile.id);
+          saveBackfillFingerprint(profile.id, fingerprint);
         }
       } catch {
-        // Non-blocking: owner can always retry manually via "Sync Past Study History" in /monitor
+        // Non-blocking: automatically retries on next hydrated session/fingerprint check
+      } finally {
+        if (inFlightKeyRef.current === runKey) {
+          inFlightKeyRef.current = null;
+        }
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [authMode, hasHydratedOnce, isAllowed, profile?.id, profile?.monitoringEnabled, data, getValidToken]);
+  }, [
+    authMode,
+    hasHydratedOnce,
+    hasCompletedDriveSync,
+    syncStatus,
+    isAllowed,
+    profile?.id,
+    profile?.monitoringEnabled,
+    data,
+    getValidToken,
+  ]);
 
   return null;
 }

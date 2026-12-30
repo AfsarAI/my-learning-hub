@@ -187,15 +187,11 @@ function sanitizeViewerRow(row: AuthorizedViewerRow) {
 }
 
 async function getProfileByEmailOrSub(user: VerifiedGoogleUser): Promise<MonitoredProfileRow | null> {
-  const bySub = await supabaseRest<MonitoredProfileRow[]>(
-    `monitored_profiles?user_sub=eq.${encodeURIComponent(user.sub)}&select=*&limit=1`
+  const filter = `or=(user_sub.eq.${encodeURIComponent(user.sub)},email.eq.${encodeURIComponent(user.email)})`;
+  const rows = await supabaseRest<MonitoredProfileRow[]>(
+    `monitored_profiles?${filter}&select=*&limit=1`
   );
-  if (bySub[0]) return bySub[0];
-
-  const byEmail = await supabaseRest<MonitoredProfileRow[]>(
-    `monitored_profiles?email=eq.${encodeURIComponent(user.email)}&select=*&limit=1`
-  );
-  return byEmail[0] ?? null;
+  return rows[0] ?? null;
 }
 
 async function getProfileByHandle(handle: string): Promise<MonitoredProfileRow | null> {
@@ -227,17 +223,19 @@ async function listSharedWithMe(email: string, tzOffsetMinutes = -330) {
 
   const profileIds = Array.from(new Set(invites.map((inv) => inv.profile_id)));
   const idList = profileIds.map((id) => encodeURIComponent(id)).join(',');
-  const profiles = await supabaseRest<MonitoredProfileRow[]>(
-    `monitored_profiles?id=in.(${idList})&select=id,handle,display_name,avatar_url,live_status,currently_watching,daily_goal_minutes,current_streak,longest_streak,last_active_at,share_lecture_titles,leetcode_username,github_username`
-  );
-
   const todayKey = getClientTodayKey(tzOffsetMinutes);
   const yesterdayKey = shiftDateKey(todayKey, -1);
-  const recentLogs = await supabaseRest<
-    Array<{ profile_id: string; study_date: string; minutes_watched: number }>
-  >(
-    `lecture_logs?profile_id=in.(${idList})&study_date=gte.${yesterdayKey}&select=profile_id,study_date,minutes_watched`
-  );
+
+  const [profiles, recentLogs] = await Promise.all([
+    supabaseRest<MonitoredProfileRow[]>(
+      `monitored_profiles?id=in.(${idList})&select=id,handle,display_name,avatar_url,live_status,currently_watching,daily_goal_minutes,current_streak,longest_streak,last_active_at,share_lecture_titles,leetcode_username,github_username`
+    ),
+    supabaseRest<
+      Array<{ profile_id: string; study_date: string; minutes_watched: number }>
+    >(
+      `lecture_logs?profile_id=in.(${idList})&study_date=gte.${yesterdayKey}&select=profile_id,study_date,minutes_watched`
+    ),
+  ]);
 
   const minsByProfile = new Map<string, number>();
   for (const log of recentLogs) {
@@ -399,23 +397,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const isAllowed = isEmailAllowlisted(googleUser.email);
       const tzRaw = Number(readQuery(req, 'tzOffset'));
       const tzOffset = Number.isFinite(tzRaw) ? tzRaw : -330;
-      const [profile, sharedWithMe] = await Promise.all([
-        isAllowed ? getProfileByEmailOrSub(googleUser) : Promise.resolve(null),
+
+      // Parallelize owner profile + its viewers with sharedWithMe lookup for fast boot
+      const [profileWithViewers, sharedWithMe] = await Promise.all([
+        isAllowed
+          ? getProfileByEmailOrSub(googleUser).then(async (prof) => {
+              if (!prof) return { profile: null as MonitoredProfileRow | null, viewers: [] as AuthorizedViewerRow[] };
+              const viewers = await supabaseRest<AuthorizedViewerRow[]>(
+                `authorized_viewers?profile_id=eq.${encodeURIComponent(prof.id)}&select=*&order=created_at.desc`
+              );
+              return { profile: prof, viewers };
+            })
+          : Promise.resolve({ profile: null as MonitoredProfileRow | null, viewers: [] as AuthorizedViewerRow[] }),
         listSharedWithMe(googleUser.email, tzOffset),
       ]);
-
-      const viewers =
-        isAllowed && profile
-          ? await supabaseRest<AuthorizedViewerRow[]>(
-              `authorized_viewers?profile_id=eq.${encodeURIComponent(profile.id)}&select=*&order=created_at.desc`
-            )
-          : [];
 
       res.status(200).json({
         isAllowed,
         githubTokenEnabled: Boolean(process.env.GITHUB_TOKEN?.trim()),
-        profile: profile ? sanitizeOwnerProfile(profile) : null,
-        viewers: viewers.map(sanitizeViewerRow),
+        profile: profileWithViewers.profile ? sanitizeOwnerProfile(profileWithViewers.profile) : null,
+        viewers: profileWithViewers.viewers.map(sanitizeViewerRow),
         sharedWithMe,
       });
       return;

@@ -8,23 +8,37 @@ import { getLocalDateKey } from './format';
 import { calculateStreakStats } from './streaks';
 import { getVideoThumbnailUrl } from './youtubeUrlParser';
 
-export function getBackfillStorageKey(profileId: string): string {
-  return `mlh_monitor_backfill_v1_${profileId}`;
+function fingerprintStorageKey(profileId: string): string {
+  return `mlh_monitor_backfill_fp_v2_${profileId}`;
 }
 
-export function markBackfillDone(profileId: string): void {
+export function computeBackfillFingerprint(payload: BackfillHistoryPayload): string {
+  const totalDays = payload.activityLog.length;
+  const totalMinutes = payload.activityLog.reduce((sum, d) => sum + d.minutesWatched, 0);
+  const totalCompleted = payload.activityLog.reduce((sum, d) => sum + d.lessonsCompleted, 0);
+  const recentCount = payload.recentLectures.length;
+  const latestDayDate = payload.activityLog[0]?.date ?? '';
+  const latestLectureDate = payload.recentLectures[0]?.studyDate ?? '';
+  const latestDate =
+    latestDayDate >= latestLectureDate ? latestDayDate : latestLectureDate;
+  return `${totalDays}:${totalMinutes}:${totalCompleted}:${recentCount}:${latestDate}`;
+}
+
+export function loadSavedBackfillFingerprint(profileId: string): string | null {
+  if (!profileId) return null;
   try {
-    window.localStorage.setItem(getBackfillStorageKey(profileId), new Date().toISOString());
+    return window.localStorage.getItem(fingerprintStorageKey(profileId));
   } catch {
-    // Ignore storage quota or privacy-mode errors
+    return null;
   }
 }
 
-export function hasBackfillRun(profileId: string): boolean {
+export function saveBackfillFingerprint(profileId: string, fingerprint: string): void {
+  if (!profileId || !fingerprint) return;
   try {
-    return Boolean(window.localStorage.getItem(getBackfillStorageKey(profileId)));
+    window.localStorage.setItem(fingerprintStorageKey(profileId), fingerprint);
   } catch {
-    return false;
+    // Ignore storage quota or privacy-mode errors
   }
 }
 

@@ -14,6 +14,8 @@ const UI_PREFS_KEY = 'my_learning_hub_ui_prefs';
 const LAST_ACCOUNT_KEY = 'my_learning_hub_last_account';
 const ACTIVE_PROFILE_KEY = 'my_learning_hub_active_profile';
 const OAUTH_GRANT_KEY = 'my_learning_hub_oauth_grant';
+const MONITOR_UI_CACHE_PREFIX = 'mlh_monitor_ui_cache_v1_';
+const OAUTH_SAFETY_MARGIN_MS = 2 * 60 * 1000; // 2-minute safety margin before expiry
 const GUEST_SESSION_KEY = 'my_learning_hub_guest_workspace';
 const GUEST_ACTIVE_KEY = 'my_learning_hub_guest_active';
 const GUEST_TOUR_KEY = 'my_learning_hub_guest_tour_done';
@@ -337,7 +339,7 @@ export function loadPersistedTokenGrant(userSub: string): PersistedOAuthGrant | 
       typeof parsed.accessToken !== 'string' ||
       !parsed.accessToken ||
       typeof parsed.expiresAt !== 'number' ||
-      Date.now() >= parsed.expiresAt - 60_000
+      Date.now() >= parsed.expiresAt - OAUTH_SAFETY_MARGIN_MS
     ) {
       window.localStorage.removeItem(OAUTH_GRANT_KEY);
       return null;
@@ -353,7 +355,7 @@ export function loadPersistedTokenGrant(userSub: string): PersistedOAuthGrant | 
 }
 
 export function savePersistedTokenGrant(grant: PersistedOAuthGrant): void {
-  if (!grant.sub || !grant.accessToken || Date.now() >= grant.expiresAt - 60_000) {
+  if (!grant.sub || !grant.accessToken || Date.now() >= grant.expiresAt - OAUTH_SAFETY_MARGIN_MS) {
     return;
   }
   try {
@@ -366,6 +368,79 @@ export function savePersistedTokenGrant(grant: PersistedOAuthGrant): void {
 export function clearPersistedTokenGrant(): void {
   try {
     window.localStorage.removeItem(OAUTH_GRANT_KEY);
+  } catch {
+    // Ignore errors
+  }
+}
+
+// Non-sensitive per-user Study Monitor eligibility cache for 0ms Sidebar rendering
+export interface CachedMonitorEligibility {
+  userSub: string;
+  email: string;
+  isAllowed: boolean;
+  hasSharedWithMe: boolean;
+  handle: string | null;
+  monitoringEnabled: boolean;
+  cachedAt: number;
+}
+
+const MONITOR_UI_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+
+export function loadCachedMonitorEligibility(userSub: string): CachedMonitorEligibility | null {
+  if (!userSub) return null;
+  try {
+    const raw = window.localStorage.getItem(`${MONITOR_UI_CACHE_PREFIX}${userSub}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedMonitorEligibility>;
+    if (
+      parsed.userSub !== userSub ||
+      typeof parsed.email !== 'string' ||
+      typeof parsed.isAllowed !== 'boolean' ||
+      typeof parsed.hasSharedWithMe !== 'boolean' ||
+      typeof parsed.cachedAt !== 'number' ||
+      Date.now() - parsed.cachedAt > MONITOR_UI_CACHE_MAX_AGE_MS
+    ) {
+      window.localStorage.removeItem(`${MONITOR_UI_CACHE_PREFIX}${userSub}`);
+      return null;
+    }
+    return {
+      userSub: parsed.userSub,
+      email: parsed.email,
+      isAllowed: parsed.isAllowed,
+      hasSharedWithMe: parsed.hasSharedWithMe,
+      handle: typeof parsed.handle === 'string' ? parsed.handle : null,
+      monitoringEnabled: Boolean(parsed.monitoringEnabled),
+      cachedAt: parsed.cachedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedMonitorEligibility(entry: CachedMonitorEligibility): void {
+  if (!entry.userSub) return;
+  try {
+    window.localStorage.setItem(
+      `${MONITOR_UI_CACHE_PREFIX}${entry.userSub}`,
+      JSON.stringify(entry)
+    );
+  } catch {
+    // Ignore localStorage quota errors
+  }
+}
+
+export function clearCachedMonitorEligibility(userSub?: string | null): void {
+  try {
+    if (userSub) {
+      window.localStorage.removeItem(`${MONITOR_UI_CACHE_PREFIX}${userSub}`);
+      return;
+    }
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(MONITOR_UI_CACHE_PREFIX)) keysToRemove.push(k);
+    }
+    for (const k of keysToRemove) window.localStorage.removeItem(k);
   } catch {
     // Ignore errors
   }

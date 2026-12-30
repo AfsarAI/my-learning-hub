@@ -224,6 +224,32 @@ export function loginWithHint(
 }
 
 /**
+ * Non-intrusive silent token refresh attempt with a strict timeout so Brave Shields
+ * or blocked popups/cookies never stall workspace boot.
+ */
+export async function attemptSilentTokenRefresh(
+  email: string,
+  timeoutMs = 2500
+): Promise<GoogleTokenGrant | null> {
+  if (!email) return null;
+  let timer: number | undefined;
+  try {
+    const timeoutPromise = new Promise<null>((resolve) => {
+      timer = window.setTimeout(() => resolve(null), timeoutMs);
+    });
+    const result = await Promise.race([
+      loginWithHint(email, '').catch(() => null),
+      timeoutPromise,
+    ]);
+    return result;
+  } catch {
+    return null;
+  } finally {
+    if (timer !== undefined) window.clearTimeout(timer);
+  }
+}
+
+/**
  * Standard account picker sign-in without forcing `prompt: 'consent'`.
  * Multi-account users can choose an account, and already-authorized accounts
  * skip the Drive consent checkbox screen.

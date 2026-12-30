@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { toast } from 'sonner';
 import {
+  attemptSilentTokenRefresh,
   fetchGoogleUserProfile,
   fromRememberedAccount,
   getGoogleClientId,
@@ -24,6 +25,7 @@ import {
 } from '../services/googleAuthService';
 import {
   clearActiveUserProfile,
+  clearCachedMonitorEligibility,
   clearGuestWorkspace,
   clearLastAccount,
   clearPersistedTokenGrant,
@@ -50,6 +52,9 @@ interface AuthContextValue {
   isGoogleConfigured: boolean;
   isConfigLoading: boolean;
   isAuthenticating: boolean;
+  isSessionInitializing: boolean;
+  hasLiveToken: boolean;
+  tokenVersion: number;
   authError: string | null;
   needsConsentRetry: boolean;
   clearAuthError: () => void;
@@ -68,6 +73,8 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+const TOKEN_SAFETY_MARGIN_MS = 2 * 60 * 1000;
+const SILENT_REFRESH_ATTEMPT_KEY = 'mlh_silent_refresh_attempted';
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const initialGuest = isGuestSessionActive();
@@ -87,10 +94,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [authError, setAuthError] = useState<string | null>(null);
   const [needsConsentRetry, setNeedsConsentRetry] = useState(false);
 
-  // Short-lived drive.appdata OAuth token synced with persisted 1-hour session window
+  // Short-lived drive.appdata OAuth token synced with persisted session window (0ms restore!)
   const accessTokenRef = useRef<string | null>(initialGrant?.accessToken ?? null);
   const tokenExpiresAtRef = useRef<number>(initialGrant?.expiresAt ?? 0);
   const consentHintRef = useRef<string | undefined>(undefined);
+  const silentRefreshAttemptedRef = useRef<string | null>(null);
+
+  const [hasLiveToken, setHasLiveToken] = useState<boolean>(() =>
+    Boolean(initialGrant?.accessToken)
+  );
+  const [tokenVersion, setTokenVersion] = useState<number>(() =>
+    initialGrant?.accessToken ? 1 : 0
+  );
+  const [isSessionInitializing, setIsSessionInitializing] = useState<boolean>(() =>
+    Boolean(initialActive && !initialGrant?.accessToken)
+  );
 
   const [isGoogleConfigured, setIsGoogleConfigured] = useState<boolean>(() =>
     Boolean(getGoogleClientId())
@@ -129,24 +147,92 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     accessTokenRef.current = null;
     tokenExpiresAtRef.current = 0;
     clearPersistedTokenGrant();
+    setHasLiveToken(false);
   }, []);
 
   /**
    * Returns a valid OAuth access token if still inside Google's ~1-hour window
-   * (restored cleanly across browser close/reopen without opening popups).
+   * minus a 2-minute safety margin (restored synchronously at 0ms across refresh/reopen).
    */
   const getValidToken = useCallback(async (): Promise<string | null> => {
     const token = accessTokenRef.current;
-    if (token && Date.now() < tokenExpiresAtRef.current - 60_000) {
+    if (token && Date.now() < tokenExpiresAtRef.current - TOKEN_SAFETY_MARGIN_MS) {
       return token;
     }
     if (accessTokenRef.current) {
       accessTokenRef.current = null;
       tokenExpiresAtRef.current = 0;
       clearPersistedTokenGrant();
+      setHasLiveToken(false);
     }
     return null;
   }, []);
+
+  // Attempt one non-intrusive silent token refresh on boot when persisted token is expired
+  useEffect(() => {
+    if (authMode !== 'authenticated' || !user?.sub || !user?.email) {
+      setIsSessionInitializing(false);
+      return;
+    }
+
+    const activeToken = accessTokenRef.current;
+    if (activeToken && Date.now() < tokenExpiresAtRef.current - TOKEN_SAFETY_MARGIN_MS) {
+      setHasLiveToken(true);
+      setIsSessionInitializing(false);
+      return;
+    }
+
+    if (silentRefreshAttemptedRef.current === user.sub) {
+      setIsSessionInitializing(false);
+      return;
+    }
+
+    // Avoid repeated popup attempts inside the same tab session (e.g. Brave Shields)
+    try {
+      const priorKey = window.sessionStorage.getItem(SILENT_REFRESH_ATTEMPT_KEY);
+      if (priorKey === user.sub) {
+        silentRefreshAttemptedRef.current = user.sub;
+        setIsSessionInitializing(false);
+        return;
+      }
+      window.sessionStorage.setItem(SILENT_REFRESH_ATTEMPT_KEY, user.sub);
+    } catch {
+      // Ignore sessionStorage errors
+    }
+
+    if (!isGoogleConfigured) {
+      if (isConfigLoading) return;
+      silentRefreshAttemptedRef.current = user.sub;
+      setIsSessionInitializing(false);
+      return;
+    }
+
+    silentRefreshAttemptedRef.current = user.sub;
+    let cancelled = false;
+    setIsSessionInitializing(true);
+
+    void attemptSilentTokenRefresh(user.email, 2500).then((grant) => {
+      if (cancelled) return;
+      if (grant) {
+        accessTokenRef.current = grant.accessToken;
+        tokenExpiresAtRef.current = grant.expiresAt;
+        savePersistedTokenGrant({
+          sub: user.sub,
+          accessToken: grant.accessToken,
+          expiresAt: grant.expiresAt,
+        });
+        setHasLiveToken(true);
+        setTokenVersion((v) => v + 1);
+      } else {
+        setHasLiveToken(false);
+      }
+      setIsSessionInitializing(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authMode, user?.sub, user?.email, isGoogleConfigured, isConfigLoading]);
 
   const applyGrantAndProfile = useCallback(async (grant: GoogleTokenGrant): Promise<void> => {
     const profile = await fetchGoogleUserProfile(grant.accessToken);
@@ -161,8 +247,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       accessToken: grant.accessToken,
       expiresAt: grant.expiresAt,
     });
+    try {
+      window.sessionStorage.removeItem(SILENT_REFRESH_ATTEMPT_KEY);
+    } catch {
+      // Ignore sessionStorage errors
+    }
+    silentRefreshAttemptedRef.current = profile.sub;
     setLastAccount(remembered);
     setUser(profile);
+    setHasLiveToken(true);
+    setIsSessionInitializing(false);
+    setTokenVersion((v) => v + 1);
     setNeedsConsentRetry(false);
     consentHintRef.current = undefined;
     setGuestSessionActive(false);
@@ -261,6 +356,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           expiresAt: grant.expiresAt,
         });
       }
+      setHasLiveToken(true);
+      setIsSessionInitializing(false);
+      setTokenVersion((v) => v + 1);
       return grant.accessToken;
     } catch (err) {
       if (err instanceof MissingDriveScopeError) {
@@ -281,30 +379,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [lastAccount?.email, lastAccount?.sub, user?.email, user?.sub]);
 
   const forgetLastAccount = useCallback(() => {
+    clearPersistedTokenGrant();
+    clearCachedMonitorEligibility(lastAccount?.sub ?? user?.sub);
     clearLastAccount();
     setLastAccount(null);
     setAuthError(null);
     setNeedsConsentRetry(false);
-  }, []);
+  }, [lastAccount?.sub, user?.sub]);
 
   const enterGuestMode = useCallback(() => {
     setAuthError(null);
     setNeedsConsentRetry(false);
     accessTokenRef.current = null;
     tokenExpiresAtRef.current = 0;
+    silentRefreshAttemptedRef.current = null;
     clearPersistedTokenGrant();
     clearActiveUserProfile();
+    clearCachedMonitorEligibility(user?.sub);
+    setHasLiveToken(false);
+    setIsSessionInitializing(false);
     setUser(null);
     setGuestSessionActive(true);
     setAuthMode('guest');
-  }, []);
+  }, [user?.sub]);
 
   const exitGuestMode = useCallback(() => {
     accessTokenRef.current = null;
     tokenExpiresAtRef.current = 0;
+    silentRefreshAttemptedRef.current = null;
     clearPersistedTokenGrant();
     clearGuestWorkspace();
     clearActiveUserProfile();
+    setHasLiveToken(false);
+    setIsSessionInitializing(false);
     setUser(null);
     setAuthError(null);
     setNeedsConsentRetry(false);
@@ -314,21 +421,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   /**
    * Normal Sign Out: NEVER revokes OAuth permission on Google's servers.
-   * Only clears the short-lived OAuth access token and active session flag, while keeping
-   * non-sensitive `lastAccount` profile metadata so returning sign-in skips Drive consent.
+   * Only clears the short-lived OAuth access token, active session flag, and Monitor cache,
+   * while keeping non-sensitive `lastAccount` profile metadata so returning sign-in skips Drive consent.
    */
   const signOut = useCallback(() => {
+    const prevSub = user?.sub;
     accessTokenRef.current = null;
     tokenExpiresAtRef.current = 0;
+    silentRefreshAttemptedRef.current = null;
+    try {
+      window.sessionStorage.removeItem(SILENT_REFRESH_ATTEMPT_KEY);
+    } catch {
+      // Ignore sessionStorage errors
+    }
     clearPersistedTokenGrant();
     clearActiveUserProfile();
+    clearCachedMonitorEligibility(prevSub);
     clearGuestWorkspace();
+    setHasLiveToken(false);
+    setIsSessionInitializing(false);
     setUser(null);
     setAuthError(null);
     setNeedsConsentRetry(false);
     setAuthMode('unauthenticated');
     toast.success('Signed out cleanly');
-  }, []);
+  }, [user?.sub]);
 
   /**
    * Explicit Settings -> "Revoke Google Drive Access":
@@ -337,6 +454,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    */
   const revokeDriveAccess = useCallback(async (): Promise<boolean> => {
     setIsAuthenticating(true);
+    const prevSub = user?.sub ?? lastAccount?.sub;
     try {
       let token = accessTokenRef.current;
       if (!token && user?.email) {
@@ -352,10 +470,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       accessTokenRef.current = null;
       tokenExpiresAtRef.current = 0;
+      silentRefreshAttemptedRef.current = null;
+      try {
+        window.sessionStorage.removeItem(SILENT_REFRESH_ATTEMPT_KEY);
+      } catch {
+        // Ignore sessionStorage errors
+      }
       clearPersistedTokenGrant();
       clearActiveUserProfile();
+      clearCachedMonitorEligibility(prevSub);
       clearLastAccount();
       clearGuestWorkspace();
+      setHasLiveToken(false);
+      setIsSessionInitializing(false);
       setLastAccount(null);
       setUser(null);
       setAuthError(null);
@@ -366,7 +493,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       setIsAuthenticating(false);
     }
-  }, [user?.email]);
+  }, [user?.email, user?.sub, lastAccount?.sub]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -376,6 +503,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isGoogleConfigured,
       isConfigLoading,
       isAuthenticating,
+      isSessionInitializing,
+      hasLiveToken,
+      tokenVersion,
       authError,
       needsConsentRetry,
       clearAuthError,
@@ -399,6 +529,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isGoogleConfigured,
       isConfigLoading,
       isAuthenticating,
+      isSessionInitializing,
+      hasLiveToken,
+      tokenVersion,
       authError,
       needsConsentRetry,
       clearAuthError,
