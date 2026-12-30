@@ -416,14 +416,19 @@ function buildBroadcastSnapshot(
 ) {
   const showTitles = profile.share_lecture_titles;
   const resolved = resolveVisibleSessions(nextSessions);
+  const effectiveStatus = computeEffectiveLiveStatus({
+    ...profile,
+    active_sessions: nextSessions,
+    device_online_at: profile.device_online_at ?? nowIso,
+  });
   const visibleSessions = resolved.visibleSessions.map((s) =>
-    sanitizeSingleSessionPayload(s, resolved.effectiveStatus, nowIso, showTitles)
+    sanitizeSingleSessionPayload(s, effectiveStatus, nowIso, showTitles)
   );
   const backgroundMedia = resolved.backgroundMedia.map((s) =>
     sanitizeSingleSessionPayload(s, 'watching', nowIso, showTitles)
   );
   return {
-    effectiveStatus: resolved.effectiveStatus,
+    effectiveStatus,
     currentlyWatching: visibleSessions[0] ?? null,
     visibleSessions,
     backgroundMedia,
@@ -2168,7 +2173,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           broadcastPresenceUpdate(
             profile.id,
             buildBroadcastSnapshot(
-              { ...profile, ext_last_connected_at: nowIso, device_online_at: nowIso },
+              {
+                ...profile,
+                live_status: resolvedEx.primarySession ? resolvedEx.effectiveStatus : 'online',
+                ext_last_connected_at: nowIso,
+                device_online_at: nowIso,
+              },
               prevMap,
               computeEffectiveMobileState(profile),
               nowIso
@@ -2544,6 +2554,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           payload: prevDesktopStillVisible ? prevDesktop!.payload : null,
         };
         const resolvedKeep = resolveVisibleSessions(prevSessions);
+        // Desktop keep_alive / browser-owned arbitration broadcast: pass explicit live_status so
+        // empty visibleSessions honestly reports 'online' / 'away', NOT 'offline'!
+        const effectiveArbStatus = resolvedKeep.primarySession
+          ? resolvedKeep.effectiveStatus
+          : isAway
+            ? 'away'
+            : 'online';
         await Promise.all([
           supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
             method: 'PATCH',
@@ -2553,17 +2570,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
               desktop_last_connected_at: nowIso,
               device_online_at: nowIso,
               currently_watching: resolvedKeep.visibleSessions[0] ?? null,
-              live_status: resolvedKeep.primarySession
-                ? resolvedKeep.effectiveStatus
-                : isAway
-                  ? 'away'
-                  : 'online',
+              live_status: effectiveArbStatus,
             },
           }),
           broadcastPresenceUpdate(
             profile.id,
             buildBroadcastSnapshot(
-              { ...profile, desktop_last_connected_at: nowIso, device_online_at: nowIso },
+              { ...profile, live_status: effectiveArbStatus, desktop_last_connected_at: nowIso, device_online_at: nowIso },
               prevSessions,
               computeEffectiveMobileState(profile),
               nowIso
@@ -2614,6 +2627,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           payload: prevDesktopStillVisible ? prevDesktop!.payload : null,
         };
         const resolvedArb = resolveVisibleSessions(prevSessions);
+        const resolvedArbStatus = resolvedArb.primarySession ? resolvedArb.effectiveStatus : 'online';
         await Promise.all([
           supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
             method: 'PATCH',
@@ -2623,13 +2637,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
               desktop_last_connected_at: nowIso,
               device_online_at: nowIso,
               currently_watching: resolvedArb.visibleSessions[0] ?? null,
-              live_status: resolvedArb.primarySession ? resolvedArb.effectiveStatus : 'online',
+              live_status: resolvedArbStatus,
             },
           }),
           broadcastPresenceUpdate(
             profile.id,
             buildBroadcastSnapshot(
-              { ...profile, desktop_last_connected_at: nowIso, device_online_at: nowIso },
+              { ...profile, live_status: resolvedArbStatus, desktop_last_connected_at: nowIso, device_online_at: nowIso },
               prevSessions,
               computeEffectiveMobileState(profile),
               nowIso
