@@ -5,20 +5,43 @@ export interface ActivityHeatmapDatum {
   secondary?: string;
 }
 
+export type HeatmapAccent = 'study' | 'leetcode' | 'github' | 'emerald' | 'amber';
+
 interface StudyHeatmapProps {
   data: Record<string, ActivityHeatmapDatum>;
   weeks?: number;
-  accent?: 'emerald' | 'amber';
+  accent?: HeatmapAccent;
   unitLabel?: string;
 }
 
-const EMERALD_LEVELS: Record<0 | 1 | 2 | 3 | 4, string> = {
-  0: 'bg-zinc-200/80 dark:bg-zinc-800/85 border-zinc-300/60 dark:border-zinc-700/50',
-  1: 'bg-emerald-500/25 border-emerald-500/30',
-  2: 'bg-emerald-500/50 border-emerald-500/45',
-  3: 'bg-emerald-500/75 border-emerald-500/65',
-  4: 'bg-emerald-500 border-emerald-400',
+// Official YouTube-inspired Crimson / Coral-Red palette for My Learning Hub Study Consistency
+const STUDY_CRIMSON_LEVELS: Record<0 | 1 | 2 | 3 | 4, string> = {
+  0: 'bg-[#f1f1f4] dark:bg-[#1c1c21] border-[#e4e4e7]/80 dark:border-[#2e2e36]/75',
+  1: 'bg-[#fecdd3] dark:bg-[#4c141d] border-[#fda4af]/70 dark:border-[#6e1c29]/80',
+  2: 'bg-[#fda4af] dark:bg-[#881337] border-[#fb7185]/70 dark:border-[#be123c]/75',
+  3: 'bg-[#fb7185] dark:bg-[#e11d48] border-[#e11d48]/60 dark:border-[#fb7185]/60',
+  4: 'bg-[#e11d48] dark:bg-[#ff3b4e] border-[#be123c]/75 dark:border-[#ff6b7a]/75',
 };
+
+// Official GitHub Green contribution palette
+const GITHUB_GREEN_LEVELS: Record<0 | 1 | 2 | 3 | 4, string> = {
+  0: 'bg-[#ebedf0] dark:bg-[#161b22] border-[#d0d7de]/60 dark:border-[#30363d]/55',
+  1: 'bg-[#9be9a8] dark:bg-[#0e4429] border-[#40c463]/35 dark:border-[#006d32]/55',
+  2: 'bg-[#40c463] dark:bg-[#006d32] border-[#30a14e]/45 dark:border-[#26a641]/45',
+  3: 'bg-[#30a14e] dark:bg-[#26a641] border-[#216e39]/55 dark:border-[#39d353]/50',
+  4: 'bg-[#216e39] dark:bg-[#39d353] border-[#116329]/70 dark:border-[#56d364]/70',
+};
+
+// Official LeetCode Green submission palette
+const LEETCODE_GREEN_LEVELS: Record<0 | 1 | 2 | 3 | 4, string> = {
+  0: 'bg-[#ebedf0] dark:bg-[#1c2128] border-[#d0d7de]/60 dark:border-[#30363d]/55',
+  1: 'bg-[#aceebb] dark:bg-[#016620] border-[#4ac26b]/35 dark:border-[#109932]/55',
+  2: 'bg-[#4ac26b] dark:bg-[#109932] border-[#2da44e]/45 dark:border-[#28c244]/45',
+  3: 'bg-[#2da44e] dark:bg-[#28c244] border-[#116329]/55 dark:border-[#7fe18b]/50',
+  4: 'bg-[#116329] dark:bg-[#7fe18b] border-[#0e4429]/70 dark:border-[#a3f0ae]/70',
+};
+
+const EMERALD_LEVELS = GITHUB_GREEN_LEVELS;
 
 const AMBER_LEVELS: Record<0 | 1 | 2 | 3 | 4, string> = {
   0: 'bg-zinc-200/80 dark:bg-zinc-800/85 border-zinc-300/60 dark:border-zinc-700/50',
@@ -26,6 +49,14 @@ const AMBER_LEVELS: Record<0 | 1 | 2 | 3 | 4, string> = {
   2: 'bg-amber-500/50 border-amber-500/45',
   3: 'bg-amber-500/75 border-amber-500/65',
   4: 'bg-amber-500 border-amber-400',
+};
+
+const PALETTE_MAP: Record<HeatmapAccent, Record<0 | 1 | 2 | 3 | 4, string>> = {
+  study: STUDY_CRIMSON_LEVELS,
+  leetcode: LEETCODE_GREEN_LEVELS,
+  github: GITHUB_GREEN_LEVELS,
+  emerald: EMERALD_LEVELS,
+  amber: AMBER_LEVELS,
 };
 
 function toDateKey(d: Date): string {
@@ -41,9 +72,9 @@ function addDays(base: Date, delta: number): Date {
   return d;
 }
 
-function getLevel(value: number, accent: 'emerald' | 'amber'): 0 | 1 | 2 | 3 | 4 {
+function getLevel(value: number, accent: HeatmapAccent): 0 | 1 | 2 | 3 | 4 {
   if (value <= 0) return 0;
-  if (accent === 'amber') {
+  if (accent === 'leetcode' || accent === 'github' || accent === 'amber') {
     if (value <= 1) return 1;
     if (value <= 3) return 2;
     if (value <= 6) return 3;
@@ -58,11 +89,11 @@ function getLevel(value: number, accent: 'emerald' | 'amber'): 0 | 1 | 2 | 3 | 4
 export function StudyHeatmap({
   data,
   weeks = 20,
-  accent = 'emerald',
+  accent = 'study',
   unitLabel = 'm studied',
 }: StudyHeatmapProps) {
   const [hovered, setHovered] = useState<{ label: string; value: number; secondary?: string } | null>(null);
-  const palette = accent === 'amber' ? AMBER_LEVELS : EMERALD_LEVELS;
+  const palette = PALETTE_MAP[accent];
 
   const grid = useMemo(() => {
     const today = new Date();

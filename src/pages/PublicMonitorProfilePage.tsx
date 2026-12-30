@@ -1113,9 +1113,12 @@ export function PublicMonitorProfilePage() {
                 </section>
 
                 {/* Study Consistency Heatmap */}
-                <section className="surface-card rounded-2xl p-5 space-y-4">
+                <section
+                  data-testid="study-heatmap-section"
+                  className="surface-card rounded-2xl p-5 space-y-4"
+                >
                   <div className="flex items-center gap-2">
-                    <Flame className="h-4 w-4 text-amber-500" />
+                    <Flame className="h-4 w-4 text-rose-500" />
                     <div>
                       <h2 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
                         Study Consistency Heatmap
@@ -1125,7 +1128,7 @@ export function PublicMonitorProfilePage() {
                       </p>
                     </div>
                   </div>
-                  <StudyHeatmap data={studyHeatmapData} weeks={20} accent="emerald" unitLabel="m studied" />
+                  <StudyHeatmap data={studyHeatmapData} weeks={20} accent="study" unitLabel="m studied" />
                 </section>
 
                 {/* Detailed Lecture Activity Log */}

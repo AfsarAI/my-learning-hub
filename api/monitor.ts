@@ -22,6 +22,7 @@ import {
 import type {
   AuthorizedViewerRow,
   CurrentlyWatchingPayload,
+  DailyActivityLogRow,
   ExternalPlatformSnapshotRow,
   LectureLogRow,
   LiveStatus,
@@ -867,6 +868,318 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       return;
     }
 
+    // ── POST ?action=backfill-history (Idempotent Drive/IDB -> Supabase Sync) ─
+    if (action === 'backfill-history') {
+      if (method !== 'POST') {
+        res.setHeader('Allow', 'POST');
+        sendJsonError(res, 405, 'METHOD_NOT_ALLOWED', 'Use POST for action=backfill-history.');
+        return;
+      }
+
+      const googleUser = await verifyGoogleBearer(req);
+      if (!googleUser) {
+        sendJsonError(res, 401, 'UNAUTHORIZED', 'Valid Google sign-in token required.');
+        return;
+      }
+      if (!isEmailAllowlisted(googleUser.email)) {
+        sendJsonError(res, 403, 'FORBIDDEN', 'This account is not enabled for Study Monitor.');
+        return;
+      }
+
+      const profile = await getProfileByEmailOrSub(googleUser);
+      if (!profile) {
+        sendJsonError(res, 404, 'PROFILE_REQUIRED', 'Create your monitor profile first.');
+        return;
+      }
+
+      const body = parseJsonBody(req);
+      const rawActivity = Array.isArray(body.activityLog) ? body.activityLog.slice(0, 730) : [];
+      const rawLectures = Array.isArray(body.recentLectures) ? body.recentLectures.slice(0, 300) : [];
+
+      // Deduplicate & sanitize incoming daily activity rows
+      const incomingDays = new Map<string, { minutesWatched: number; lessonsCompleted: number }>();
+      for (const item of rawActivity) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        if (!isValidDateKey(rec.date)) continue;
+        const rawMins = Number(rec.minutesWatched ?? 0);
+        const rawDone = Number(rec.lessonsCompleted ?? 0);
+        const minutesWatched = Number.isFinite(rawMins) && rawMins > 0
+          ? Math.min(1440, Math.round(rawMins))
+          : 0;
+        const lessonsCompleted = Number.isFinite(rawDone) && rawDone > 0
+          ? Math.min(500, Math.round(rawDone))
+          : 0;
+        if (minutesWatched === 0 && lessonsCompleted === 0) continue;
+
+        const prev = incomingDays.get(rec.date);
+        if (prev) {
+          incomingDays.set(rec.date, {
+            minutesWatched: Math.max(prev.minutesWatched, minutesWatched),
+            lessonsCompleted: Math.max(prev.lessonsCompleted, lessonsCompleted),
+          });
+        } else {
+          incomingDays.set(rec.date, { minutesWatched, lessonsCompleted });
+        }
+      }
+
+      // Deduplicate & sanitize incoming historical lectures
+      interface SanitizedBackfillLecture {
+        studyDate: string;
+        videoId: string;
+        title: string;
+        channelName: string | null;
+        subjectName: string | null;
+        playlistTitle: string | null;
+        thumbnailUrl: string;
+        secondsWatched: number;
+        minutesWatched: number;
+        durationSeconds: number | null;
+        completed: boolean;
+        watchedAt: string;
+      }
+
+      const nowIso = new Date().toISOString();
+      const fallbackDate = getClientTodayKey(Number(body.tzOffset) || -330);
+      const incomingLectures = new Map<string, SanitizedBackfillLecture>();
+
+      for (const item of rawLectures) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const videoId = sanitizeText(rec.videoId, 64);
+        const title = sanitizeText(rec.title, 240);
+        if (!videoId || !title) continue;
+        const studyDate = isValidDateKey(rec.studyDate) ? rec.studyDate : fallbackDate;
+        const rawMins = Number(rec.minutesWatched ?? 0);
+        const minutesWatched = Number.isFinite(rawMins) && rawMins > 0
+          ? Math.min(1440, Math.round(rawMins))
+          : 0;
+        const secondsWatched = minutesWatched * 60;
+        const rawDur = Number(rec.durationSeconds);
+        const durationSeconds =
+          Number.isFinite(rawDur) && rawDur > 0 ? Math.min(86_400, Math.round(rawDur)) : null;
+        const watchedAt =
+          typeof rec.watchedAt === 'string' && !Number.isNaN(Date.parse(rec.watchedAt))
+            ? rec.watchedAt
+            : `${studyDate}T12:00:00.000Z`;
+        const thumbFallback = `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`;
+
+        const key = `${studyDate}::${videoId}`;
+        const nextRow: SanitizedBackfillLecture = {
+          studyDate,
+          videoId,
+          title,
+          channelName: sanitizeText(rec.channelName, 120),
+          subjectName: sanitizeText(rec.subjectName, 80),
+          playlistTitle: sanitizeText(rec.playlistTitle, 160),
+          thumbnailUrl: sanitizeHttpUrl(rec.thumbnailUrl) || thumbFallback,
+          secondsWatched,
+          minutesWatched: secondsToDisplayMinutes(secondsWatched, minutesWatched),
+          durationSeconds,
+          completed: rec.completed === true,
+          watchedAt,
+        };
+
+        const prev = incomingLectures.get(key);
+        if (prev) {
+          incomingLectures.set(key, {
+            ...prev,
+            secondsWatched: Math.max(prev.secondsWatched, nextRow.secondsWatched),
+            minutesWatched: Math.max(prev.minutesWatched, nextRow.minutesWatched),
+            durationSeconds: prev.durationSeconds ?? nextRow.durationSeconds,
+            completed: prev.completed || nextRow.completed,
+            watchedAt: prev.watchedAt > nextRow.watchedAt ? prev.watchedAt : nextRow.watchedAt,
+          });
+        } else {
+          incomingLectures.set(key, nextRow);
+        }
+      }
+
+      // 1) Upsert daily_activity_logs keeping GREATEST(existing, incoming)
+      let updatedDays = 0;
+      if (incomingDays.size > 0) {
+        const existingDays = await supabaseRest<
+          Array<Pick<DailyActivityLogRow, 'study_date' | 'minutes_watched' | 'lessons_completed'>>
+        >(
+          `daily_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&select=study_date,minutes_watched,lessons_completed`
+        );
+        const existingDayMap = new Map<string, { minutesWatched: number; lessonsCompleted: number }>();
+        for (const row of existingDays) {
+          existingDayMap.set(row.study_date, {
+            minutesWatched: row.minutes_watched ?? 0,
+            lessonsCompleted: row.lessons_completed ?? 0,
+          });
+        }
+
+        const upserts: Array<{
+          profile_id: string;
+          study_date: string;
+          minutes_watched: number;
+          lessons_completed: number;
+          source: string;
+          updated_at: string;
+        }> = [];
+
+        for (const [studyDate, val] of incomingDays.entries()) {
+          const prev = existingDayMap.get(studyDate);
+          const nextMins = Math.max(prev?.minutesWatched ?? 0, val.minutesWatched);
+          const nextDone = Math.max(prev?.lessonsCompleted ?? 0, val.lessonsCompleted);
+          if (
+            !prev ||
+            nextMins > prev.minutesWatched ||
+            nextDone > prev.lessonsCompleted
+          ) {
+            upserts.push({
+              profile_id: profile.id,
+              study_date: studyDate,
+              minutes_watched: nextMins,
+              lessons_completed: nextDone,
+              source: 'backfill',
+              updated_at: nowIso,
+            });
+          }
+        }
+
+        for (let i = 0; i < upserts.length; i += 100) {
+          const chunk = upserts.slice(i, i + 100);
+          await supabaseRest('daily_activity_logs?on_conflict=profile_id,study_date', {
+            method: 'POST',
+            prefer: 'resolution=merge-duplicates,return=minimal',
+            body: chunk,
+          });
+        }
+        updatedDays = upserts.length;
+      }
+
+      // 2) Upsert historical lecture_logs WITHOUT overwriting richer live rows
+      let updatedLectures = 0;
+      if (incomingLectures.size > 0) {
+        const lectureDates = Array.from(incomingLectures.values()).map((l) => l.studyDate).sort();
+        const minDate = lectureDates[0];
+        const maxDate = lectureDates[lectureDates.length - 1];
+        const existingLectures = await supabaseRest<
+          Array<
+            Pick<
+              LectureLogRow,
+              'id' | 'study_date' | 'video_id' | 'seconds_watched' | 'minutes_watched' | 'completed' | 'duration_seconds'
+            >
+          >
+        >(
+          `lecture_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=gte.${minDate}&study_date=lte.${maxDate}&select=id,study_date,video_id,seconds_watched,minutes_watched,completed,duration_seconds`
+        );
+        const existingLecMap = new Map<string, typeof existingLectures[number]>();
+        for (const row of existingLectures) {
+          existingLecMap.set(`${row.study_date}::${row.video_id}`, row);
+        }
+
+        const inserts: Array<Record<string, unknown>> = [];
+        const upgrades: Array<{ id: string; patch: Record<string, unknown> }> = [];
+
+        for (const [key, lec] of incomingLectures.entries()) {
+          const existing = existingLecMap.get(key);
+          if (!existing) {
+            inserts.push({
+              profile_id: profile.id,
+              study_date: lec.studyDate,
+              video_id: lec.videoId,
+              title: lec.title,
+              channel_name: lec.channelName,
+              subject_name: lec.subjectName,
+              playlist_title: lec.playlistTitle,
+              thumbnail_url: lec.thumbnailUrl,
+              seconds_watched: lec.secondsWatched,
+              minutes_watched: lec.minutesWatched,
+              duration_seconds: lec.durationSeconds,
+              completed: lec.completed,
+              started_at: lec.watchedAt,
+              last_watched_at: lec.watchedAt,
+            });
+          } else {
+            const existingSecs = Math.max(existing.seconds_watched ?? 0, (existing.minutes_watched ?? 0) * 60);
+            const hasMoreWatchTime = lec.secondsWatched > existingSecs;
+            const needsCompleteFlip = lec.completed && !existing.completed;
+            const needsDuration = !existing.duration_seconds && lec.durationSeconds !== null;
+            if (hasMoreWatchTime || needsCompleteFlip || needsDuration) {
+              const patch: Record<string, unknown> = {};
+              if (hasMoreWatchTime) {
+                patch.seconds_watched = lec.secondsWatched;
+                patch.minutes_watched = secondsToDisplayMinutes(
+                  lec.secondsWatched,
+                  Math.max(existing.minutes_watched ?? 0, lec.minutesWatched)
+                );
+              }
+              if (needsCompleteFlip) {
+                patch.completed = true;
+              }
+              if (needsDuration) {
+                patch.duration_seconds = lec.durationSeconds;
+              }
+              upgrades.push({ id: existing.id, patch });
+            }
+          }
+        }
+
+        for (let i = 0; i < inserts.length; i += 50) {
+          const chunk = inserts.slice(i, i + 50);
+          await supabaseRest('lecture_logs?on_conflict=profile_id,study_date,video_id', {
+            method: 'POST',
+            prefer: 'resolution=ignore-duplicates,return=minimal',
+            body: chunk,
+          });
+        }
+
+        for (let i = 0; i < upgrades.length; i += 10) {
+          const batch = upgrades.slice(i, i + 10);
+          await Promise.all(
+            batch.map((u) =>
+              supabaseRest(`lecture_logs?id=eq.${encodeURIComponent(u.id)}`, {
+                method: 'PATCH',
+                prefer: 'return=minimal',
+                body: u.patch,
+              })
+            )
+          );
+        }
+        updatedLectures = inserts.length + upgrades.length;
+      }
+
+      // 3) Sync streaks using GREATEST so historical streaks populate without dropping live progress
+      const rawCurStreak = Number(body.currentStreak);
+      const rawMaxStreak = Number(body.longestStreak);
+      const streakPatch: Record<string, unknown> = {};
+      let nextCurrentStreak = profile.current_streak;
+      if (Number.isFinite(rawCurStreak) && rawCurStreak >= 0) {
+        const incomingCur = Math.min(3650, Math.floor(rawCurStreak));
+        if (incomingCur > profile.current_streak) {
+          nextCurrentStreak = incomingCur;
+          streakPatch.current_streak = incomingCur;
+        }
+      }
+      if (Number.isFinite(rawMaxStreak) && rawMaxStreak >= 0) {
+        const incomingMax = Math.min(3650, Math.floor(rawMaxStreak));
+        const nextMax = Math.max(profile.longest_streak, incomingMax, nextCurrentStreak);
+        if (nextMax > profile.longest_streak) {
+          streakPatch.longest_streak = nextMax;
+        }
+      }
+      if (Object.keys(streakPatch).length > 0) {
+        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: streakPatch,
+        });
+      }
+
+      res.status(200).json({
+        ok: true,
+        syncedDays: incomingDays.size,
+        updatedDays,
+        syncedLectures: incomingLectures.size,
+        updatedLectures,
+      });
+      return;
+    }
+
     // ── POST ?action=unlock ───────────────────────────────────────────────────
     if (action === 'unlock') {
       if (method !== 'POST') {
@@ -1010,31 +1323,48 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
       const tzRaw = Number(readQuery(req, 'tzOffset'));
       const todayKey = getClientTodayKey(Number.isFinite(tzRaw) ? tzRaw : -330);
-      const todayLogs = await supabaseRest<
-        Array<{
-          id: string;
-          seconds_watched: number;
-          minutes_watched: number;
-          completed: boolean;
-          last_watched_at: string;
-        }>
-      >(
-        `lecture_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${todayKey}&select=id,seconds_watched,minutes_watched,completed,last_watched_at`
-      );
+      const [todayLogs, todayActivity] = await Promise.all([
+        supabaseRest<
+          Array<{
+            id: string;
+            seconds_watched: number;
+            minutes_watched: number;
+            completed: boolean;
+            last_watched_at: string;
+          }>
+        >(
+          `lecture_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${todayKey}&select=id,seconds_watched,minutes_watched,completed,last_watched_at`
+        ),
+        supabaseRest<Array<Pick<DailyActivityLogRow, 'minutes_watched' | 'lessons_completed'>>>(
+          `daily_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${todayKey}&select=minutes_watched,lessons_completed&limit=1`
+        ),
+      ]);
 
-      let totalSecondsToday = 0;
-      let totalMinutesToday = 0;
-      let completedCountToday = 0;
+      let lecSecondsToday = 0;
+      let lecMinutesToday = 0;
+      let lecCompletedToday = 0;
       let latestLogUpdatedAt: string | null = null;
       for (const row of todayLogs) {
         const secs = Math.max(row.seconds_watched ?? 0, (row.minutes_watched ?? 0) * 60);
-        totalSecondsToday += secs;
-        totalMinutesToday += row.minutes_watched ?? 0;
-        if (row.completed) completedCountToday += 1;
+        lecSecondsToday += secs;
+        lecMinutesToday += row.minutes_watched ?? 0;
+        if (row.completed) lecCompletedToday += 1;
         if (!latestLogUpdatedAt || row.last_watched_at > latestLogUpdatedAt) {
           latestLogUpdatedAt = row.last_watched_at;
         }
       }
+
+      const backToday = todayActivity[0];
+      const totalSecondsToday = Math.max(
+        lecSecondsToday,
+        (backToday?.minutes_watched ?? 0) * 60
+      );
+      const totalMinutesToday = secondsToDisplayMinutes(
+        totalSecondsToday,
+        Math.max(lecMinutesToday, backToday?.minutes_watched ?? 0)
+      );
+      const completedCountToday = Math.max(lecCompletedToday, backToday?.lessons_completed ?? 0);
+      const lecturesCountToday = Math.max(todayLogs.length, completedCountToday);
 
       const showTitles = access.isOwner || profile.share_lecture_titles;
       const effectiveStatus = getEffectiveLiveStatus(profile);
@@ -1046,8 +1376,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         currentStreak: profile.current_streak,
         longestStreak: profile.longest_streak,
         totalSecondsToday,
-        totalMinutesToday: Math.max(totalMinutesToday, totalSecondsToday >= 30 ? Math.round(totalSecondsToday / 60) : 0),
-        lecturesCountToday: todayLogs.length,
+        totalMinutesToday,
+        lecturesCountToday,
         completedCountToday,
         latestLogUpdatedAt,
         serverNow: new Date().toISOString(),
@@ -1106,9 +1436,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const heatmapStart = shiftDateKey(windowInfo.todayKey, -139);
       const queryStart = heatmapStart < windowInfo.trendStart ? heatmapStart : windowInfo.trendStart;
 
-      const [allLogs, allQuizzes, snapshots] = await Promise.all([
+      const [allLogs, allDailyActivity, allQuizzes, snapshots] = await Promise.all([
         supabaseRest<LectureLogRow[]>(
           `lecture_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=gte.${queryStart}&select=*&order=last_watched_at.desc`
+        ),
+        supabaseRest<
+          Array<Pick<DailyActivityLogRow, 'study_date' | 'minutes_watched' | 'lessons_completed'>>
+        >(
+          `daily_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=gte.${queryStart}&select=study_date,minutes_watched,lessons_completed`
         ),
         supabaseRest<QuizLogRow[]>(
           `quiz_logs?profile_id=eq.${encodeURIComponent(profile.id)}&select=*&order=study_date.desc,created_at.desc&limit=100`
@@ -1121,16 +1456,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const showTitles = access.isOwner || profile.share_lecture_titles;
       const effectiveLiveStatus = getEffectiveLiveStatus(profile);
 
-      // Build heatmap & trend maps
+      // Aggregate lecture_logs per date first, then merge with daily_activity_logs via MAX (zero double-counting!)
       const heatmap: Record<string, { minutes: number; lectures: number; completed: number }> = {};
+      const lectureAggByDate = new Map<
+        string,
+        { seconds: number; minutes: number; lectures: number; completed: number }
+      >();
+      const dailyBackfillByDate = new Map<
+        string,
+        { minutes: number; completed: number }
+      >();
       const subjectMap = new Map<string, { minutes: number; lectures: number; completed: number }>();
-
-      let todayMinutes = 0;
-      let todaySeconds = 0;
-      let rangeMinutes = 0;
-      let rangeSeconds = 0;
-      let rangeLectures = 0;
-      let rangeCompleted = 0;
 
       const filteredLogs: Array<{
         id: string;
@@ -1152,23 +1488,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       for (const row of allLogs) {
         const rowSecs = Math.max(row.seconds_watched ?? 0, (row.minutes_watched ?? 0) * 60);
         const rowMins = secondsToDisplayMinutes(rowSecs, row.minutes_watched ?? 0);
-        const day = heatmap[row.study_date] ?? { minutes: 0, lectures: 0, completed: 0 };
-        day.minutes += rowMins;
-        day.lectures += 1;
-        if (row.completed) day.completed += 1;
-        heatmap[row.study_date] = day;
-
-        if (row.study_date === windowInfo.todayKey) {
-          todayMinutes += rowMins;
-          todaySeconds += rowSecs;
-        }
+        const agg = lectureAggByDate.get(row.study_date) ?? {
+          seconds: 0,
+          minutes: 0,
+          lectures: 0,
+          completed: 0,
+        };
+        agg.seconds += rowSecs;
+        agg.minutes += rowMins;
+        agg.lectures += 1;
+        if (row.completed) agg.completed += 1;
+        lectureAggByDate.set(row.study_date, agg);
 
         if (row.study_date >= windowInfo.startDate && row.study_date <= windowInfo.endDate) {
-          rangeMinutes += rowMins;
-          rangeSeconds += rowSecs;
-          rangeLectures += 1;
-          if (row.completed) rangeCompleted += 1;
-
           const subj = row.subject_name?.trim() || 'General';
           const prevSubj = subjectMap.get(subj) ?? { minutes: 0, lectures: 0, completed: 0 };
           prevSubj.minutes += rowMins;
@@ -1192,6 +1524,55 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             startedAt: row.started_at,
             lastWatchedAt: row.last_watched_at,
           });
+        }
+      }
+
+      for (const back of allDailyActivity) {
+        dailyBackfillByDate.set(back.study_date, {
+          minutes: back.minutes_watched ?? 0,
+          completed: back.lessons_completed ?? 0,
+        });
+      }
+
+      const allDates = new Set<string>([
+        ...lectureAggByDate.keys(),
+        ...dailyBackfillByDate.keys(),
+      ]);
+
+      let todayMinutes = 0;
+      let todaySeconds = 0;
+      let rangeMinutes = 0;
+      let rangeSeconds = 0;
+      let rangeLectures = 0;
+      let rangeCompleted = 0;
+
+      for (const dateKey of allDates) {
+        const lec = lectureAggByDate.get(dateKey);
+        const back = dailyBackfillByDate.get(dateKey);
+        const effectiveSeconds = Math.max(lec?.seconds ?? 0, (back?.minutes ?? 0) * 60);
+        const effectiveMinutes = secondsToDisplayMinutes(
+          effectiveSeconds,
+          Math.max(lec?.minutes ?? 0, back?.minutes ?? 0)
+        );
+        const effectiveCompleted = Math.max(lec?.completed ?? 0, back?.completed ?? 0);
+        const effectiveLectures = Math.max(lec?.lectures ?? 0, effectiveCompleted);
+
+        heatmap[dateKey] = {
+          minutes: effectiveMinutes,
+          lectures: effectiveLectures,
+          completed: effectiveCompleted,
+        };
+
+        if (dateKey === windowInfo.todayKey) {
+          todayMinutes = effectiveMinutes;
+          todaySeconds = effectiveSeconds;
+        }
+
+        if (dateKey >= windowInfo.startDate && dateKey <= windowInfo.endDate) {
+          rangeMinutes += effectiveMinutes;
+          rangeSeconds += effectiveSeconds;
+          rangeLectures += effectiveLectures;
+          rangeCompleted += effectiveCompleted;
         }
       }
 

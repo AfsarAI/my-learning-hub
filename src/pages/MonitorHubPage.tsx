@@ -6,6 +6,7 @@ import {
   Copy,
   ExternalLink,
   Flame,
+  History,
   KeyRound,
   Loader2,
   Lock,
@@ -20,18 +21,22 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { useAuth } from '../context/AuthContext';
+import { useLearning } from '../context/LearningContext';
 import { useMonitor } from '../context/MonitorContext';
 import {
+  backfillMonitorHistory,
   manageMonitorViewers,
   setupMonitorProfile,
   syncExternalCodingStats,
 } from '../services/monitorService';
 import { formatStudyMinutes } from '../utils/format';
+import { buildBackfillPayload, hasBackfillRun, markBackfillDone } from '../utils/monitorBackfill';
 
 type HubTab = 'manage' | 'shared';
 
 export function MonitorHubPage() {
   const { authMode, user, getValidToken, reconnectDrive } = useAuth();
+  const { data: learningData } = useLearning();
   const {
     isMonitorBackendReady,
     isAllowed,
@@ -71,6 +76,8 @@ export function MonitorHubPage() {
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
   const [syncingCoding, setSyncingCoding] = useState(false);
+  const [syncingHistory, setSyncingHistory] = useState(false);
+  const [historySyncNote, setHistorySyncNote] = useState<string | null>(null);
 
   // Viewer management
   const [viewerEmail, setViewerEmail] = useState('');
@@ -145,6 +152,25 @@ export function MonitorHubPage() {
           ? 'Profile saved & PIN rotated (older PIN sessions invalidated).'
           : 'Study Monitor profile saved!'
       );
+
+      // Automatically run first-time historical Drive -> Supabase backfill when profile is created/saved
+      if (res.profile.monitoringEnabled && !hasBackfillRun(res.profile.id)) {
+        const payload = buildBackfillPayload(learningData);
+        if (payload.activityLog.length > 0 || payload.recentLectures.length > 0) {
+          void backfillMonitorHistory(token, payload)
+            .then((backfillRes) => {
+              if (backfillRes.ok) {
+                markBackfillDone(res.profile.id);
+                setHistorySyncNote(
+                  `Synced ${backfillRes.syncedDays} past study day${backfillRes.syncedDays === 1 ? '' : 's'} & ${backfillRes.syncedLectures} lecture${backfillRes.syncedLectures === 1 ? '' : 's'} to your Monitor profile.`
+                );
+              }
+            })
+            .catch(() => {
+              // Silent fallback — owner can trigger manually via "Sync Past Study History"
+            });
+        }
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save profile.');
     } finally {
@@ -214,6 +240,39 @@ export function MonitorHubPage() {
       toast.error(err instanceof Error ? err.message : 'Sync failed.');
     } finally {
       setSyncingCoding(false);
+    }
+  };
+
+  const handleSyncHistory = async () => {
+    if (!profile) {
+      toast.error('Create and save your profile first.');
+      return;
+    }
+    const payload = buildBackfillPayload(learningData);
+    if (payload.activityLog.length === 0 && payload.recentLectures.length === 0) {
+      const msg = 'No past study history found in your local workspace yet.';
+      setHistorySyncNote(msg);
+      toast.info(msg);
+      return;
+    }
+    setSyncingHistory(true);
+    setHistorySyncNote(null);
+    try {
+      const token = await ensureToken();
+      if (!token) {
+        toast.error('Sign in session expired. Please reconnect Google.');
+        return;
+      }
+      const res = await backfillMonitorHistory(token, payload);
+      markBackfillDone(profile.id);
+      const summary = `Synced ${res.syncedDays} past study day${res.syncedDays === 1 ? '' : 's'} & ${res.syncedLectures} lecture${res.syncedLectures === 1 ? '' : 's'} to your Monitor profile`;
+      setHistorySyncNote(summary);
+      toast.success(summary);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to sync past study history.';
+      toast.error(msg);
+    } finally {
+      setSyncingHistory(false);
     }
   };
 
@@ -520,6 +579,42 @@ export function MonitorHubPage() {
                     className="mt-1 h-4 w-4 accent-rose-600 cursor-pointer"
                   />
                 </label>
+              </div>
+
+              {/* Historical Study Backfill (Drive/IndexedDB -> Supabase) */}
+              <div
+                className="flex flex-col gap-3 rounded-xl border p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <History className="h-3.5 w-3.5 text-rose-500 shrink-0" />
+                    <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      Historical Study Backfill
+                    </p>
+                  </div>
+                  <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    Idempotently copies past study days &amp; lectures from your workspace into your Monitor heatmap without double-counting live telemetry.
+                  </p>
+                  {historySyncNote && (
+                    <p className="pt-0.5 text-[11px] font-medium text-emerald-500">
+                      {historySyncNote}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={syncingHistory || !profile}
+                  onClick={() => void handleSyncHistory()}
+                  className="btn-secondary inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {syncingHistory ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-rose-500" />
+                  ) : (
+                    <History className="h-3.5 w-3.5" />
+                  )}
+                  {syncingHistory ? 'Syncing...' : 'Sync Past Study History'}
+                </button>
               </div>
             </div>
 

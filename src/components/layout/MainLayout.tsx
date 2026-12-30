@@ -16,6 +16,7 @@ import { CommandPalette } from '../common/CommandPalette';
 import { ConflictResolutionModal } from '../common/ConflictResolutionModal';
 import { ShortcutsModal } from '../common/ShortcutsModal';
 import { StudyReminderScheduler } from '../common/StudyReminderScheduler';
+import { MonitorAutoBackfill } from '../monitor/MonitorAutoBackfill';
 import { AppTour } from '../onboarding/AppTour';
 import { AddPlaylistModal } from '../playlists/AddPlaylistModal';
 import { AddVideoModal } from '../videos/AddVideoModal';
@@ -191,6 +192,7 @@ export function MainLayout({ children }: MainLayoutProps) {
       <AppTour />
       <ConflictResolutionModal />
       <StudyReminderScheduler />
+      <MonitorAutoBackfill />
     </div>
   );
 }

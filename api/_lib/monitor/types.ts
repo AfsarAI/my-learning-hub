@@ -68,6 +68,16 @@ export interface LectureLogRow {
   last_watched_at: string;
 }
 
+export interface DailyActivityLogRow {
+  id: string;
+  profile_id: string;
+  study_date: string;
+  minutes_watched: number;
+  lessons_completed: number;
+  source: string;
+  updated_at: string;
+}
+
 export interface QuizLogRow {
   id: string;
   profile_id: string;

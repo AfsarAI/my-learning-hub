@@ -505,6 +505,56 @@ export function fetchMonitorProfileView(
   });
 }
 
+export interface BackfillActivityDay {
+  date: string;
+  minutesWatched: number;
+  lessonsCompleted: number;
+}
+
+export interface BackfillLectureItem {
+  videoId: string;
+  title: string;
+  channelName?: string | null;
+  subjectName?: string | null;
+  playlistTitle?: string | null;
+  thumbnailUrl?: string | null;
+  studyDate: string;
+  minutesWatched: number;
+  durationSeconds?: number | null;
+  completed: boolean;
+  watchedAt: string;
+}
+
+export interface BackfillHistoryPayload {
+  activityLog: BackfillActivityDay[];
+  recentLectures: BackfillLectureItem[];
+  currentStreak: number;
+  longestStreak: number;
+  tzOffset?: number;
+}
+
+export interface BackfillHistoryResponse {
+  ok: boolean;
+  syncedDays: number;
+  updatedDays: number;
+  syncedLectures: number;
+  updatedLectures: number;
+}
+
+export function backfillMonitorHistory(
+  token: string,
+  payload: BackfillHistoryPayload
+): Promise<BackfillHistoryResponse> {
+  return requestMonitorJson<BackfillHistoryResponse>('action=backfill-history', {
+    method: 'POST',
+    token,
+    body: {
+      ...payload,
+      tzOffset: payload.tzOffset ?? new Date().getTimezoneOffset(),
+    },
+  });
+}
+
 export function syncExternalCodingStats(options: {
   handle?: string;
   token?: string | null;

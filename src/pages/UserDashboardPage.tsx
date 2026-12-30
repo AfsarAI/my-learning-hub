@@ -40,12 +40,13 @@ import {
 } from '../utils/format';
 import { buildStudyHeatmap, calculateStreakStats, type HeatmapCell } from '../utils/streaks';
 
+// Signature YouTube-inspired Crimson / Coral-Red palette matching /u/:handle Study Consistency Heatmap
 const LEVEL_CLASSES: Record<0 | 1 | 2 | 3 | 4, string> = {
-  0: 'bg-zinc-200/80 dark:bg-zinc-800/85 border-zinc-300/60 dark:border-zinc-700/50',
-  1: 'bg-emerald-500/25 border-emerald-500/30',
-  2: 'bg-emerald-500/50 border-emerald-500/45',
-  3: 'bg-emerald-500/75 border-emerald-500/65',
-  4: 'bg-emerald-500 border-emerald-400',
+  0: 'bg-[#f1f1f4] dark:bg-[#1c1c21] border-[#e4e4e7]/80 dark:border-[#2e2e36]/75',
+  1: 'bg-[#fecdd3] dark:bg-[#4c141d] border-[#fda4af]/70 dark:border-[#6e1c29]/80',
+  2: 'bg-[#fda4af] dark:bg-[#881337] border-[#fb7185]/70 dark:border-[#be123c]/75',
+  3: 'bg-[#fb7185] dark:bg-[#e11d48] border-[#e11d48]/60 dark:border-[#fb7185]/60',
+  4: 'bg-[#e11d48] dark:bg-[#ff3b4e] border-[#be123c]/75 dark:border-[#ff6b7a]/75',
 };
 
 type ChartViewMode = 'minutes' | 'lessons';
@@ -371,7 +372,7 @@ export function UserDashboardPage() {
       <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15 text-amber-500">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-rose-500/15 text-rose-500">
               <Flame className="h-4.5 w-4.5" />
             </div>
             <div>
