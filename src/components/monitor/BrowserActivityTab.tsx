@@ -4,11 +4,15 @@ import {
   Clock,
   Code2,
   ExternalLink,
+  FileText,
   Film,
   GitBranch,
   Globe,
   GraduationCap,
+  Laptop,
+  Monitor,
   Sparkles,
+  Terminal,
   Tv,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -40,6 +44,7 @@ type FilterPill =
   | 'coding'
   | 'github'
   | 'ai'
+  | 'desktop'
   | 'distractions'
   | 'shorts';
 
@@ -78,6 +83,12 @@ const BUCKET_META: Record<string, { label: string; badgeClass: string }> = {
   gemini: { label: 'Gemini', badgeClass: 'border-sky-500/35 bg-sky-500/12 text-sky-400' },
   other_ai: { label: 'AI / Cloud', badgeClass: 'border-cyan-500/35 bg-cyan-500/12 text-cyan-400' },
   docs_research: { label: 'Docs & Research', badgeClass: 'border-cyan-500/35 bg-cyan-500/12 text-cyan-400' },
+  desktop_ide: { label: 'IDE / Coding', badgeClass: 'border-emerald-500/35 bg-emerald-500/12 text-emerald-500' },
+  desktop_dev: { label: 'Terminal / Dev', badgeClass: 'border-sky-500/35 bg-sky-500/12 text-sky-400' },
+  desktop_docs: { label: 'Docs / PDFs', badgeClass: 'border-violet-500/35 bg-violet-500/12 text-violet-400' },
+  desktop_other: { label: 'Desktop App', badgeClass: 'border-zinc-500/30 bg-zinc-500/10 text-zinc-400' },
+  mobile_study: { label: 'Mobile Study', badgeClass: 'border-emerald-500/35 bg-emerald-500/12 text-emerald-500' },
+  mobile_other: { label: 'Mobile App', badgeClass: 'border-zinc-500/30 bg-zinc-500/10 text-zinc-400' },
   distraction: { label: 'Distraction', badgeClass: 'border-amber-500/45 bg-amber-500/15 text-amber-500' },
   other: { label: 'Browsing', badgeClass: 'border-zinc-500/30 bg-zinc-500/10 text-zinc-400' },
 };
@@ -85,7 +96,10 @@ const BUCKET_META: Record<string, { label: string; badgeClass: string }> = {
 function renderItemIcon(log: BrowserActivityLogView) {
   if (log.sourceKind === 'youtube_com') return <Tv className="h-4 w-4 text-red-500" />;
   if (log.sourceBucket === 'iitm') return <GraduationCap className="h-4 w-4 text-indigo-400" />;
-  if (log.sourceBucket === 'leetcode' || log.sourceBucket === 'coding_other') return <Code2 className="h-4 w-4 text-emerald-500" />;
+  if (log.sourceBucket === 'leetcode' || log.sourceBucket === 'coding_other' || log.sourceBucket === 'desktop_ide') return <Code2 className="h-4 w-4 text-emerald-500" />;
+  if (log.sourceBucket === 'desktop_dev') return <Terminal className="h-4 w-4 text-sky-400" />;
+  if (log.sourceBucket === 'desktop_docs') return <FileText className="h-4 w-4 text-violet-400" />;
+  if (log.sourceBucket === 'desktop_other') return <Monitor className="h-4 w-4 text-zinc-400" />;
   if (log.sourceBucket === 'github') return <GitBranch className="h-4 w-4 text-violet-400" />;
   if (log.sourceBucket === 'chatgpt') return <Bot className="h-4 w-4 text-teal-400" />;
   if (log.sourceBucket === 'gemini' || log.sourceBucket === 'other_ai') return <Sparkles className="h-4 w-4 text-sky-400" />;
@@ -128,6 +142,8 @@ export function BrowserActivityTab({
         return logs.filter((l) => l.sourceBucket === 'github');
       case 'ai':
         return logs.filter((l) => l.sourceBucket === 'chatgpt' || l.sourceBucket === 'gemini' || l.sourceBucket === 'other_ai');
+      case 'desktop':
+        return logs.filter((l) => l.sourceKind === 'desktop' || l.sourceBucket.startsWith('desktop_'));
       case 'distractions':
         return logs.filter((l) => l.classification === 'distraction' || l.sourceBucket === 'yt_entertainment');
       case 'shorts':
@@ -169,6 +185,7 @@ export function BrowserActivityTab({
     { id: 'coding', label: 'LeetCode & Coding' },
     { id: 'github', label: 'GitHub' },
     { id: 'ai', label: 'ChatGPT & Gemini' },
+    { id: 'desktop', label: 'Desktop Apps' },
     { id: 'distractions', label: 'Distractions' },
     { id: 'shorts', label: 'Shorts' },
   ];
@@ -177,35 +194,50 @@ export function BrowserActivityTab({
 
   return (
     <div className="space-y-5">
-      {/* Header Status Strip */}
-      <div className="surface-card flex flex-col gap-2 rounded-2xl p-4 sm:flex-row sm:items-center sm:justify-between">
+      {/* Header Status Strip: Browser Extension + Ubuntu Desktop Agent */}
+      <div className="surface-card flex flex-col gap-3 rounded-2xl p-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-500/12 text-rose-500">
-            <Globe className="h-4.5 w-4.5" />
+            <Laptop className="h-4.5 w-4.5" />
           </div>
           <div className="min-w-0">
             <h2 className="text-sm font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              Full-Browser Study &amp; Accountability Log
+              Laptop Activity (Browser + Desktop Apps)
             </h2>
             <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              Tracks YouTube, IITM BS Portal, LeetCode, GitHub, AI tools, and distractions automatically via Extension v2.0.
+              Unified accountability feed for Browser Extension v2.1 (YouTube, IITM, LeetCode, GitHub, AI tools) and Ubuntu Desktop Agent (AntiGravity, VS Code, Terminal, PDFs).
             </p>
           </div>
         </div>
-        <div className="shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {data?.extConnected ? (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-3 py-1 text-[11px] font-semibold text-emerald-500">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
               {data.extLastConnectedAt
-                ? `Extension active ${formatRelativeTime(data.extLastConnectedAt)}`
-                : 'Extension paired'}
+                ? `Browser Ext: ${formatRelativeTime(data.extLastConnectedAt)}`
+                : 'Browser Ext: Paired'}
             </span>
           ) : (
             <span
               className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium"
               style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
             >
-              Extension not paired yet
+              Browser Ext: Not paired
+            </span>
+          )}
+          {data?.desktopConnected ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/35 bg-sky-500/12 px-3 py-1 text-[11px] font-semibold text-sky-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
+              {data.desktopLastConnectedAt
+                ? `Desktop Agent: ${formatRelativeTime(data.desktopLastConnectedAt)}`
+                : 'Desktop Agent: Active'}
+            </span>
+          ) : (
+            <span
+              className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium"
+              style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+            >
+              Desktop Agent: Not configured
             </span>
           )}
         </div>
@@ -282,7 +314,7 @@ export function BrowserActivityTab({
               Study vs. Distraction Split
             </h3>
             <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              Share of tracked browser &amp; YouTube time
+              Share of tracked Laptop activity (Browser + Desktop apps)
             </p>
           </div>
 
@@ -290,7 +322,7 @@ export function BrowserActivityTab({
             <div className="flex h-36 flex-col items-center justify-center text-center px-4">
               <Globe className="h-6 w-6 mb-2 opacity-40" style={{ color: 'var(--text-muted)' }} />
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                No browser activity recorded in this window yet.
+                No Laptop activity recorded in this window yet.
               </p>
             </div>
           ) : (
@@ -326,7 +358,7 @@ export function BrowserActivityTab({
           {topSites.length > 0 && (
             <div className="space-y-2 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
               <p className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
-                Top Sites
+                Top Sites &amp; Apps
               </p>
               <div className="space-y-1.5">
                 {topSites.slice(0, 5).map((site) => (
@@ -359,7 +391,7 @@ export function BrowserActivityTab({
         <div className="surface-card rounded-2xl p-5 space-y-4">
           <div>
             <h3 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              Daily Browser &amp; YouTube Trend
+              Daily Laptop Trend
             </h3>
             <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
               Stacked minutes: Study vs. Distractions vs. Shorts vs. Other
@@ -370,7 +402,7 @@ export function BrowserActivityTab({
             <div className="flex h-48 flex-col items-center justify-center text-center px-4">
               <Clock className="h-6 w-6 mb-2 opacity-40" style={{ color: 'var(--text-muted)' }} />
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                Daily stacked trend will appear once browsing activity syncs from Extension v2.0.
+                Daily stacked trend will appear once Laptop activity syncs from Extension v2.1 or Desktop Agent.
               </p>
             </div>
           ) : (
@@ -409,7 +441,7 @@ export function BrowserActivityTab({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                Browser &amp; YouTube Timeline
+                Laptop Timeline
               </h3>
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                 Showing {filteredLogs.length} of {logs.length} tracked item{logs.length === 1 ? '' : 's'}
@@ -445,12 +477,12 @@ export function BrowserActivityTab({
             <Globe className="mx-auto h-6 w-6 opacity-40" style={{ color: 'var(--text-muted)' }} />
             <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
               {logs.length === 0
-                ? 'No browser or YouTube.com activity logged yet'
+                ? 'No Laptop activity logged yet'
                 : 'No items match this filter in the selected date range'}
             </p>
             <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
               {logs.length === 0
-                ? 'Reload/pair the Chrome/Brave Companion Extension v2.0 from /monitor to stream activity live.'
+                ? 'Reload Browser Extension v2.1 or install desktop-agent/ from /monitor to stream activity live.'
                 : 'Select "All" above to see every tracked item.'}
             </p>
           </div>

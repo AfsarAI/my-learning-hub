@@ -58,7 +58,7 @@ async function render() {
     connectedView.classList.remove('hidden');
     const isIdle = data.idleState && data.idleState !== 'active';
     statusDot.classList.toggle('connected', !isIdle);
-    statePill.textContent = isIdle ? 'Idle' : 'Active';
+    statePill.textContent = isIdle ? 'Away' : 'Online';
     handleText.textContent = `@${data.connectedHandle}`;
     lastSyncText.textContent = formatRelTime(data.lastSyncedAt);
 

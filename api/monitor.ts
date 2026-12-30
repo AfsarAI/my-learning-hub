@@ -18,7 +18,9 @@ import {
   verifyGoogleBearer,
   verifyPin,
 } from './_lib/monitor/auth.js';
+import { classifyDesktopApp } from './_lib/monitor/desktopClassifier.js';
 import { fetchGitHubStats, fetchLeetCodeStats } from './_lib/monitor/externalPlatforms.js';
+import { computeEffectiveLiveStatus, getLastDeviceSeenIso } from './_lib/monitor/presence.js';
 import {
   isMonitorConfigured,
   SupabaseRequestError,
@@ -55,7 +57,6 @@ import {
 } from './_lib/monitor/validation.js';
 import { hasDisallowedExplicitOrigin, sendJsonError } from './_lib/security.js';
 
-const LIVE_STALE_MS = 90 * 1000; // 90s auto-stale safety so ghost LIVE badges never stick
 const AUTO_SYNC_STALE_MS = 15 * 60 * 1000; // 15m auto-sync threshold on profile open
 const VIEWER_SYNC_COOLDOWN_MS = 5 * 60 * 1000; // 5m viewer manual sync cooldown
 const OWNER_SYNC_COOLDOWN_MS = 2 * 60 * 1000; // 2m owner manual sync cooldown
@@ -85,16 +86,7 @@ function parseJsonBody(req: VercelRequest): Record<string, unknown> {
 }
 
 function getEffectiveLiveStatus(profile: MonitoredProfileRow): LiveStatus {
-  if (profile.live_status === 'offline' || profile.live_status === 'idle') {
-    return profile.live_status;
-  }
-  if (!profile.last_active_at) return 'offline';
-  const lastMs = Date.parse(profile.last_active_at);
-  if (Number.isNaN(lastMs) || Date.now() - lastMs > LIVE_STALE_MS) return 'offline';
-  if (profile.live_status === 'watching' && profile.currently_watching?.isPlaying === false) {
-    return 'paused';
-  }
-  return profile.live_status;
+  return computeEffectiveLiveStatus(profile);
 }
 
 function buildSafeCurrentlyWatching(
@@ -127,7 +119,11 @@ function buildSafeCurrentlyWatching(
       ? 'youtube_com'
       : cw.source === 'browser'
         ? 'browser'
-        : 'learning_hub';
+        : cw.source === 'desktop'
+          ? 'desktop'
+          : cw.source === 'mobile'
+            ? 'mobile'
+            : 'learning_hub';
   const classification =
     cw.classification === 'shorts' ||
     cw.classification === 'entertainment' ||
@@ -139,7 +135,21 @@ function buildSafeCurrentlyWatching(
         ? 'shorts'
         : 'study';
   const isShort = Boolean(cw.isShort || classification === 'shorts');
-  const sourceBucket = cw.sourceBucket ?? (source === 'learning_hub' ? 'hub' : source === 'youtube_com' ? (isShort ? 'yt_shorts' : classification === 'study' ? 'yt_study' : 'yt_entertainment') : 'other');
+  const sourceBucket =
+    cw.sourceBucket ??
+    (source === 'learning_hub'
+      ? 'hub'
+      : source === 'youtube_com'
+        ? isShort
+          ? 'yt_shorts'
+          : classification === 'study'
+            ? 'yt_study'
+            : 'yt_entertainment'
+        : source === 'desktop'
+          ? 'desktop_other'
+          : source === 'mobile'
+            ? 'mobile_other'
+            : 'other');
 
   if (!showTitles) {
     const maskedTitle =
@@ -147,9 +157,13 @@ function buildSafeCurrentlyWatching(
         ? isShort
           ? 'YouTube Short'
           : 'YouTube Video'
-        : source === 'browser'
-          ? cw.domain || 'Browser Activity'
-          : 'Study Session in Progress';
+        : source === 'desktop'
+          ? cw.contextMeta?.appName || 'Desktop App'
+          : source === 'mobile'
+            ? 'Mobile Study'
+            : source === 'browser'
+              ? cw.domain || 'Browser Activity'
+              : 'Study Session in Progress';
     return {
       source,
       sourceBucket,
@@ -237,6 +251,10 @@ function sanitizeOwnerProfile(profile: MonitoredProfileRow) {
     extTokenConfigured: Boolean(profile.ext_token_hash),
     extTokenPrefix: profile.ext_token_prefix ?? null,
     extLastConnectedAt: profile.ext_last_connected_at ?? null,
+    deviceOnlineAt: profile.device_online_at ?? null,
+    desktopLastConnectedAt: profile.desktop_last_connected_at ?? null,
+    activeDeviceSource: profile.active_device_source ?? null,
+    lastSeenAt: getLastDeviceSeenIso(profile),
     leetcodeUsername: profile.leetcode_username,
     githubUsername: profile.github_username,
     codolioUsername: profile.codolio_username,
@@ -308,7 +326,7 @@ async function listSharedWithMe(email: string, tzOffsetMinutes = -330) {
 
   const [profiles, recentLogs] = await Promise.all([
     supabaseRest<MonitoredProfileRow[]>(
-      `monitored_profiles?id=in.(${idList})&select=id,handle,display_name,avatar_url,live_status,currently_watching,daily_goal_minutes,current_streak,longest_streak,last_active_at,share_lecture_titles,leetcode_username,github_username`
+      `monitored_profiles?id=in.(${idList})&select=id,handle,display_name,avatar_url,live_status,currently_watching,daily_goal_minutes,current_streak,longest_streak,last_active_at,device_online_at,ext_last_connected_at,desktop_last_connected_at,active_device_source,share_lecture_titles,leetcode_username,github_username`
     ),
     supabaseRest<
       Array<{ profile_id: string; study_date: string; minutes_watched: number }>
@@ -446,6 +464,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
   const isExtAction =
     action === 'ext-heartbeat' ||
     action === 'ext-browser-heartbeat' ||
+    action === 'desktop-heartbeat' ||
     action === 'ext-verify';
 
   if (isExtAction && (method === 'OPTIONS' || isExtensionOrigin(req))) {
@@ -801,7 +820,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       // Guard against stale unmount/offline requests from a previously opened video or different source!
       const isDifferentSource =
         profile.currently_watching?.source === 'youtube_com' ||
-        profile.currently_watching?.source === 'browser';
+        profile.currently_watching?.source === 'browser' ||
+        profile.currently_watching?.source === 'desktop';
       if (
         (liveStatus === 'offline' || liveStatus === 'idle') &&
         ((body.ifVideoIdMatches === true &&
@@ -810,7 +830,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           profile.currently_watching.videoId !== videoId) ||
           isDifferentSource)
       ) {
-        // Still allow lecture_logs accumulation below without wiping active youtube.com live_status
+        // Still allow lecture_logs accumulation below without wiping active browser/desktop live_status
       } else {
         let currentlyWatching: CurrentlyWatchingPayload | null = null;
         if (
@@ -869,6 +889,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           currently_watching:
             liveStatus === 'watching' || liveStatus === 'paused' ? currentlyWatching : null,
           last_active_at: nowIso,
+          device_online_at: nowIso,
+          active_device_source: 'hub',
         };
         if (Number.isFinite(rawCurStreak) && rawCurStreak >= 0) {
           profilePatch.current_streak = Math.min(3650, Math.floor(rawCurStreak));
@@ -1423,7 +1445,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
           method: 'PATCH',
           prefer: 'return=minimal',
-          body: { ext_last_connected_at: nowIso },
+          body: { ext_last_connected_at: nowIso, device_online_at: nowIso },
         });
         res.status(200).json({ ok: true, skipped: true, serverNow: nowIso });
         return;
@@ -1484,7 +1506,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
           method: 'PATCH',
           prefer: 'return=minimal',
-          body: { ext_last_connected_at: nowIso },
+          body: { ext_last_connected_at: nowIso, device_online_at: nowIso },
         });
       } else {
         let currentlyWatching: CurrentlyWatchingPayload | null = null;
@@ -1536,7 +1558,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             live_status: liveStatus,
             currently_watching: currentlyWatching,
             last_active_at: nowIso,
+            device_online_at: nowIso,
             ext_last_connected_at: nowIso,
+            ...(liveStatus !== 'offline' ? { active_device_source: 'browser' } : {}),
           },
         });
       }
@@ -1641,26 +1665,43 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       }
 
       const nowIso = new Date().toISOString();
-      if (!profile.monitoring_enabled) {
+      const body = parseJsonBody(req);
+      const eventType = typeof body.eventType === 'string' ? body.eventType : 'page';
+
+      // Lightweight keep-alive ping (updates device reachability without logging URL or disturbing active Hub/Desktop card!)
+      if (!profile.monitoring_enabled || eventType === 'keep_alive') {
+        const currentStatus = computeEffectiveLiveStatus(profile);
+        const keepStatus: LiveStatus =
+          currentStatus === 'offline' ? 'online' : profile.live_status;
         await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
           method: 'PATCH',
           prefer: 'return=minimal',
-          body: { ext_last_connected_at: nowIso },
+          body: {
+            ext_last_connected_at: nowIso,
+            device_online_at: nowIso,
+            ...(currentStatus === 'offline' ? { live_status: keepStatus } : {}),
+          },
         });
-        res.status(200).json({ ok: true, skipped: true, serverNow: nowIso });
+        res.status(200).json({
+          ok: true,
+          skipped: !profile.monitoring_enabled,
+          keepAlive: eventType === 'keep_alive',
+          serverNow: nowIso,
+        });
         return;
       }
 
-      const body = parseJsonBody(req);
       const rawStatus = typeof body.liveStatus === 'string' ? body.liveStatus : 'active';
       const liveStatus: LiveStatus =
         rawStatus === 'offline'
           ? 'offline'
-          : rawStatus === 'idle'
-            ? 'idle'
-            : rawStatus === 'paused'
-              ? 'paused'
-              : 'watching';
+          : rawStatus === 'away' || rawStatus === 'idle'
+            ? 'away'
+            : rawStatus === 'online'
+              ? 'online'
+              : rawStatus === 'paused'
+                ? 'paused'
+                : 'watching';
 
       const rawUrl = typeof body.url === 'string' ? body.url : '';
       const rawTitle = sanitizeText(body.title, 200) ?? '';
@@ -1675,12 +1716,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         contextMeta: incomingMeta,
       });
 
-      // Server-side privacy/self-exclusion double check
+      // Server-side privacy/self-exclusion double check — still keep device_online_at fresh!
       if (cls.excluded) {
+        const curEff = computeEffectiveLiveStatus(profile);
         await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
           method: 'PATCH',
           prefer: 'return=minimal',
-          body: { ext_last_connected_at: nowIso },
+          body: {
+            ext_last_connected_at: nowIso,
+            device_online_at: nowIso,
+            ...(curEff === 'offline' ? { live_status: 'online' } : {}),
+          },
         });
         res.status(200).json({
           ok: true,
@@ -1693,8 +1739,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
       const currentSrc = profile.currently_watching?.source;
       const currentPageKey = profile.currently_watching?.pageKey;
+      const isIdleOrAway = liveStatus === 'away';
       const skipClear =
-        (liveStatus === 'offline' || liveStatus === 'idle') &&
+        (liveStatus === 'offline' || isIdleOrAway || liveStatus === 'online') &&
         (currentSrc !== 'browser' ||
           (body.ifPageKeyMatches === true &&
             Boolean(currentPageKey) &&
@@ -1704,10 +1751,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
           method: 'PATCH',
           prefer: 'return=minimal',
-          body: { ext_last_connected_at: nowIso },
+          body: {
+            ext_last_connected_at: nowIso,
+            device_online_at: nowIso,
+          },
         });
       } else {
-        let currentlyWatching: CurrentlyWatchingPayload | null = null;
+        let currentlyWatching: CurrentlyWatchingPayload | null = profile.currently_watching;
         if (liveStatus === 'watching' || liveStatus === 'paused') {
           const sessionStarted =
             typeof body.sessionStartedAt === 'string' && !Number.isNaN(Date.parse(body.sessionStartedAt))
@@ -1746,6 +1796,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             startedAt: sessionStarted,
             syncedAt: nowIso,
           };
+        } else if (liveStatus === 'offline' || liveStatus === 'online') {
+          currentlyWatching = null;
         }
 
         await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
@@ -1754,8 +1806,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           body: {
             live_status: liveStatus,
             currently_watching: currentlyWatching,
-            last_active_at: nowIso,
+            device_online_at: nowIso,
             ext_last_connected_at: nowIso,
+            ...(liveStatus === 'watching' || liveStatus === 'paused'
+              ? { last_active_at: nowIso, active_device_source: 'browser' }
+              : liveStatus === 'offline'
+                ? { last_active_at: nowIso }
+                : {}),
           },
         });
       }
@@ -1823,6 +1880,222 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         serverNow: nowIso,
         sourceBucket: cls.sourceBucket,
         classification: cls.classification,
+        pageKey: cls.pageKey,
+        title: cls.safeTitle,
+      });
+      return;
+    }
+
+    // ── POST ?action=desktop-heartbeat (Ubuntu Desktop Companion Agent) ──────
+    if (action === 'desktop-heartbeat') {
+      if (method !== 'POST') {
+        res.setHeader('Allow', 'POST');
+        sendJsonError(res, 405, 'METHOD_NOT_ALLOWED', 'Use POST for action=desktop-heartbeat.');
+        return;
+      }
+      const rawToken = extractExtensionToken(req);
+      if (!rawToken) {
+        sendJsonError(res, 401, 'INVALID_EXT_TOKEN', 'Valid sync token required.');
+        return;
+      }
+      const profile = await getProfileByExtensionToken(rawToken);
+      if (!profile) {
+        sendJsonError(res, 401, 'INVALID_EXT_TOKEN', 'Sync token is invalid or has been revoked.');
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const body = parseJsonBody(req);
+      const eventType = typeof body.eventType === 'string' ? body.eventType : 'window';
+      const rawStatus = typeof body.liveStatus === 'string' ? body.liveStatus : 'active';
+
+      if (!profile.monitoring_enabled) {
+        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: { desktop_last_connected_at: nowIso, device_online_at: nowIso },
+        });
+        res.status(200).json({ ok: true, skipped: true, serverNow: nowIso });
+        return;
+      }
+
+      if (eventType === 'offline' || rawStatus === 'offline') {
+        const isDesktopActive = profile.currently_watching?.source === 'desktop';
+        const extMs = profile.ext_last_connected_at ? Date.parse(profile.ext_last_connected_at) : 0;
+        const extRecentlyAlive = extMs > 0 && Date.now() - extMs <= 45_000;
+        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: {
+            desktop_last_connected_at: nowIso,
+            ...(isDesktopActive && !extRecentlyAlive
+              ? { live_status: 'offline', currently_watching: null, last_active_at: nowIso }
+              : {}),
+          },
+        });
+        res.status(200).json({ ok: true, offline: true, serverNow: nowIso });
+        return;
+      }
+
+      if (eventType === 'keep_alive' || eventType === 'away' || rawStatus === 'away' || rawStatus === 'idle') {
+        const isAway = eventType === 'away' || rawStatus === 'away' || rawStatus === 'idle';
+        const curEff = computeEffectiveLiveStatus(profile);
+        const curSource = profile.currently_watching?.source;
+        const canFlipAway = isAway && (curSource === 'desktop' || curEff === 'offline' || curEff === 'online');
+        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: {
+            desktop_last_connected_at: nowIso,
+            device_online_at: nowIso,
+            ...(canFlipAway
+              ? { live_status: 'away' }
+              : curEff === 'offline'
+                ? { live_status: 'online' }
+                : {}),
+          },
+        });
+        res.status(200).json({
+          ok: true,
+          keepAlive: true,
+          status: isAway ? 'away' : 'online',
+          serverNow: nowIso,
+        });
+        return;
+      }
+
+      const cls = classifyDesktopApp({
+        appClass: typeof body.appClass === 'string' ? body.appClass : null,
+        appName: typeof body.appName === 'string' ? body.appName : null,
+        windowTitle: typeof body.windowTitle === 'string' ? body.windowTitle : null,
+      });
+
+      if (cls.action === 'keep_alive' || cls.action === 'skip') {
+        const curEff = computeEffectiveLiveStatus(profile);
+        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: {
+            desktop_last_connected_at: nowIso,
+            device_online_at: nowIso,
+            ...(curEff === 'offline' ? { live_status: 'online' } : {}),
+          },
+        });
+        res.status(200).json({
+          ok: true,
+          arbitrated: cls.action,
+          reason: cls.reason,
+          serverNow: nowIso,
+        });
+        return;
+      }
+
+      const sessionStarted =
+        typeof body.sessionStartedAt === 'string' && !Number.isNaN(Date.parse(body.sessionStartedAt))
+          ? body.sessionStartedAt
+          : nowIso;
+      const currentlyWatching: CurrentlyWatchingPayload = {
+        source: 'desktop',
+        sourceBucket: cls.sourceBucket,
+        classification: cls.classification,
+        isShort: false,
+        youtubeCategoryName: null,
+        classificationReason: cls.contextMeta.section || cls.appLabel,
+        domain: cls.appKey,
+        pageKey: cls.pageKey,
+        contextMeta: cls.contextMeta,
+        url: null,
+        videoId: '',
+        title: cls.safeTitle,
+        channelName: cls.appLabel,
+        subjectName: cls.contextMeta.section || cls.appLabel,
+        playlistTitle: null,
+        thumbnailUrl: null,
+        positionSeconds: 0,
+        durationSeconds: null,
+        isPlaying: true,
+        playbackRate: 1,
+        sessionStartedAt: sessionStarted,
+        startedAt: sessionStarted,
+        syncedAt: nowIso,
+      };
+
+      await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: {
+          live_status: 'watching',
+          currently_watching: currentlyWatching,
+          active_device_source: 'desktop',
+          last_active_at: nowIso,
+          device_online_at: nowIso,
+          desktop_last_connected_at: nowIso,
+        },
+      });
+
+      const studyDate = isValidDateKey(body.studyDate)
+        ? body.studyDate
+        : getClientTodayKey(Number(body.tzOffset) || -330);
+      const rawSecDelta = Number(body.secondsDelta ?? 0);
+      const secondsDelta =
+        Number.isFinite(rawSecDelta) && rawSecDelta > 0
+          ? Math.min(1800, Math.round(rawSecDelta))
+          : 0;
+
+      const existingRows = await supabaseRest<BrowserActivityLogRow[]>(
+        `browser_activity_logs?profile_id=eq.${encodeURIComponent(profile.id)}&study_date=eq.${studyDate}&page_key=eq.${encodeURIComponent(cls.pageKey)}&select=id,seconds_watched,minutes_watched,context_meta&limit=1`
+      );
+      const existingLog = existingRows[0];
+
+      if (existingLog) {
+        const prevSecs = Math.max(existingLog.seconds_watched ?? 0, (existingLog.minutes_watched ?? 0) * 60);
+        const nextSecs = prevSecs + secondsDelta;
+        const nextMins = secondsToDisplayMinutes(nextSecs, existingLog.minutes_watched ?? 0);
+
+        await supabaseRest(`browser_activity_logs?id=eq.${encodeURIComponent(existingLog.id)}`, {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: {
+            domain: cls.appKey,
+            source_bucket: cls.sourceBucket,
+            classification: cls.classification,
+            title: cls.safeTitle,
+            url: null,
+            context_meta: { ...(existingLog.context_meta ?? {}), ...cls.contextMeta },
+            seconds_watched: nextSecs,
+            minutes_watched: nextMins,
+            last_watched_at: nowIso,
+          },
+        });
+      } else {
+        const nextMins = secondsToDisplayMinutes(secondsDelta, 0);
+        await supabaseRest('browser_activity_logs', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: {
+            profile_id: profile.id,
+            study_date: studyDate,
+            page_key: cls.pageKey,
+            domain: cls.appKey,
+            source_bucket: cls.sourceBucket,
+            classification: cls.classification,
+            title: cls.safeTitle,
+            url: null,
+            context_meta: cls.contextMeta,
+            seconds_watched: secondsDelta,
+            minutes_watched: nextMins,
+            started_at: nowIso,
+            last_watched_at: nowIso,
+          },
+        });
+      }
+
+      res.status(200).json({
+        ok: true,
+        serverNow: nowIso,
+        sourceBucket: cls.sourceBucket,
+        classification: cls.classification,
+        appLabel: cls.appLabel,
         pageKey: cls.pageKey,
         title: cls.safeTitle,
       });
@@ -2041,6 +2314,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         other_ai: 0,
         coding_other: 0,
         docs_research: 0,
+        desktop_ide: 0,
+        desktop_dev: 0,
+        desktop_docs: 0,
+        desktop_other: 0,
+        mobile_study: 0,
+        mobile_other: 0,
         distraction: 0,
         other: 0,
       };
@@ -2062,15 +2341,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         bToday.gemini +
         bToday.other_ai +
         bToday.coding_other +
-        bToday.docs_research;
+        bToday.docs_research +
+        bToday.desktop_ide +
+        bToday.desktop_dev +
+        bToday.desktop_docs +
+        bToday.mobile_study;
       const ytDistractionSecondsToday = ytEntertainmentSecondsToday + ytShortsSecondsToday;
+      const laptopStudySecondsToday =
+        browserStudyToday - bToday.mobile_study + ytStudySecondsToday;
       const backToday = todayActivity[0];
       const totalStudySecondsToday = Math.max(
         hubSecondsToday + ytStudySecondsToday + browserStudyToday,
         (backToday?.minutes_watched ?? 0) * 60
       );
       const totalTrackedSecondsToday =
-        totalStudySecondsToday + ytDistractionSecondsToday + bToday.distraction + bToday.other;
+        totalStudySecondsToday +
+        ytDistractionSecondsToday +
+        bToday.distraction +
+        bToday.desktop_other +
+        bToday.mobile_other +
+        bToday.other;
       const totalMinutesToday = secondsToDisplayMinutes(
         totalStudySecondsToday,
         Math.max(
@@ -2088,12 +2378,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         effectiveStatus,
         currentlyWatching: buildSafeCurrentlyWatching(profile, effectiveStatus, showTitles),
         lastActiveAt: profile.last_active_at,
+        deviceOnlineAt: profile.device_online_at ?? null,
         extLastConnectedAt: profile.ext_last_connected_at ?? null,
+        desktopLastConnectedAt: profile.desktop_last_connected_at ?? null,
+        activeDeviceSource: profile.active_device_source ?? null,
+        lastSeenAt: getLastDeviceSeenIso(profile),
         currentStreak: profile.current_streak,
         longestStreak: profile.longest_streak,
         totalSecondsToday: totalStudySecondsToday,
         totalStudySecondsToday,
         hubSecondsToday,
+        laptopStudySecondsToday,
+        mobileStudySecondsToday: bToday.mobile_study,
         ytStudySecondsToday,
         ytDistractionSecondsToday,
         ytShortsCountToday,
@@ -2108,11 +2404,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           otherAiSeconds: bToday.other_ai,
           codingOtherSeconds: bToday.coding_other,
           docsResearchSeconds: bToday.docs_research,
+          desktopIdeSeconds: bToday.desktop_ide,
+          desktopDevSeconds: bToday.desktop_dev,
+          desktopDocsSeconds: bToday.desktop_docs,
+          desktopOtherSeconds: bToday.desktop_other,
+          mobileStudySeconds: bToday.mobile_study,
+          mobileOtherSeconds: bToday.mobile_other,
           ytStudySeconds: ytStudySecondsToday,
           ytEntertainmentSeconds: ytEntertainmentSecondsToday,
           ytShortsSeconds: ytShortsSecondsToday,
           distractionSeconds: bToday.distraction,
-          otherSeconds: bToday.other,
+          otherSeconds: bToday.other + bToday.desktop_other + bToday.mobile_other,
           totalStudySeconds: totalStudySecondsToday,
           totalTrackedSeconds: totalTrackedSecondsToday,
         },
@@ -2249,8 +2551,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         lastWatchedAt: string;
       }> = [];
 
-      let rangeHubSeconds = 0;
-
       for (const row of allLogs) {
         const rowSecs = Math.max(row.seconds_watched ?? 0, (row.minutes_watched ?? 0) * 60);
         const rowMins = secondsToDisplayMinutes(rowSecs, row.minutes_watched ?? 0);
@@ -2268,7 +2568,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         lectureAggByDate.set(row.study_date, agg);
 
         if (row.study_date >= windowInfo.startDate && row.study_date <= windowInfo.endDate) {
-          rangeHubSeconds += rowSecs;
           const subj = row.subject_name?.trim() || 'General';
           const prevSubj = subjectMap.get(subj) ?? { minutes: 0, lectures: 0, completed: 0 };
           prevSubj.minutes += rowMins;
@@ -2327,7 +2626,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       interface UnifiedBrowserFeedItem {
         id: string;
         studyDate: string;
-        sourceKind: 'youtube_com' | 'browser';
+        sourceKind: 'youtube_com' | 'browser' | 'desktop' | 'mobile';
         sourceBucket: BrowserSourceBucket | 'yt_study' | 'yt_entertainment' | 'yt_shorts';
         classification: 'study' | 'entertainment' | 'shorts' | 'distraction' | 'other';
         domain: string;
@@ -2487,16 +2786,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
           const ctx = bRow.context_meta ?? {};
           const safeTitle = showTitles ? bRow.title : bRow.domain;
+          const rowSourceKind: UnifiedBrowserFeedItem['sourceKind'] = bRow.source_bucket.startsWith('desktop_')
+            ? 'desktop'
+            : bRow.source_bucket.startsWith('mobile_')
+              ? 'mobile'
+              : 'browser';
 
           unifiedBrowserLogs.push({
             id: `br:${bRow.id}`,
             studyDate: bRow.study_date,
-            sourceKind: 'browser',
+            sourceKind: rowSourceKind,
             sourceBucket: bRow.source_bucket,
             classification: bRow.classification,
             domain: bRow.domain,
             title: safeTitle,
-            channelOrMeta: showTitles ? (ctx.courseName || ctx.repo || bRow.domain) : bRow.domain,
+            channelOrMeta: showTitles
+              ? (ctx.appName || ctx.courseName || ctx.repo || bRow.domain)
+              : bRow.domain,
             thumbnailUrl: showTitles && ctx.thumbnailUrl ? ctx.thumbnailUrl : null,
             url: showTitles ? bRow.url : null,
             isShort: false,
@@ -2536,6 +2842,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         other_ai: 0,
         coding_other: 0,
         docs_research: 0,
+        desktop_ide: 0,
+        desktop_dev: 0,
+        desktop_docs: 0,
+        desktop_other: 0,
+        mobile_study: 0,
+        mobile_other: 0,
         yt_study: 0,
         yt_entertainment: 0,
         yt_shorts: 0,
@@ -2570,6 +2882,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           other_ai: Math.max(liveSB.other_ai ?? 0, permSB.other_ai ?? 0),
           coding_other: Math.max(liveSB.coding_other ?? 0, permSB.coding_other ?? 0),
           docs_research: Math.max(liveSB.docs_research ?? 0, permSB.docs_research ?? 0),
+          desktop_ide: Math.max(liveSB.desktop_ide ?? 0, permSB.desktop_ide ?? 0),
+          desktop_dev: Math.max(liveSB.desktop_dev ?? 0, permSB.desktop_dev ?? 0),
+          desktop_docs: Math.max(liveSB.desktop_docs ?? 0, permSB.desktop_docs ?? 0),
+          desktop_other: Math.max(liveSB.desktop_other ?? 0, permSB.desktop_other ?? 0),
+          mobile_study: Math.max(liveSB.mobile_study ?? 0, permSB.mobile_study ?? 0),
+          mobile_other: Math.max(liveSB.mobile_other ?? 0, permSB.mobile_other ?? 0),
           yt_study: Math.max(liveSB.yt_study ?? 0, permSB.yt_study ?? 0),
           yt_entertainment: Math.max(liveSB.yt_entertainment ?? 0, permSB.yt_entertainment ?? 0),
           yt_shorts: Math.max(liveSB.yt_shorts ?? 0, permSB.yt_shorts ?? 0),
@@ -2587,6 +2905,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           dayMergedSB.other_ai +
           dayMergedSB.coding_other +
           dayMergedSB.docs_research +
+          dayMergedSB.desktop_ide +
+          dayMergedSB.desktop_dev +
+          dayMergedSB.desktop_docs +
+          dayMergedSB.mobile_study +
           dayMergedSB.yt_study;
 
         const effectiveSeconds = Math.max(
@@ -2624,19 +2946,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             rangeSB[k] += dayMergedSB[k];
           }
           // Attribute any legacy Hub-only backfill surplus cleanly into `hub`
-          const sumKnownStudy =
-            dayMergedSB.hub +
-            dayMergedSB.iitm +
-            dayMergedSB.leetcode +
-            dayMergedSB.github +
-            dayMergedSB.chatgpt +
-            dayMergedSB.gemini +
-            dayMergedSB.other_ai +
-            dayMergedSB.coding_other +
-            dayMergedSB.docs_research +
-            dayMergedSB.yt_study;
-          if (effectiveSeconds > sumKnownStudy) {
-            rangeSB.hub += effectiveSeconds - sumKnownStudy;
+          if (effectiveSeconds > mergedStudySecs) {
+            rangeSB.hub += effectiveSeconds - mergedStudySecs;
           }
         }
       }
@@ -2706,11 +3017,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         rangeSB.other_ai +
         rangeSB.coding_other +
         rangeSB.docs_research +
+        rangeSB.desktop_ide +
+        rangeSB.desktop_dev +
+        rangeSB.desktop_docs +
         rangeSB.yt_study;
+      const totalOtherNonStudySeconds =
+        rangeSB.other + rangeSB.desktop_other + rangeSB.mobile_other;
       const totalDistractionAndSongsSeconds = rangeSB.yt_entertainment + rangeSB.distraction;
       const totalTrackedExtSeconds =
-        totalBrowserStudySeconds + totalDistractionAndSongsSeconds + rangeSB.yt_shorts + rangeSB.other;
-      const totalTrackedAllSeconds = rangeSB.hub + totalTrackedExtSeconds;
+        totalBrowserStudySeconds + totalDistractionAndSongsSeconds + rangeSB.yt_shorts + totalOtherNonStudySeconds;
+      const totalTrackedAllSeconds = rangeSB.hub + rangeSB.mobile_study + totalTrackedExtSeconds;
 
       const subjectBreakdown = Array.from(subjectMap.entries())
         .map(([subject, stats]) => ({
@@ -2762,6 +3078,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           currentStreak: profile.current_streak,
           longestStreak: profile.longest_streak,
           lastActiveAt: profile.last_active_at,
+          deviceOnlineAt: profile.device_online_at ?? null,
+          extLastConnectedAt: profile.ext_last_connected_at ?? null,
+          desktopLastConnectedAt: profile.desktop_last_connected_at ?? null,
+          activeDeviceSource: profile.active_device_source ?? null,
+          lastSeenAt: getLastDeviceSeenIso(profile),
           leetcodeUsername: profile.leetcode_username,
           githubUsername: profile.github_username,
           codolioUsername: profile.codolio_username,
@@ -2785,7 +3106,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           currentStreak: profile.current_streak,
           longestStreak: profile.longest_streak,
           studyBreakdown: {
-            hubSeconds: rangeHubSeconds,
+            hubSeconds: rangeSB.hub,
+            laptopStudySeconds: totalBrowserStudySeconds,
+            mobileStudySeconds: rangeSB.mobile_study,
             youtubeStudySeconds: ytStudySeconds,
             totalStudySeconds: rangeSeconds,
           },
@@ -2799,11 +3122,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             otherAiSeconds: rangeSB.other_ai,
             codingOtherSeconds: rangeSB.coding_other,
             docsResearchSeconds: rangeSB.docs_research,
+            desktopIdeSeconds: rangeSB.desktop_ide,
+            desktopDevSeconds: rangeSB.desktop_dev,
+            desktopDocsSeconds: rangeSB.desktop_docs,
+            desktopOtherSeconds: rangeSB.desktop_other,
+            mobileStudySeconds: rangeSB.mobile_study,
+            mobileOtherSeconds: rangeSB.mobile_other,
             ytStudySeconds: rangeSB.yt_study,
             ytEntertainmentSeconds: rangeSB.yt_entertainment,
             ytShortsSeconds: rangeSB.yt_shorts,
             distractionSeconds: rangeSB.distraction,
-            otherSeconds: rangeSB.other,
+            otherSeconds: totalOtherNonStudySeconds,
             totalStudySeconds: rangeSeconds,
             totalTrackedSeconds: totalTrackedAllSeconds,
           },
@@ -2815,13 +3144,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         browserActivity: {
           extConnected: Boolean(profile.ext_token_hash),
           extLastConnectedAt: profile.ext_last_connected_at ?? null,
+          desktopConnected: Boolean(profile.desktop_last_connected_at),
+          desktopLastConnectedAt: profile.desktop_last_connected_at ?? null,
           retentionDays: 30,
           summary: {
             totalSeconds: totalTrackedExtSeconds,
             studySeconds: totalBrowserStudySeconds,
             distractionSeconds: totalDistractionAndSongsSeconds,
             shortsSeconds: rangeSB.yt_shorts,
-            otherSeconds: rangeSB.other,
+            otherSeconds: totalOtherNonStudySeconds,
             totalItems: unifiedBrowserLogs.length,
             studyItems: ytStudyVideos + browserStudyItems,
             distractionItems: ytEntertainmentVideos + browserDistractionItems,

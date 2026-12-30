@@ -1,5 +1,17 @@
-export type LiveStatus = 'watching' | 'paused' | 'idle' | 'offline';
-export type WatchSource = 'learning_hub' | 'youtube_com' | 'browser';
+export type LiveStatus =
+  | 'online'
+  | 'active'
+  | 'watching'
+  | 'paused'
+  | 'away'
+  | 'idle'
+  | 'offline';
+export type WatchSource =
+  | 'learning_hub'
+  | 'youtube_com'
+  | 'browser'
+  | 'desktop'
+  | 'mobile';
 export type VideoClassification = 'study' | 'entertainment' | 'shorts';
 export type BrowserSourceBucket =
   | 'iitm'
@@ -10,16 +22,25 @@ export type BrowserSourceBucket =
   | 'other_ai'
   | 'coding_other'
   | 'docs_research'
+  | 'desktop_ide'
+  | 'desktop_dev'
+  | 'desktop_docs'
+  | 'desktop_other'
+  | 'mobile_study'
+  | 'mobile_other'
   | 'distraction'
   | 'other';
 export type MonitorRange = 'today' | 'yesterday' | '7d' | '30d' | 'date';
 
 export interface BrowserContextMeta {
-  activityType?: 'lecture' | 'assignment' | 'quiz' | 'problem' | 'repo' | 'page';
+  activityType?: 'lecture' | 'assignment' | 'quiz' | 'problem' | 'repo' | 'page' | 'app';
   courseName?: string | null;
   difficulty?: 'Easy' | 'Medium' | 'Hard' | null;
   repo?: string | null;
   section?: string | null;
+  appName?: string | null;
+  appClass?: string | null;
+  projectName?: string | null;
   videoId?: string | null;
   positionSeconds?: number | null;
   durationSeconds?: number | null;
@@ -38,6 +59,12 @@ export interface SourceBreakdownData {
   otherAiSeconds: number;
   codingOtherSeconds: number;
   docsResearchSeconds: number;
+  desktopIdeSeconds?: number;
+  desktopDevSeconds?: number;
+  desktopDocsSeconds?: number;
+  desktopOtherSeconds?: number;
+  mobileStudySeconds?: number;
+  mobileOtherSeconds?: number;
   ytStudySeconds: number;
   ytEntertainmentSeconds: number;
   ytShortsSeconds: number;
@@ -88,6 +115,10 @@ export interface MonitorOwnerProfile {
   extTokenConfigured?: boolean;
   extTokenPrefix?: string | null;
   extLastConnectedAt?: string | null;
+  deviceOnlineAt?: string | null;
+  desktopLastConnectedAt?: string | null;
+  activeDeviceSource?: 'hub' | 'browser' | 'desktop' | 'mobile' | null;
+  lastSeenAt?: string | null;
   leetcodeUsername: string | null;
   githubUsername: string | null;
   codolioUsername: string | null;
@@ -167,12 +198,18 @@ export interface MonitorLiveResponse {
   effectiveStatus: LiveStatus;
   currentlyWatching: CurrentlyWatchingInfo | null;
   lastActiveAt: string | null;
+  deviceOnlineAt?: string | null;
   extLastConnectedAt?: string | null;
+  desktopLastConnectedAt?: string | null;
+  activeDeviceSource?: 'hub' | 'browser' | 'desktop' | 'mobile' | null;
+  lastSeenAt?: string | null;
   currentStreak: number;
   longestStreak: number;
   totalSecondsToday: number;
   totalStudySecondsToday?: number;
   hubSecondsToday?: number;
+  laptopStudySecondsToday?: number;
+  mobileStudySecondsToday?: number;
   ytStudySecondsToday?: number;
   ytDistractionSecondsToday?: number;
   ytShortsCountToday?: number;
@@ -343,7 +380,7 @@ export interface YouTubeActivityData {
 export interface BrowserActivityLogView {
   id: string;
   studyDate: string;
-  sourceKind: 'youtube_com' | 'browser';
+  sourceKind: 'youtube_com' | 'browser' | 'desktop' | 'mobile';
   sourceBucket: BrowserSourceBucket | 'yt_study' | 'yt_entertainment' | 'yt_shorts';
   classification: 'study' | 'entertainment' | 'shorts' | 'distraction' | 'other';
   domain: string;
@@ -362,6 +399,8 @@ export interface BrowserActivityLogView {
 export interface BrowserActivityData {
   extConnected: boolean;
   extLastConnectedAt: string | null;
+  desktopConnected?: boolean;
+  desktopLastConnectedAt?: string | null;
   retentionDays: number;
   summary: {
     totalSeconds: number;
@@ -421,6 +460,11 @@ export interface MonitorViewResponse {
     currentStreak: number;
     longestStreak: number;
     lastActiveAt: string | null;
+    deviceOnlineAt?: string | null;
+    extLastConnectedAt?: string | null;
+    desktopLastConnectedAt?: string | null;
+    activeDeviceSource?: 'hub' | 'browser' | 'desktop' | 'mobile' | null;
+    lastSeenAt?: string | null;
     leetcodeUsername: string | null;
     githubUsername: string | null;
     codolioUsername: string | null;
@@ -445,6 +489,8 @@ export interface MonitorViewResponse {
     longestStreak: number;
     studyBreakdown?: {
       hubSeconds: number;
+      laptopStudySeconds?: number;
+      mobileStudySeconds?: number;
       youtubeStudySeconds: number;
       totalStudySeconds: number;
     };

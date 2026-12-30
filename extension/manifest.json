@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "My Learning Hub — Study & Browser Monitor",
-  "version": "2.0.0",
-  "description": "Always-on lightweight study & accountability monitor across YouTube.com, IITM BS Portal, LeetCode, GitHub, AI tools, and distraction sites.",
+  "version": "2.1.0",
+  "description": "Always-on lightweight study & accountability monitor across YouTube.com, IITM BS Portal, LeetCode, GitHub, AI tools, and distractions with honest online/away presence.",
   "permissions": ["storage", "tabs", "idle", "alarms"],
   "host_permissions": [
     "https://my-learning-hub-steel.vercel.app/*",

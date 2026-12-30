@@ -1,9 +1,10 @@
 'use strict';
 
 const DEFAULT_API_BASE = 'https://my-learning-hub-steel.vercel.app';
-const IDLE_THRESHOLD_SEC = 120; // 2 minutes with no activity & no playing video -> idle
+const IDLE_THRESHOLD_SEC = 120; // 2m without mouse/keyboard -> evaluate away (unless AI dictation/audio/video active!)
 const ALARM_NAME = 'mlh_browser_tick';
 const FLUSH_MIN_INTERVAL_MS = 18_000;
+const TAB_SWITCH_DEBOUNCE_MS = 150;
 
 const EXCLUDED_HOSTS = [
   'my-learning-hub-steel.vercel.app',
@@ -37,14 +38,25 @@ const EXCLUDED_PATTERNS = [
   /^(netbanking|banking|upi|payments)\./i,
 ];
 
-// Runtime tracking state (persisted lightly in chrome.storage.session when available)
+const AI_DICTATION_HOSTS = [
+  'gemini.google.com',
+  'chatgpt.com',
+  'chat.openai.com',
+  'claude.ai',
+  'perplexity.ai',
+  'notebooklm.google.com',
+];
+
+// Runtime tracking state
 const tabYtVideoMap = new Map();
 const tabContextMetaMap = new Map();
 const tabIitmVideoMap = new Map();
 
-let activeTabState = null; // { tabId, url, domain, title, sessionStartedAt, lastTickMs, lastFlushMs }
+let activeTabState = null; // { tabId, url, domain, title, audible, sessionStartedAt, lastTickMs, lastFlushMs }
 let currentIdleState = 'active';
 let windowFocused = true;
+let tabSyncTimer = null;
+let lastKeepAliveMs = 0;
 
 function getLocalDateKey(date = new Date()) {
   const y = date.getFullYear();
@@ -67,6 +79,11 @@ function isYouTubeVideoUrl(url) {
   } catch {
     return false;
   }
+}
+
+function isAiDictationDomain(domain) {
+  const h = String(domain || '').toLowerCase();
+  return AI_DICTATION_HOSTS.some((d) => h === d || h.endsWith(`.${d}`));
 }
 
 function isPrivacyBlocked(tab) {
@@ -140,6 +157,23 @@ async function postJson(action, payload) {
   }
 }
 
+async function sendKeepAlivePing() {
+  const now = Date.now();
+  if (now - lastKeepAliveMs < 20_000) return;
+  lastKeepAliveMs = now;
+  const res = await postJson('ext-browser-heartbeat', {
+    eventType: 'keep_alive',
+    liveStatus: currentIdleState === 'active' ? 'online' : 'away',
+  });
+  if (res.ok) {
+    await chrome.storage.local.set({
+      lastSyncedAt: new Date().toISOString(),
+      idleState: currentIdleState,
+      lastError: '',
+    });
+  }
+}
+
 async function sendYouTubeHeartbeat(payload, tabId) {
   if (tabId !== undefined && tabId >= 0) {
     if (payload.liveStatus === 'offline') {
@@ -156,6 +190,7 @@ async function sendYouTubeHeartbeat(payload, tabId) {
 
   const res = await postJson('ext-heartbeat', payload);
   if (res.ok) {
+    lastKeepAliveMs = Date.now();
     const cls = res.json.classification || (payload.isShort ? 'shorts' : 'entertainment');
     const bucket = cls === 'study' ? 'yt_study' : cls === 'shorts' ? 'yt_shorts' : 'yt_entertainment';
     await chrome.storage.local.set({
@@ -182,13 +217,23 @@ function isTabVideoPlaying(tabId) {
   return Boolean(iitm && iitm.isPlaying);
 }
 
+function shouldStayActiveWhileIdle(state) {
+  if (!state) return false;
+  // Voice dictation / reading AI responses on Gemini/ChatGPT OR audible tab OR embedded lecture playing
+  if (isTabVideoPlaying(state.tabId)) return true;
+  if (state.audible) return true;
+  if (windowFocused && isAiDictationDomain(state.domain) && currentIdleState === 'idle') return true;
+  return false;
+}
+
 async function flushBrowserState(state, statusOverride, includeDelta = true) {
   if (!state) return;
   const now = Date.now();
   const iitmVid = getIitmVideoMeta(state.tabId);
+  const keepActive = currentIdleState === 'active' || shouldStayActiveWhileIdle(state);
   const canCountTime =
     includeDelta &&
-    ((windowFocused && currentIdleState === 'active') || isTabVideoPlaying(state.tabId));
+    ((windowFocused && keepActive) || isTabVideoPlaying(state.tabId));
   const secondsDelta =
     canCountTime && state.lastTickMs
       ? Math.max(0, Math.min(45, Math.round((now - state.lastTickMs) / 1000)))
@@ -200,7 +245,15 @@ async function flushBrowserState(state, statusOverride, includeDelta = true) {
     ...(tabContextMetaMap.get(state.tabId) || {}),
     ...(iitmVid || {}),
   };
-  const liveStatus = statusOverride || (iitmVid ? (iitmVid.isPlaying ? 'watching' : 'paused') : 'active');
+  const liveStatus =
+    statusOverride ||
+    (iitmVid
+      ? iitmVid.isPlaying
+        ? 'watching'
+        : 'paused'
+      : keepActive
+        ? 'active'
+        : 'away');
 
   const res = await postJson('ext-browser-heartbeat', {
     liveStatus,
@@ -212,10 +265,11 @@ async function flushBrowserState(state, statusOverride, includeDelta = true) {
     tzOffset: new Date().getTimezoneOffset(),
     sessionStartedAt: state.sessionStartedAt,
     contextMeta: extraMeta,
-    ...(statusOverride === 'offline' || statusOverride === 'idle' ? { ifPageKeyMatches: true } : {}),
+    ...(statusOverride === 'offline' || statusOverride === 'away' ? { ifPageKeyMatches: true } : {}),
   });
 
   if (res.ok && !res.json.excluded && !res.json.skipped) {
+    lastKeepAliveMs = now;
     const bucket = res.json.sourceBucket || 'other';
     await chrome.storage.local.set({
       lastSyncedAt: new Date().toISOString(),
@@ -229,11 +283,23 @@ async function flushBrowserState(state, statusOverride, includeDelta = true) {
       idleState: currentIdleState,
       lastError: '',
     });
+  } else if (res.ok) {
+    lastKeepAliveMs = now;
   }
 }
 
-async function handleActiveTabChange(tab) {
-  if (!tab || isPrivacyBlocked(tab) || isYouTubeVideoUrl(tab.url || '')) {
+async function handleActiveTabChange(tab, opts = {}) {
+  if (!tab || isPrivacyBlocked(tab)) {
+    if (activeTabState) {
+      await flushBrowserState(activeTabState, 'offline', true);
+      activeTabState = null;
+    }
+    // Still report honest device presence on excluded tabs (e.g., Gmail / MLH) without logging any URL!
+    await sendKeepAlivePing();
+    return;
+  }
+
+  if (isYouTubeVideoUrl(tab.url || '')) {
     if (activeTabState) {
       await flushBrowserState(activeTabState, 'offline', true);
       activeTabState = null;
@@ -254,8 +320,17 @@ async function handleActiveTabChange(tab) {
     activeTabState.url === tab.url;
 
   if (samePage) {
+    let changed = false;
     if (tab.title && tab.title !== activeTabState.title) {
       activeTabState.title = tab.title;
+      changed = true;
+    }
+    if (typeof tab.audible === 'boolean' && tab.audible !== activeTabState.audible) {
+      activeTabState.audible = tab.audible;
+      changed = true;
+    }
+    if (changed || opts.forceFlush) {
+      await flushBrowserState(activeTabState, undefined, true);
     }
     return;
   }
@@ -269,23 +344,35 @@ async function handleActiveTabChange(tab) {
     url: tab.url,
     domain,
     title: tab.title || domain,
+    audible: Boolean(tab.audible),
     sessionStartedAt: new Date().toISOString(),
     lastTickMs: Date.now(),
     lastFlushMs: 0,
   };
 
-  if ((windowFocused && currentIdleState === 'active') || isTabVideoPlaying(tab.id)) {
-    await flushBrowserState(activeTabState, undefined, false);
+  // Immediate flush on every tab switch (even if idle on Gemini/ChatGPT)!
+  if ((windowFocused && (currentIdleState === 'active' || shouldStayActiveWhileIdle(activeTabState))) || isTabVideoPlaying(tab.id)) {
+    await flushBrowserState(activeTabState, 'active', false);
+  } else {
+    await flushBrowserState(activeTabState, 'away', false);
   }
 }
 
-async function syncCurrentActiveTab() {
+async function syncCurrentActiveTab(opts = {}) {
   try {
     const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    await handleActiveTabChange(tab);
+    await handleActiveTabChange(tab, opts);
   } catch {
-    // Ignore when no browser window is focused
+    await sendKeepAlivePing();
   }
+}
+
+function scheduleImmediateTabSync(opts = {}) {
+  if (tabSyncTimer) clearTimeout(tabSyncTimer);
+  tabSyncTimer = setTimeout(() => {
+    tabSyncTimer = null;
+    void syncCurrentActiveTab(opts);
+  }, TAB_SWITCH_DEBOUNCE_MS);
 }
 
 async function ensureAlarm() {
@@ -304,62 +391,88 @@ try {
 
 chrome.runtime.onInstalled.addListener(() => {
   void ensureAlarm();
-  void syncCurrentActiveTab();
+  void syncCurrentActiveTab({ forceFlush: true });
 });
 
 chrome.runtime.onStartup.addListener(() => {
   void ensureAlarm();
-  void syncCurrentActiveTab();
+  void syncCurrentActiveTab({ forceFlush: true });
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name !== ALARM_NAME) return;
   if (!activeTabState) {
     void syncCurrentActiveTab();
+    void sendKeepAlivePing();
     return;
   }
   const now = Date.now();
   if (now - activeTabState.lastFlushMs < FLUSH_MIN_INTERVAL_MS) return;
-  if ((windowFocused && currentIdleState === 'active') || isTabVideoPlaying(activeTabState.tabId)) {
+
+  if ((windowFocused && (currentIdleState === 'active' || shouldStayActiveWhileIdle(activeTabState))) || isTabVideoPlaying(activeTabState.tabId)) {
     void flushBrowserState(activeTabState, undefined, true);
+  } else {
+    // Keep device_online_at fresh with 'away' status (NEVER false 'offline' while browser is open!)
+    void flushBrowserState(activeTabState, 'away', false);
   }
 });
 
+// Immediate tab-switch sync (no waiting for chrome.alarms!)
 chrome.tabs.onActivated.addListener(() => {
-  void syncCurrentActiveTab();
+  scheduleImmediateTabSync({ forceFlush: true });
 });
 
 chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
   if (!tab.active) return;
-  if (changeInfo.url || changeInfo.status === 'complete' || changeInfo.title) {
-    void handleActiveTabChange(tab);
+  if (changeInfo.url || changeInfo.status === 'complete' || changeInfo.title || changeInfo.audible !== undefined) {
+    scheduleImmediateTabSync({ forceFlush: Boolean(changeInfo.url || changeInfo.audible !== undefined) });
   }
 });
 
 chrome.windows.onFocusChanged.addListener((windowId) => {
   windowFocused = windowId !== chrome.windows.WINDOW_ID_NONE;
   if (!windowFocused) {
+    // Browser unfocused (user may have switched to AntiGravity/VS Code/Terminal!)
+    // Send 'away' / keep-alive ONLY — never mark laptop offline!
     if (activeTabState && !isTabVideoPlaying(activeTabState.tabId)) {
-      void flushBrowserState(activeTabState, 'idle', true);
+      void flushBrowserState(activeTabState, 'away', true);
+    } else {
+      void sendKeepAlivePing();
     }
   } else {
-    void syncCurrentActiveTab();
+    scheduleImmediateTabSync({ forceFlush: true });
   }
 });
 
 chrome.idle.onStateChanged.addListener((nextState) => {
   currentIdleState = nextState;
   void chrome.storage.local.set({ idleState: nextState });
+
+  if (nextState === 'locked') {
+    // Screen explicitly locked -> stop counting seconds, keep device online as 'away'
+    if (activeTabState) {
+      void flushBrowserState(activeTabState, 'away', true);
+    } else {
+      void sendKeepAlivePing();
+    }
+    return;
+  }
+
   if (nextState !== 'active') {
-    if (activeTabState && !isTabVideoPlaying(activeTabState.tabId)) {
-      void flushBrowserState(activeTabState, 'idle', true);
+    // Fix Gemini/ChatGPT voice dictation false Offline bug!
+    if (activeTabState && shouldStayActiveWhileIdle(activeTabState)) {
+      void flushBrowserState(activeTabState, 'active', true);
+    } else if (activeTabState) {
+      void flushBrowserState(activeTabState, 'away', true);
+    } else {
+      void sendKeepAlivePing();
     }
   } else {
     if (activeTabState) {
       activeTabState.lastTickMs = Date.now();
       void flushBrowserState(activeTabState, 'active', false);
     } else {
-      void syncCurrentActiveTab();
+      scheduleImmediateTabSync({ forceFlush: true });
     }
   }
 });
@@ -451,7 +564,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           lastSyncedAt: new Date().toISOString(),
         });
         await ensureAlarm();
-        void syncCurrentActiveTab();
+        void syncCurrentActiveTab({ forceFlush: true });
         sendResponse({ ok: true, handle: json.handle, displayName: json.displayName });
       } catch {
         sendResponse({ ok: false, error: 'Unable to reach Study Monitor API.' });
@@ -489,3 +602,4 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 void ensureAlarm();
+void syncCurrentActiveTab();

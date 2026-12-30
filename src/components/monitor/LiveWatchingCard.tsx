@@ -4,13 +4,16 @@ import {
   Bot,
   Code2,
   ExternalLink,
+  FileText,
   Film,
   GitBranch,
   Globe,
   GraduationCap,
+  Monitor,
   Pause,
   Radio,
   Sparkles,
+  Terminal,
   Tv,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -33,6 +36,12 @@ const BUCKET_LABELS: Record<string, string> = {
   gemini: 'Gemini',
   other_ai: 'AI / Cloud Tool',
   docs_research: 'Docs & Research',
+  desktop_ide: 'Desktop IDE',
+  desktop_dev: 'Terminal & Dev',
+  desktop_docs: 'Docs & PDFs',
+  desktop_other: 'Desktop App',
+  mobile_study: 'Mobile Study',
+  mobile_other: 'Mobile App',
   yt_study: 'On YouTube.com',
   yt_entertainment: 'On YouTube.com',
   yt_shorts: 'On YouTube.com',
@@ -48,15 +57,32 @@ const DIFF_BADGE: Record<'Easy' | 'Medium' | 'Hard', string> = {
 
 export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCardProps) {
   const isBrowser = watching.source === 'browser';
+  const isDesktop = watching.source === 'desktop';
   const isYouTubeCom = watching.source === 'youtube_com';
   const isShort = Boolean(watching.isShort || watching.classification === 'shorts');
-  const sourceBucket = watching.sourceBucket || (isYouTubeCom ? (isShort ? 'yt_shorts' : watching.classification === 'study' ? 'yt_study' : 'yt_entertainment') : isBrowser ? 'other' : 'hub');
+  const sourceBucket =
+    watching.sourceBucket ||
+    (isYouTubeCom
+      ? isShort
+        ? 'yt_shorts'
+        : watching.classification === 'study'
+          ? 'yt_study'
+          : 'yt_entertainment'
+      : isDesktop
+        ? 'desktop_other'
+        : isBrowser
+          ? 'other'
+          : 'hub');
 
   const hasEmbeddedVideo = Boolean(watching.videoId);
-  const isVideoLike = !isBrowser || hasEmbeddedVideo;
+  const isVideoLike = (!isBrowser && !isDesktop) || hasEmbeddedVideo;
 
-  const isWatching = status === 'watching' && (!isVideoLike || watching.isPlaying !== false);
-  const isPaused = status === 'paused' || (isVideoLike && status === 'watching' && watching.isPlaying === false);
+  const isWatching =
+    (status === 'watching' || status === 'active') &&
+    (!isVideoLike || watching.isPlaying !== false);
+  const isPaused =
+    status === 'paused' ||
+    (isVideoLike && (status === 'watching' || status === 'active') && watching.isPlaying === false);
 
   const isDistraction =
     (isYouTubeCom && (watching.classification === 'entertainment' || watching.classification === 'shorts')) ||
@@ -135,13 +161,16 @@ export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCa
   const sessionElapsedSec = Math.max(0, Math.floor((nowMs - anchor.sessionStartMs) / 1000));
   const sessionElapsedMin = Math.max(1, Math.floor(sessionElapsedSec / 60));
 
-  const targetUrl = isBrowser
-    ? watching.url || (watching.domain ? `https://${watching.domain}` : null)
-    : watching.videoId
-      ? isShort
-        ? `https://www.youtube.com/shorts/${encodeURIComponent(watching.videoId)}`
-        : `https://www.youtube.com/watch?v=${encodeURIComponent(watching.videoId)}&t=${Math.floor(livePos)}s`
-      : watching.url || null;
+  const targetUrl =
+    isDesktop
+      ? null
+      : isBrowser
+        ? watching.url || (watching.domain ? `https://${watching.domain}` : null)
+        : watching.videoId
+          ? isShort
+            ? `https://www.youtube.com/shorts/${encodeURIComponent(watching.videoId)}`
+            : `https://www.youtube.com/watch?v=${encodeURIComponent(watching.videoId)}&t=${Math.floor(livePos)}s`
+          : watching.url || null;
 
   const thumbUrl =
     watching.thumbnailUrl ||
@@ -159,7 +188,10 @@ export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCa
 
   const renderPlatformIcon = () => {
     if (sourceBucket === 'iitm') return <GraduationCap className="h-7 w-7 text-indigo-400" />;
-    if (sourceBucket === 'leetcode' || sourceBucket === 'coding_other') return <Code2 className="h-7 w-7 text-emerald-400" />;
+    if (sourceBucket === 'leetcode' || sourceBucket === 'coding_other' || sourceBucket === 'desktop_ide') return <Code2 className="h-7 w-7 text-emerald-400" />;
+    if (sourceBucket === 'desktop_dev') return <Terminal className="h-7 w-7 text-sky-400" />;
+    if (sourceBucket === 'desktop_docs') return <FileText className="h-7 w-7 text-violet-400" />;
+    if (sourceBucket === 'desktop_other') return <Monitor className="h-7 w-7 text-zinc-300" />;
     if (sourceBucket === 'github') return <GitBranch className="h-7 w-7 text-zinc-200" />;
     if (sourceBucket === 'chatgpt') return <Bot className="h-7 w-7 text-teal-400" />;
     if (sourceBucket === 'gemini' || sourceBucket === 'other_ai') return <Sparkles className="h-7 w-7 text-sky-400" />;
@@ -263,7 +295,7 @@ export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCa
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-red-500/35 bg-red-500/12 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-red-500 dark:text-red-400 uppercase">
                     <span className="live-dot-blink h-2 w-2 rounded-full bg-red-500" />
                     <Radio className="h-3 w-3" />
-                    {isVideoLike ? 'Now Watching' : 'Active Now'}
+                    {isWatching ? (isVideoLike ? 'Now Watching' : 'Active Now') : isPaused ? 'Paused' : 'Away'}
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-amber-600 dark:text-amber-400 uppercase">
@@ -307,7 +339,9 @@ export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCa
                           }
                     }
                   >
-                    {BUCKET_LABELS[sourceBucket] || watching.domain || 'Browser'}
+                    {isDesktop
+                      ? `LIVE • ${watching.contextMeta?.appName || watching.channelName || BUCKET_LABELS[sourceBucket]}`
+                      : BUCKET_LABELS[sourceBucket] || watching.domain || 'Browser'}
                   </span>
                 )}
 
@@ -335,7 +369,7 @@ export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCa
                     {diff}
                   </span>
                 )}
-                {isBrowser && watching.contextMeta?.section && watching.contextMeta.section !== diff && (
+                {(isBrowser || isDesktop) && watching.contextMeta?.section && watching.contextMeta.section !== diff && (
                   <span
                     className="rounded-md border px-2 py-0.5 text-[10px] font-semibold"
                     style={{
@@ -387,7 +421,7 @@ export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCa
               )}
 
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                {watching.subjectName && !isBrowser && (
+                {watching.subjectName && !isBrowser && !isDesktop && (
                   <span
                     className="rounded-md border px-2 py-0.5 text-[11px] font-semibold"
                     style={{

@@ -840,10 +840,10 @@ export function MonitorHubPage() {
                   <Puzzle className="h-4 w-4 text-rose-500 shrink-0" />
                   <div>
                     <h2 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                      Browser &amp; YouTube Companion Extension (v2.0)
+                      Laptop &amp; Browser Monitor (Extension v2.1 + Ubuntu Desktop Agent)
                     </h2>
                     <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                      Always-on monitor for YouTube, IITM BS Portal (with lecture iframes), LeetCode, GitHub, ChatGPT, Gemini &amp; distractions.
+                      Always-on sync for YouTube, IITM Portal, LeetCode, GitHub, AI tools, and Ubuntu desktop apps (AntiGravity, VS Code, Terminal, PDFs) using the same token.
                     </p>
                   </div>
                 </div>
@@ -870,13 +870,21 @@ export function MonitorHubPage() {
                     style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span style={{ color: 'var(--text-muted)' }}>Connection Status</span>
+                      <span style={{ color: 'var(--text-muted)' }}>Browser Extension</span>
                       <span className="font-mono-stats font-semibold" style={{ color: 'var(--text-primary)' }}>
                         {profile.extTokenConfigured
                           ? profile.extLastConnectedAt
                             ? `Connected • ${formatRelativeTime(profile.extLastConnectedAt)}`
                             : 'Token ready • awaiting sync'
                           : 'Not connected yet'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span style={{ color: 'var(--text-muted)' }}>Ubuntu Desktop Agent</span>
+                      <span className="font-mono-stats font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {profile.desktopLastConnectedAt
+                          ? `Active • ${formatRelativeTime(profile.desktopLastConnectedAt)}`
+                          : 'Not configured yet'}
                       </span>
                     </div>
                     {profile.extTokenPrefix && (
@@ -941,11 +949,22 @@ export function MonitorHubPage() {
                   </div>
 
                   <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                    <strong>Upgrading from v1?</strong> Just click <strong>Reload (↻)</strong> in <code className="font-mono">brave://extensions</code> or <code className="font-mono">chrome://extensions</code> — your token stays connected!
+                    <strong>Upgrading to v2.1?</strong> Click <strong>Reload (↻)</strong> in <code className="font-mono">brave://extensions</code> or <code className="font-mono">chrome://extensions</code> — your existing <code className="font-mono">mlh_ext_...</code> token stays connected!
                   </p>
-                  <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                    Privacy: skips Incognito tabs, banking/UPI, Gmail, password managers, My Learning Hub itself, and chat prompt text.
-                  </p>
+                  <div
+                    className="rounded-xl border p-3 text-[11px] space-y-1.5"
+                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
+                  >
+                    <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      Ubuntu Desktop Agent (AntiGravity / VS Code / Terminal / PDFs)
+                    </p>
+                    <code className="block overflow-x-auto rounded-lg border px-2.5 py-1.5 font-mono text-[10.5px]" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                      cd desktop-agent &amp;&amp; chmod +x install.sh &amp;&amp; ./install.sh --token mlh_ext_...
+                    </code>
+                    <p style={{ color: 'var(--text-muted)' }}>
+                      Pure Python 3 stdlib (~10–20 MB RAM, <code className="font-mono">Nice=19</code>). Zero screenshots, zero keystrokes, skips password managers &amp; browsers (no double-counting).
+                    </p>
+                  </div>
                   <ol className="list-decimal space-y-1 pl-4 text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                     <li>
                       Open <code className="font-mono">chrome://extensions</code> or <code className="font-mono">brave://extensions</code> and enable <strong>Developer mode</strong>.
@@ -1025,13 +1044,21 @@ export function MonitorHubPage() {
                       <div className="flex items-center gap-2 text-xs">
                         <span
                           className={`h-2 w-2 shrink-0 rounded-full ${
-                            item.liveStatus === 'watching' ? 'bg-emerald-500' : 'bg-zinc-400'
+                            item.liveStatus === 'watching' || item.liveStatus === 'active' || item.liveStatus === 'online'
+                              ? 'bg-emerald-500'
+                              : item.liveStatus === 'away' || item.liveStatus === 'idle' || item.liveStatus === 'paused'
+                                ? 'bg-amber-500'
+                                : 'bg-zinc-400'
                           }`}
                         />
                         <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
-                          {item.liveStatus === 'watching' && item.currentlyWatchingTitle
-                            ? `Studying: ${item.currentlyWatchingTitle}`
-                            : 'Offline'}
+                          {(item.liveStatus === 'watching' || item.liveStatus === 'active') && item.currentlyWatchingTitle
+                            ? `Active: ${item.currentlyWatchingTitle}`
+                            : item.liveStatus === 'away' || item.liveStatus === 'idle'
+                              ? 'Online • Away'
+                              : item.liveStatus === 'online'
+                                ? 'Online'
+                                : 'Offline'}
                         </span>
                       </div>
 

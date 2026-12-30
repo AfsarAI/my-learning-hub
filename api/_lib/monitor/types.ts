@@ -1,6 +1,21 @@
-export type LiveStatus = 'watching' | 'paused' | 'idle' | 'offline';
-export type WatchSource = 'learning_hub' | 'youtube_com' | 'browser';
+export type LiveStatus =
+  | 'online'
+  | 'active'
+  | 'watching'
+  | 'paused'
+  | 'away'
+  | 'idle'
+  | 'offline';
+
+export type WatchSource =
+  | 'learning_hub'
+  | 'youtube_com'
+  | 'browser'
+  | 'desktop'
+  | 'mobile';
+
 export type VideoClassification = 'study' | 'entertainment' | 'shorts';
+
 export type BrowserSourceBucket =
   | 'iitm'
   | 'leetcode'
@@ -10,8 +25,15 @@ export type BrowserSourceBucket =
   | 'other_ai'
   | 'coding_other'
   | 'docs_research'
+  | 'desktop_ide'
+  | 'desktop_dev'
+  | 'desktop_docs'
+  | 'desktop_other'
+  | 'mobile_study'
+  | 'mobile_other'
   | 'distraction'
   | 'other';
+
 export type BrowserClassification = 'study' | 'distraction' | 'other';
 
 export interface SourceBreakdownSeconds {
@@ -24,6 +46,12 @@ export interface SourceBreakdownSeconds {
   other_ai?: number;
   coding_other?: number;
   docs_research?: number;
+  desktop_ide?: number;
+  desktop_dev?: number;
+  desktop_docs?: number;
+  desktop_other?: number;
+  mobile_study?: number;
+  mobile_other?: number;
   yt_study?: number;
   yt_entertainment?: number;
   yt_shorts?: number;
@@ -32,11 +60,14 @@ export interface SourceBreakdownSeconds {
 }
 
 export interface BrowserActivityContextMeta {
-  activityType?: 'lecture' | 'assignment' | 'quiz' | 'problem' | 'repo' | 'page';
+  activityType?: 'lecture' | 'assignment' | 'quiz' | 'problem' | 'repo' | 'page' | 'app';
   courseName?: string | null;
   difficulty?: 'Easy' | 'Medium' | 'Hard' | null;
   repo?: string | null;
   section?: string | null;
+  appName?: string | null;
+  appClass?: string | null;
+  projectName?: string | null;
   videoId?: string | null;
   positionSeconds?: number | null;
   durationSeconds?: number | null;
@@ -88,6 +119,9 @@ export interface MonitoredProfileRow {
   ext_token_hash: string | null;
   ext_token_prefix: string | null;
   ext_last_connected_at: string | null;
+  device_online_at: string | null;
+  desktop_last_connected_at: string | null;
+  active_device_source: 'hub' | 'browser' | 'desktop' | 'mobile' | null;
   leetcode_username: string | null;
   github_username: string | null;
   codolio_username: string | null;

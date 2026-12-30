@@ -20,6 +20,10 @@ const STUDY_KEYS: Array<keyof SourceBreakdownSeconds> = [
   'other_ai',
   'coding_other',
   'docs_research',
+  'desktop_ide',
+  'desktop_dev',
+  'desktop_docs',
+  'mobile_study',
   'yt_study',
 ];
 

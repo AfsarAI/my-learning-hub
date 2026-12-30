@@ -4,7 +4,6 @@ import {
   BookOpen,
   Calendar,
   CheckCircle2,
-  ClipboardList,
   Clock,
   Code2,
   ExternalLink,
@@ -12,8 +11,8 @@ import {
   EyeOff,
   Flame,
   GitBranch,
-  Globe,
   GraduationCap,
+  Laptop,
   Loader2,
   Lock,
   Moon,
@@ -47,6 +46,7 @@ import {
   MonitorApiError,
   syncExternalCodingStats,
   unlockMonitorProfile,
+  type LiveStatus,
   type MonitorRange,
   type MonitorViewResponse,
 } from '../services/monitorService';
@@ -63,7 +63,7 @@ function formatWatchDuration(seconds?: number, minutes?: number): string {
   return formatStudyMinutes(Math.round(s / 60));
 }
 
-type ReportTab = 'study' | 'youtube' | 'coding' | 'quizzes';
+type ReportTab = 'study' | 'laptop' | 'coding';
 
 const RANGE_OPTIONS: Array<{ id: MonitorRange; label: string }> = [
   { id: 'today', label: 'Today' },
@@ -164,7 +164,7 @@ export function PublicMonitorProfilePage() {
   const [syncWarnings, setSyncWarnings] = useState<string[]>([]);
   const autoSyncedHandleRef = useRef<string | null>(null);
   const lastLiveSigRef = useRef<string>('');
-  const liveStatusRef = useRef<'watching' | 'paused' | 'idle' | 'offline'>('offline');
+  const liveStatusRef = useRef<LiveStatus>('offline');
   const reportRef = useRef<MonitorViewResponse | null>(null);
   reportRef.current = report;
   if (report?.profile.liveStatus) {
@@ -246,11 +246,10 @@ export function PublicMonitorProfilePage() {
 
     const scheduleNext = () => {
       if (cancelled || document.visibilityState !== 'visible') return;
-      const isLiveOrPaused =
-        liveStatusRef.current === 'watching' || liveStatusRef.current === 'paused';
+      const isOnlineOrActive = liveStatusRef.current !== 'offline';
       timeoutId = window.setTimeout(() => {
         void pollOnce();
-      }, isLiveOrPaused ? 3_500 : 14_000);
+      }, isOnlineOrActive ? 2_800 : 5_000);
     };
 
     const pollOnce = async () => {
@@ -277,9 +276,25 @@ export function PublicMonitorProfilePage() {
               liveStatus: live.effectiveStatus,
               currentlyWatching: live.currentlyWatching,
               lastActiveAt: live.lastActiveAt,
+              deviceOnlineAt: live.deviceOnlineAt ?? prev.profile.deviceOnlineAt,
+              extLastConnectedAt: live.extLastConnectedAt ?? prev.profile.extLastConnectedAt,
+              desktopLastConnectedAt: live.desktopLastConnectedAt ?? prev.profile.desktopLastConnectedAt,
+              activeDeviceSource: live.activeDeviceSource ?? prev.profile.activeDeviceSource,
+              lastSeenAt: live.lastSeenAt ?? prev.profile.lastSeenAt,
               currentStreak: live.currentStreak,
               longestStreak: live.longestStreak,
             },
+            browserActivity: prev.browserActivity
+              ? {
+                  ...prev.browserActivity,
+                  extLastConnectedAt:
+                    live.extLastConnectedAt ?? prev.browserActivity.extLastConnectedAt,
+                  desktopConnected:
+                    Boolean(live.desktopLastConnectedAt) || prev.browserActivity.desktopConnected,
+                  desktopLastConnectedAt:
+                    live.desktopLastConnectedAt ?? prev.browserActivity.desktopLastConnectedAt,
+                }
+              : prev.browserActivity,
             kpis: {
               ...prev.kpis,
               todayMinutes: Math.max(prev.kpis.todayMinutes, live.totalMinutesToday),
@@ -291,7 +306,7 @@ export function PublicMonitorProfilePage() {
         });
 
         // Silently refresh full report when state changes meaningfully
-        const sig = `${live.currentlyWatching?.source ?? ''}|${live.currentlyWatching?.pageKey ?? live.currentlyWatching?.videoId ?? ''}|${live.lecturesCountToday}|${live.completedCountToday}|${Math.floor(live.totalSecondsToday / 15)}|${Math.floor((live.ytDistractionSecondsToday ?? 0) / 15)}|${Math.floor((live.browserDistractionSecondsToday ?? 0) / 15)}`;
+        const sig = `${live.effectiveStatus}|${live.currentlyWatching?.source ?? ''}|${live.currentlyWatching?.pageKey ?? live.currentlyWatching?.videoId ?? ''}|${live.lecturesCountToday}|${live.completedCountToday}|${Math.floor(live.totalSecondsToday / 15)}|${Math.floor((live.ytDistractionSecondsToday ?? 0) / 15)}|${Math.floor((live.browserDistractionSecondsToday ?? 0) / 15)}`;
         if (lastLiveSigRef.current && sig !== lastLiveSigRef.current) {
           void loadReport({ silent: true });
         }
@@ -722,28 +737,57 @@ export function PublicMonitorProfilePage() {
                       </p>
                     )}
 
-                    {/* Offline / Idle Status Pill (Live/Paused expands dedicated card below!) */}
+                    {/* Online / Away / Offline Status Pill (Live/Active/Paused expands dedicated card below!) */}
                     {!(
                       (report.profile.liveStatus === 'watching' ||
+                        report.profile.liveStatus === 'active' ||
                         report.profile.liveStatus === 'paused') &&
                       report.profile.currentlyWatching
-                    ) && (
-                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                        <span
-                          className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium"
-                          style={{
-                            borderColor: 'var(--border-subtle)',
-                            backgroundColor: 'var(--bg-canvas)',
-                            color: 'var(--text-secondary)',
-                          }}
-                        >
-                          <span className="h-2 w-2 shrink-0 rounded-full bg-zinc-400" />
-                          {report.profile.lastActiveAt
-                            ? `Offline • Last studied ${formatRelativeTime(report.profile.lastActiveAt)}`
-                            : 'Offline • No recent study activity yet'}
-                        </span>
-                      </div>
-                    )}
+                    ) && (() => {
+                      const ls = report.profile.liveStatus;
+                      const isAway = ls === 'away' || ls === 'idle';
+                      const isOnline = ls === 'online';
+                      const lastRef = report.profile.lastSeenAt || report.profile.lastActiveAt;
+                      return (
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          <span
+                            className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium ${
+                              isAway
+                                ? 'border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-300'
+                                : isOnline
+                                  ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
+                                  : ''
+                            }`}
+                            style={
+                              isAway || isOnline
+                                ? undefined
+                                : {
+                                    borderColor: 'var(--border-subtle)',
+                                    backgroundColor: 'var(--bg-canvas)',
+                                    color: 'var(--text-secondary)',
+                                  }
+                            }
+                          >
+                            <span
+                              className={`h-2 w-2 shrink-0 rounded-full ${
+                                isAway
+                                  ? 'bg-amber-500'
+                                  : isOnline
+                                    ? 'bg-emerald-500'
+                                    : 'bg-zinc-400'
+                              }`}
+                            />
+                            {isAway
+                              ? `Online • Away from keyboard (Idle)${report.profile.lastActiveAt ? ` • Active ${formatRelativeTime(report.profile.lastActiveAt)}` : ''}`
+                              : isOnline
+                                ? 'Online • Laptop active'
+                                : lastRef
+                                  ? `Offline • Last seen ${formatRelativeTime(lastRef)}`
+                                  : 'Offline • No recent activity yet'}
+                          </span>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -791,8 +835,9 @@ export function PublicMonitorProfilePage() {
                 )}
               </div>
 
-              {/* Dedicated Broadcast-Grade LIVE / PAUSED Now Watching Card */}
+              {/* Dedicated Broadcast-Grade LIVE / PAUSED / DESKTOP Card */}
               {(report.profile.liveStatus === 'watching' ||
+                report.profile.liveStatus === 'active' ||
                 report.profile.liveStatus === 'paused') &&
                 report.profile.currentlyWatching && (
                   <LiveWatchingCard
@@ -860,23 +905,26 @@ export function PublicMonitorProfilePage() {
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={activeTab === 'youtube'}
-                  onClick={() => setActiveTab('youtube')}
+                  aria-selected={activeTab === 'laptop'}
+                  onClick={() => setActiveTab('laptop')}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                    activeTab === 'youtube'
+                    activeTab === 'laptop'
                       ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
                       : 'hover:bg-black/5 dark:hover:bg-white/5'
                   }`}
-                  style={activeTab === 'youtube' ? undefined : { color: 'var(--text-secondary)' }}
+                  style={activeTab === 'laptop' ? undefined : { color: 'var(--text-secondary)' }}
                 >
-                  <Globe className="h-3.5 w-3.5" />
-                  Browser &amp; YouTube
-                  {(report.profile.liveStatus === 'watching' || report.profile.liveStatus === 'paused') &&
+                  <Laptop className="h-3.5 w-3.5" />
+                  Laptop
+                  {(report.profile.liveStatus === 'watching' ||
+                    report.profile.liveStatus === 'active' ||
+                    report.profile.liveStatus === 'paused') &&
                     (report.profile.currentlyWatching?.source === 'youtube_com' ||
-                      report.profile.currentlyWatching?.source === 'browser') && (
+                      report.profile.currentlyWatching?.source === 'browser' ||
+                      report.profile.currentlyWatching?.source === 'desktop') && (
                       <span
                         className="live-dot-blink h-1.5 w-1.5 rounded-full bg-red-500"
-                        aria-label="Live in browser"
+                        aria-label="Live on laptop"
                       />
                     )}
                 </button>
@@ -898,30 +946,9 @@ export function PublicMonitorProfilePage() {
                     Coding &amp; Dev
                   </button>
                 )}
-
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === 'quizzes'}
-                  onClick={() => setActiveTab('quizzes')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                    activeTab === 'quizzes'
-                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
-                      : 'hover:bg-black/5 dark:hover:bg-white/5'
-                  }`}
-                  style={activeTab === 'quizzes' ? undefined : { color: 'var(--text-secondary)' }}
-                >
-                  <ClipboardList className="h-3.5 w-3.5" />
-                  Quizzes
-                  {report.quizLogs.length > 0 && (
-                    <span className="font-mono-stats text-[10px] opacity-75">
-                      ({report.quizLogs.length})
-                    </span>
-                  )}
-                </button>
               </div>
 
-              {(activeTab === 'study' || activeTab === 'youtube') && (
+              {(activeTab === 'study' || activeTab === 'laptop') && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   {RANGE_OPTIONS.map((opt) => (
                     <button
@@ -972,8 +999,9 @@ export function PublicMonitorProfilePage() {
                       {formatWatchDuration(report.kpis.totalSeconds, report.kpis.totalMinutes)}
                     </p>
                     <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                      {report.kpis.studyBreakdown && report.kpis.studyBreakdown.youtubeStudySeconds > 0
-                        ? `${formatWatchDuration(report.kpis.studyBreakdown.hubSeconds)} Hub • ${formatWatchDuration(report.kpis.studyBreakdown.youtubeStudySeconds)} YT Study`
+                      {report.kpis.studyBreakdown &&
+                      (report.kpis.studyBreakdown.laptopStudySeconds ?? 0) > 0
+                        ? `Hub ${formatWatchDuration(report.kpis.studyBreakdown.hubSeconds)} + Laptop ${formatWatchDuration(report.kpis.studyBreakdown.laptopStudySeconds)}`
                         : report.window.startDate === report.window.endDate
                           ? report.window.startDate
                           : `${report.window.startDate} → ${report.window.endDate}`}
@@ -1140,14 +1168,31 @@ export function PublicMonitorProfilePage() {
                   </div>
                 </section>
 
-                {/* Time by Source (Explicit Per-Platform Study Breakdown) */}
+                {/* Time by Source (Master Sum Breakdown: Hub + Laptop Study = Total Study Time) */}
                 {report.kpis.sourceBreakdown && (() => {
                   const sb = report.kpis.sourceBreakdown;
+                  const desktopIdeDevSecs = (sb.desktopIdeSeconds ?? 0) + (sb.desktopDevSeconds ?? 0);
+                  const desktopDocsSecs = sb.desktopDocsSeconds ?? 0;
+                  const mobileStudySecs = sb.mobileStudySeconds ?? 0;
+                  const laptopStudySecs =
+                    sb.iitmSeconds +
+                    sb.leetcodeSeconds +
+                    sb.codingOtherSeconds +
+                    sb.githubSeconds +
+                    desktopIdeDevSecs +
+                    desktopDocsSecs +
+                    sb.chatgptSeconds +
+                    sb.geminiSeconds +
+                    sb.otherAiSeconds +
+                    sb.docsResearchSeconds +
+                    sb.ytStudySeconds;
                   const sources = [
                     { key: 'hub', label: 'My Learning Hub', secs: sb.hubSeconds, color: 'bg-rose-500', text: 'text-rose-500' },
                     { key: 'iitm', label: 'IITM BS Portal', secs: sb.iitmSeconds, color: 'bg-indigo-500', text: 'text-indigo-400' },
                     { key: 'leetcode', label: 'LeetCode & Coding', secs: sb.leetcodeSeconds + sb.codingOtherSeconds, color: 'bg-emerald-500', text: 'text-emerald-500' },
                     { key: 'github', label: 'GitHub', secs: sb.githubSeconds, color: 'bg-violet-500', text: 'text-violet-400' },
+                    { key: 'desktop_ide', label: 'IDE & Dev', secs: desktopIdeDevSecs, color: 'bg-blue-500', text: 'text-blue-400' },
+                    { key: 'desktop_docs', label: 'Docs & PDFs', secs: desktopDocsSecs, color: 'bg-fuchsia-500', text: 'text-fuchsia-400' },
                     { key: 'chatgpt', label: 'ChatGPT', secs: sb.chatgptSeconds, color: 'bg-teal-500', text: 'text-teal-400' },
                     { key: 'gemini', label: 'Gemini', secs: sb.geminiSeconds, color: 'bg-sky-500', text: 'text-sky-400' },
                     { key: 'other_ai', label: 'Other AI & Docs', secs: sb.otherAiSeconds + sb.docsResearchSeconds, color: 'bg-cyan-500', text: 'text-cyan-400' },
@@ -1157,7 +1202,7 @@ export function PublicMonitorProfilePage() {
                   const totalStudy = Math.max(1, sb.totalStudySeconds);
                   return (
                     <section className="surface-card rounded-2xl p-5 space-y-3.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
                         <div>
                           <h2 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
                             Time by Source (Study Breakdown)
@@ -1166,9 +1211,26 @@ export function PublicMonitorProfilePage() {
                             Per-platform productive study time counted toward your daily goal
                           </p>
                         </div>
-                        <span className="font-mono-stats text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                          {formatWatchDuration(sb.totalStudySeconds)} total study
-                        </span>
+                        <div
+                          className="font-mono-stats inline-flex flex-wrap items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-semibold"
+                          style={{
+                            borderColor: 'var(--border-subtle)',
+                            backgroundColor: 'var(--bg-canvas)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <span className="text-rose-500">Total ({formatWatchDuration(sb.totalStudySeconds)})</span>
+                          <span style={{ color: 'var(--text-muted)' }}>=</span>
+                          <span>Hub ({formatWatchDuration(sb.hubSeconds)})</span>
+                          <span style={{ color: 'var(--text-muted)' }}>+</span>
+                          <span className="text-emerald-500">Laptop ({formatWatchDuration(laptopStudySecs)})</span>
+                          {mobileStudySecs > 0 && (
+                            <>
+                              <span style={{ color: 'var(--text-muted)' }}>+</span>
+                              <span className="text-sky-400">Mobile ({formatWatchDuration(mobileStudySecs)})</span>
+                            </>
+                          )}
+                        </div>
                       </div>
 
                       {activeSources.length > 0 && (
@@ -1184,7 +1246,7 @@ export function PublicMonitorProfilePage() {
                         </div>
                       )}
 
-                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
                         {sources.map((s) => (
                           <div
                             key={s.key}
@@ -1205,7 +1267,7 @@ export function PublicMonitorProfilePage() {
                       </div>
 
                       <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        Songs, Shorts, and social/entertainment sites are tracked in the <strong>Browser &amp; YouTube</strong> tab and excluded from Study Hours.
+                        Songs, Shorts, social/entertainment sites, and uncategorized desktop apps are tracked in the <strong>Laptop</strong> tab and excluded from Study Hours.
                       </p>
                     </section>
                   );
@@ -1229,7 +1291,7 @@ export function PublicMonitorProfilePage() {
                   </div>
                   <StudyHeatmap data={studyHeatmapData} weeks={20} accent="study" unitLabel="m studied" />
                   <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    Includes My Learning Hub, IITM BS Portal, coding judges, GitHub, AI tools, docs/research, and YouTube Study. Entertainment, songs, Shorts, and distractions are excluded.
+                    Includes My Learning Hub, IITM BS Portal, coding judges, GitHub, Desktop IDEs/Terminal/PDFs, AI tools, docs/research, and YouTube Study. Entertainment, songs, Shorts, and distractions are excluded.
                   </p>
                 </section>
 
@@ -1345,8 +1407,8 @@ export function PublicMonitorProfilePage() {
               </div>
             )}
 
-            {/* BROWSER & YOUTUBE.COM ACCOUNTABILITY TAB */}
-            {activeTab === 'youtube' && (
+            {/* LAPTOP TAB (BROWSER + DESKTOP APPS) */}
+            {activeTab === 'laptop' && (
               <BrowserActivityTab
                 data={report.browserActivity}
                 shareLectureTitles={report.profile.shareLectureTitles}
@@ -1366,70 +1428,6 @@ export function PublicMonitorProfilePage() {
                 syncWarnings={syncWarnings}
                 onSync={() => void handleSyncCoding()}
               />
-            )}
-
-            {/* QUIZZES TAB (FUTURE-READY) */}
-            {activeTab === 'quizzes' && (
-              <section className="surface-card rounded-2xl overflow-hidden">
-                <div
-                  className="px-5 py-4 border-b"
-                  style={{ borderColor: 'var(--border-subtle)' }}
-                >
-                  <h2 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                    Quiz &amp; Assessment History
-                  </h2>
-                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                    Ready for future in-app or external quiz score tracking
-                  </p>
-                </div>
-
-                {report.quizLogs.length === 0 ? (
-                  <div className="px-5 py-16 text-center space-y-2">
-                    <ClipboardList className="mx-auto h-7 w-7 opacity-40" style={{ color: 'var(--text-muted)' }} />
-                    <p className="text-sm font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                      No quizzes logged yet
-                    </p>
-                    <p className="mx-auto max-w-sm text-xs" style={{ color: 'var(--text-muted)' }}>
-                      Quiz attempts, accuracy percentages, and subject assessments will appear here automatically once logged.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                    {report.quizLogs.map((q) => {
-                      const pct =
-                        q.score !== null && q.maxScore && q.maxScore > 0
-                          ? Math.round((q.score / q.maxScore) * 100)
-                          : null;
-                      return (
-                        <div
-                          key={q.id}
-                          className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-xs"
-                          style={{ borderColor: 'var(--border-subtle)' }}
-                        >
-                          <div className="min-w-0">
-                            <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                              {q.quizTitle}
-                            </p>
-                            <p className="mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                              {q.subjectName || 'General'} • {q.studyDate}
-                            </p>
-                          </div>
-                          <div className="font-mono-stats flex items-center gap-2">
-                            <span style={{ color: 'var(--text-primary)' }}>
-                              {q.score ?? '—'}{q.maxScore ? ` / ${q.maxScore}` : ''}
-                            </span>
-                            {pct !== null && (
-                              <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 font-semibold text-emerald-500">
-                                {pct}%
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
             )}
           </div>
         )}
