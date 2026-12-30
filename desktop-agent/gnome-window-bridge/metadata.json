@@ -3,5 +3,5 @@
   "name": "MLH Focus Bridge (Local D-Bus)",
   "description": "Exposes strictly the focused window wm_class and title over the local GNOME session bus for the My Learning Hub Ubuntu Desktop Agent. Zero network access, zero screenshots, zero keystrokes.",
   "shell-version": ["45", "46", "47", "48", "49", "50"],
-  "version": 1
+  "version": 2
 }

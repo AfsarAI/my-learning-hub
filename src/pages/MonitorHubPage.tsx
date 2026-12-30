@@ -840,7 +840,7 @@ export function MonitorHubPage() {
                   <Puzzle className="h-4 w-4 text-rose-500 shrink-0" />
                   <div>
                     <h2 className="text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                      Laptop &amp; Browser Monitor (Extension v2.1 + Ubuntu Desktop Agent)
+                      Laptop &amp; Browser Monitor (Extension v2.2 + Ubuntu Desktop Agent)
                     </h2>
                     <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                       Always-on sync for YouTube, IITM Portal, LeetCode, GitHub, AI tools, and Ubuntu desktop apps (AntiGravity, VS Code, Terminal, PDFs) using the same token.
@@ -949,7 +949,7 @@ export function MonitorHubPage() {
                   </div>
 
                   <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                    <strong>Upgrading to v2.1?</strong> Click <strong>Reload (↻)</strong> in <code className="font-mono">brave://extensions</code> or <code className="font-mono">chrome://extensions</code> — your existing <code className="font-mono">mlh_ext_...</code> token stays connected!
+                    <strong>Upgrading to v2.2?</strong> Click <strong>Reload (↻)</strong> in <code className="font-mono">brave://extensions</code> and <code className="font-mono">chrome://extensions</code> — your existing <code className="font-mono">mlh_ext_...</code> token stays connected!
                   </p>
                   <div
                     className="rounded-xl border p-3 text-[11px] space-y-1.5"

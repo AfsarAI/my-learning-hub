@@ -400,10 +400,28 @@ export function classifyBrowserSite(params: {
 
   // 2. LeetCode
   if (matchesDomainOrSub(host, 'leetcode.com')) {
-    const probMatch = pathname.match(/^\/problems\/([a-z0-9-]+)/i);
+    const probMatch = pathname.match(/^\/problems\/([a-z0-9-]+)(?:\/([a-z0-9-]+))?/i);
     const contestMatch = pathname.match(/^\/contest\/([a-z0-9-]+)/i);
     if (probMatch) {
       const slug = probMatch[1].toLowerCase();
+      const subSeg = (probMatch[2] || '').toLowerCase();
+      const sectionFromPath =
+        subSeg === 'editorial'
+          ? 'Editorial'
+          : subSeg === 'solutions' || subSeg === 'solution'
+            ? 'Solutions'
+            : subSeg === 'submissions'
+              ? 'Submissions'
+              : subSeg === 'description'
+                ? 'Description'
+                : subSeg === 'discuss'
+                  ? 'Discuss'
+                  : null;
+      const fallbackTitle = slug
+        .split('-')
+        .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
+        .join(' ');
+      const cleanedTitle = rawTitle.replace(/\s*-\s*LeetCode$/i, '').trim() || fallbackTitle;
       return {
         excluded: false,
         domain: 'leetcode.com',
@@ -411,11 +429,11 @@ export function classifyBrowserSite(params: {
         classification: 'study',
         pageKey: shortenKey(`leetcode:${slug}`),
         sanitizedUrl: `https://leetcode.com/problems/${slug}/`,
-        safeTitle: rawTitle.replace(/\s*-\s*LeetCode$/i, '').trim() || slug,
+        safeTitle: cleanedTitle,
         contextMeta: {
           ...meta,
           activityType: 'problem',
-          section: meta.difficulty || 'Problem',
+          section: meta.section || sectionFromPath || meta.difficulty || 'Description',
         },
       };
     }
@@ -473,7 +491,7 @@ export function classifyBrowserSite(params: {
       classification: 'study',
       pageKey: 'domain:chatgpt.com',
       sanitizedUrl: 'https://chatgpt.com',
-      safeTitle: 'ChatGPT',
+      safeTitle: 'Working on ChatGPT',
       contextMeta: { activityType: 'page', section: 'AI Assistant' },
     };
   }
@@ -487,7 +505,7 @@ export function classifyBrowserSite(params: {
       classification: 'study',
       pageKey: 'domain:gemini.google.com',
       sanitizedUrl: 'https://gemini.google.com',
-      safeTitle: 'Gemini',
+      safeTitle: 'Working on Gemini',
       contextMeta: { activityType: 'page', section: 'AI Assistant' },
     };
   }

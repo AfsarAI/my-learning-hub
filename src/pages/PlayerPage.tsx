@@ -794,6 +794,9 @@ export function PlayerPage() {
             ...(opts.explicitCompleted ? { explicitCompleted: true } : {}),
             currentStreak: streakStats.currentStreak,
             longestStreak: streakStats.longestStreak,
+            clientId: 'hub',
+            windowFocused: document.visibilityState === 'visible' && document.hasFocus(),
+            seq: Date.now(),
           },
           { keepalive: opts.keepalive, signal }
         ).catch(() => {});

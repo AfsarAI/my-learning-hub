@@ -20,7 +20,16 @@ import {
 } from './_lib/monitor/auth.js';
 import { classifyDesktopApp } from './_lib/monitor/desktopClassifier.js';
 import { fetchGitHubStats, fetchLeetCodeStats } from './_lib/monitor/externalPlatforms.js';
-import { computeEffectiveLiveStatus, getLastDeviceSeenIso } from './_lib/monitor/presence.js';
+import {
+  computeEffectiveLiveStatus,
+  getLastDeviceSeenIso,
+  normalizeBrowserKey,
+  pruneStaleSessions,
+  resolveVisibleSessions,
+  sanitizeOsVisibleWindows,
+  sanitizeWindowBounds,
+  upsertActiveSession,
+} from './_lib/monitor/presence.js';
 import {
   isMonitorConfigured,
   SupabaseRequestError,
@@ -28,6 +37,7 @@ import {
 } from './_lib/monitor/supabase.js';
 import { classifyBrowserSite } from './_lib/monitor/siteClassifier.js';
 import type {
+  ActiveSessionEntry,
   AuthorizedViewerRow,
   BrowserActivityContextMeta,
   BrowserActivityLogRow,
@@ -89,15 +99,12 @@ function getEffectiveLiveStatus(profile: MonitoredProfileRow): LiveStatus {
   return computeEffectiveLiveStatus(profile);
 }
 
-function buildSafeCurrentlyWatching(
-  profile: MonitoredProfileRow,
+function sanitizeSingleSessionPayload(
+  cw: CurrentlyWatchingPayload,
   effectiveStatus: LiveStatus,
+  fallbackIso: string,
   showTitles: boolean
-): CurrentlyWatchingPayload | null {
-  const cw = profile.currently_watching;
-  if ((effectiveStatus !== 'watching' && effectiveStatus !== 'paused') || !cw) {
-    return null;
-  }
+): CurrentlyWatchingPayload {
   const positionSeconds =
     typeof cw.positionSeconds === 'number' && Number.isFinite(cw.positionSeconds) && cw.positionSeconds >= 0
       ? cw.positionSeconds
@@ -110,9 +117,10 @@ function buildSafeCurrentlyWatching(
     typeof cw.playbackRate === 'number' && Number.isFinite(cw.playbackRate) && cw.playbackRate >= 0.25 && cw.playbackRate <= 4
       ? cw.playbackRate
       : 1;
-  const isPlaying = effectiveStatus === 'watching' && cw.isPlaying !== false;
-  const sessionStartedAt = cw.sessionStartedAt || cw.startedAt || profile.last_active_at || new Date().toISOString();
-  const syncedAt = cw.syncedAt || profile.last_active_at || new Date().toISOString();
+  const itemStatus = cw.sessionStatus ?? effectiveStatus;
+  const isPlaying = itemStatus === 'watching' && cw.isPlaying !== false;
+  const sessionStartedAt = cw.sessionStartedAt || cw.startedAt || fallbackIso;
+  const syncedAt = cw.syncedAt || fallbackIso;
 
   const source =
     cw.source === 'youtube_com'
@@ -162,7 +170,11 @@ function buildSafeCurrentlyWatching(
           : source === 'mobile'
             ? 'Mobile Study'
             : source === 'browser'
-              ? cw.domain || 'Browser Activity'
+              ? cw.sourceBucket === 'gemini'
+                ? 'Working on Gemini'
+                : cw.sourceBucket === 'chatgpt'
+                  ? 'Working on ChatGPT'
+                  : cw.domain || 'Browser Activity'
               : 'Study Session in Progress';
     return {
       source,
@@ -178,6 +190,7 @@ function buildSafeCurrentlyWatching(
             activityType: cw.contextMeta.activityType,
             difficulty: cw.contextMeta.difficulty,
             section: cw.contextMeta.section,
+            appName: cw.contextMeta.appName,
             positionSeconds: cw.contextMeta.positionSeconds,
             durationSeconds: cw.contextMeta.durationSeconds,
             isPlaying: cw.contextMeta.isPlaying,
@@ -198,6 +211,13 @@ function buildSafeCurrentlyWatching(
       sessionStartedAt,
       startedAt: sessionStartedAt,
       syncedAt,
+      clientId: cw.clientId ?? null,
+      browserName: cw.browserName ?? null,
+      browserKey: cw.browserKey ?? null,
+      isFocused: cw.isFocused,
+      isSideBySide: cw.isSideBySide,
+      isBackgroundMedia: cw.isBackgroundMedia,
+      sessionStatus: itemStatus,
     };
   }
 
@@ -227,7 +247,72 @@ function buildSafeCurrentlyWatching(
     sessionStartedAt,
     startedAt: sessionStartedAt,
     syncedAt,
+    clientId: cw.clientId ?? null,
+    browserName: cw.browserName ?? null,
+    browserKey: cw.browserKey ?? null,
+    isFocused: cw.isFocused,
+    isSideBySide: cw.isSideBySide,
+    isBackgroundMedia: cw.isBackgroundMedia,
+    sessionStatus: itemStatus,
   };
+}
+
+function buildResolvedLiveView(
+  profile: MonitoredProfileRow,
+  showTitles: boolean
+): {
+  effectiveStatus: LiveStatus;
+  currentlyWatching: CurrentlyWatchingPayload | null;
+  visibleSessions: CurrentlyWatchingPayload[];
+  backgroundMedia: CurrentlyWatchingPayload[];
+} {
+  const effectiveStatus = getEffectiveLiveStatus(profile);
+  const fallbackIso = profile.last_active_at || new Date().toISOString();
+  const resolved = resolveVisibleSessions(profile.active_sessions);
+
+  if (resolved.visibleSessions.length > 0) {
+    const visibleSessions = resolved.visibleSessions.map((s) =>
+      sanitizeSingleSessionPayload(s, effectiveStatus, fallbackIso, showTitles)
+    );
+    const backgroundMedia = resolved.backgroundMedia.map((s) =>
+      sanitizeSingleSessionPayload(s, s.sessionStatus ?? 'watching', fallbackIso, showTitles)
+    );
+    return {
+      effectiveStatus,
+      currentlyWatching: visibleSessions[0] ?? null,
+      visibleSessions,
+      backgroundMedia,
+    };
+  }
+
+  // Backward-compatible single currently_watching fallback (when active_sessions empty)
+  const legacy =
+    (effectiveStatus === 'watching' || effectiveStatus === 'paused') && profile.currently_watching
+      ? sanitizeSingleSessionPayload(profile.currently_watching, effectiveStatus, fallbackIso, showTitles)
+      : null;
+  return {
+    effectiveStatus,
+    currentlyWatching: legacy,
+    visibleSessions: legacy ? [legacy] : [],
+    backgroundMedia: [],
+  };
+}
+
+function buildSafeCurrentlyWatching(
+  profile: MonitoredProfileRow,
+  effectiveStatus: LiveStatus,
+  showTitles: boolean
+): CurrentlyWatchingPayload | null {
+  const cw = profile.currently_watching;
+  if ((effectiveStatus !== 'watching' && effectiveStatus !== 'paused') || !cw) {
+    return null;
+  }
+  return sanitizeSingleSessionPayload(
+    cw,
+    effectiveStatus,
+    profile.last_active_at || new Date().toISOString(),
+    showTitles
+  );
 }
 
 function secondsToDisplayMinutes(seconds: number, existingMinutes = 0): number {
@@ -883,14 +968,50 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
         const rawCurStreak = Number(body.currentStreak);
         const rawMaxStreak = Number(body.longestStreak);
+        const hubWindowFocused = body.windowFocused === true;
+        const hubSeq = Number.isFinite(Number(body.seq)) ? Number(body.seq) : Date.now();
+        const prevMap = pruneStaleSessions(profile.active_sessions);
+        const prevHub = prevMap.hub;
 
+        let nextMap = prevMap;
+        if (liveStatus === 'watching' || liveStatus === 'paused') {
+          if (currentlyWatching) {
+            const hubEntry: ActiveSessionEntry = {
+              sessionKey: 'hub',
+              clientId: 'hub',
+              source: 'learning_hub',
+              browserName: 'My Learning Hub',
+              browserKey: null,
+              status: liveStatus,
+              windowFocused: hubWindowFocused,
+              isBackgroundMedia: !hubWindowFocused && currentlyWatching.isPlaying,
+              seq: hubSeq,
+              lastFocusedAt: hubWindowFocused ? nowIso : prevHub?.lastFocusedAt ?? null,
+              updatedAt: nowIso,
+              payload: {
+                ...currentlyWatching,
+                clientId: 'hub',
+                browserName: 'My Learning Hub',
+              },
+            };
+            nextMap = upsertActiveSession(prevMap, hubEntry).map;
+          }
+        } else if (liveStatus === 'offline') {
+          delete nextMap.hub;
+        }
+
+        const resolvedHub = resolveVisibleSessions(nextMap);
         const profilePatch: Record<string, unknown> = {
-          live_status: liveStatus,
-          currently_watching:
-            liveStatus === 'watching' || liveStatus === 'paused' ? currentlyWatching : null,
+          active_sessions: nextMap,
+          live_status: resolvedHub.primarySession ? resolvedHub.effectiveStatus : liveStatus,
+          currently_watching: resolvedHub.visibleSessions[0] ?? null,
           last_active_at: nowIso,
           device_online_at: nowIso,
-          active_device_source: 'hub',
+          active_device_source: resolvedHub.primarySession?.source === 'desktop'
+            ? 'desktop'
+            : resolvedHub.primarySession?.source === 'browser' || resolvedHub.primarySession?.source === 'youtube_com'
+              ? 'browser'
+              : 'hub',
         };
         if (Number.isFinite(rawCurStreak) && rawCurStreak >= 0) {
           profilePatch.current_streak = Math.min(3650, Math.floor(rawCurStreak));
@@ -1493,77 +1614,108 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         ? `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`
         : null;
 
-      // Guard against stale offline events wiping an active My Learning Hub lecture or newer YouTube video!
-      const currentSrc = profile.currently_watching?.source;
-      const currentVid = profile.currently_watching?.videoId;
-      const isSameSource = currentSrc === 'youtube_com';
-      const skipOfflineClear =
-        liveStatus === 'offline' &&
-        (!isSameSource ||
-          (body.ifVideoIdMatches === true && Boolean(videoId) && Boolean(currentVid) && currentVid !== videoId));
+      // Multi-client session isolation for direct youtube.com (distinct clientId per browser!)
+      const clientId = sanitizeText(body.clientId, 64) || 'legacy-yt';
+      const sessionKey = `ext:${clientId}`;
+      const browserName = sanitizeText(body.browserName, 40) || 'Browser';
+      const browserKey = normalizeBrowserKey(typeof body.browserKey === 'string' ? body.browserKey : browserName);
+      const windowFocused = body.windowFocused === true;
+      const isBackgroundMedia = Boolean(body.isBackgroundMedia === true || (!windowFocused && liveStatus === 'watching'));
+      const windowBounds = sanitizeWindowBounds(body.windowBounds);
+      const seq = Number.isFinite(Number(body.seq)) ? Number(body.seq) : Date.now();
 
-      if (skipOfflineClear) {
-        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
-          method: 'PATCH',
-          prefer: 'return=minimal',
-          body: { ext_last_connected_at: nowIso, device_online_at: nowIso },
-        });
-      } else {
-        let currentlyWatching: CurrentlyWatchingPayload | null = null;
-        if ((liveStatus === 'watching' || liveStatus === 'paused') && videoId) {
-          const rawPos = Number(body.positionSeconds ?? 0);
-          const rawDur = Number(body.durationSeconds);
-          const rawRate = Number(body.playbackRate ?? 1);
-          const sessionStarted =
-            typeof body.sessionStartedAt === 'string' && !Number.isNaN(Date.parse(body.sessionStartedAt))
-              ? body.sessionStartedAt
-              : nowIso;
+      const prevSessions = pruneStaleSessions(profile.active_sessions);
+      const prevExt = prevSessions[sessionKey];
+      let nextSessions = prevSessions;
 
-          currentlyWatching = {
-            source: 'youtube_com',
-            sourceBucket:
-              effectiveClassification === 'study'
-                ? 'yt_study'
-                : effectiveClassification === 'shorts' || isShort
-                  ? 'yt_shorts'
-                  : 'yt_entertainment',
-            classification: effectiveClassification,
-            isShort,
-            youtubeCategoryName: effectiveCategoryName,
-            classificationReason: effectiveReason,
-            url: safeUrl,
-            videoId,
-            title: effectiveTitle,
-            channelName: effectiveChannel,
-            subjectName: effectiveCategoryName || (isShort ? 'Shorts' : 'YouTube'),
-            playlistTitle: null,
-            thumbnailUrl: thumbFallback,
-            positionSeconds:
-              Number.isFinite(rawPos) && rawPos >= 0 ? Math.min(86_400, Math.round(rawPos * 10) / 10) : 0,
-            durationSeconds:
-              Number.isFinite(rawDur) && rawDur > 0 ? Math.min(86_400, Math.round(rawDur)) : null,
-            isPlaying: liveStatus === 'watching' && body.isPlaying !== false,
-            playbackRate:
-              Number.isFinite(rawRate) && rawRate >= 0.25 && rawRate <= 4 ? rawRate : 1,
-            sessionStartedAt: sessionStarted,
-            startedAt: sessionStarted,
-            syncedAt: nowIso,
-          };
+      if (liveStatus === 'offline') {
+        const shouldDelete =
+          !body.ifVideoIdMatches ||
+          !videoId ||
+          !prevExt?.payload?.videoId ||
+          prevExt.payload.videoId === videoId;
+        if (shouldDelete) {
+          delete nextSessions[sessionKey];
         }
+      } else if ((liveStatus === 'watching' || liveStatus === 'paused') && videoId) {
+        const rawPos = Number(body.positionSeconds ?? 0);
+        const rawDur = Number(body.durationSeconds);
+        const rawRate = Number(body.playbackRate ?? 1);
+        const sessionStarted =
+          typeof body.sessionStartedAt === 'string' && !Number.isNaN(Date.parse(body.sessionStartedAt))
+            ? body.sessionStartedAt
+            : nowIso;
 
-        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
-          method: 'PATCH',
-          prefer: 'return=minimal',
-          body: {
-            live_status: liveStatus,
-            currently_watching: currentlyWatching,
-            last_active_at: nowIso,
-            device_online_at: nowIso,
-            ext_last_connected_at: nowIso,
-            ...(liveStatus !== 'offline' ? { active_device_source: 'browser' } : {}),
-          },
-        });
+        const ytPayload: CurrentlyWatchingPayload = {
+          source: 'youtube_com',
+          sourceBucket:
+            effectiveClassification === 'study'
+              ? 'yt_study'
+              : effectiveClassification === 'shorts' || isShort
+                ? 'yt_shorts'
+                : 'yt_entertainment',
+          classification: effectiveClassification,
+          isShort,
+          youtubeCategoryName: effectiveCategoryName,
+          classificationReason: effectiveReason,
+          domain: 'youtube.com',
+          pageKey: `yt:${videoId}`,
+          url: safeUrl,
+          videoId,
+          title: effectiveTitle,
+          channelName: effectiveChannel,
+          subjectName: effectiveCategoryName || (isShort ? 'Shorts' : 'YouTube'),
+          playlistTitle: null,
+          thumbnailUrl: thumbFallback,
+          positionSeconds:
+            Number.isFinite(rawPos) && rawPos >= 0 ? Math.min(86_400, Math.round(rawPos * 10) / 10) : 0,
+          durationSeconds:
+            Number.isFinite(rawDur) && rawDur > 0 ? Math.min(86_400, Math.round(rawDur)) : null,
+          isPlaying: liveStatus === 'watching' && body.isPlaying !== false,
+          playbackRate:
+            Number.isFinite(rawRate) && rawRate >= 0.25 && rawRate <= 4 ? rawRate : 1,
+          sessionStartedAt: sessionStarted,
+          startedAt: sessionStarted,
+          syncedAt: nowIso,
+          clientId,
+          browserName,
+          browserKey,
+        };
+
+        const entry: ActiveSessionEntry = {
+          sessionKey,
+          clientId,
+          source: 'youtube_com',
+          browserName,
+          browserKey,
+          status: liveStatus,
+          windowFocused,
+          isBackgroundMedia,
+          windowBounds,
+          seq,
+          lastFocusedAt: windowFocused ? nowIso : prevExt?.lastFocusedAt ?? null,
+          updatedAt: nowIso,
+          payload: ytPayload,
+        };
+        nextSessions = upsertActiveSession(prevSessions, entry).map;
       }
+
+      const resolvedYt = resolveVisibleSessions(nextSessions);
+      const nextPrimary = resolvedYt.visibleSessions[0] ?? null;
+      await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: {
+          active_sessions: nextSessions,
+          live_status: resolvedYt.primarySession ? resolvedYt.effectiveStatus : profile.live_status === 'offline' ? 'offline' : 'online',
+          currently_watching: nextPrimary,
+          device_online_at: nowIso,
+          ext_last_connected_at: nowIso,
+          ...(windowFocused || (liveStatus === 'watching' && body.isPlaying !== false)
+            ? { last_active_at: nowIso, active_device_source: 'browser' }
+            : {}),
+        },
+      });
 
       // Accumulate 100% of direct youtube.com watch history in youtube_activity_logs (ZERO filtering!)
       if (videoId) {
@@ -1667,19 +1819,29 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const nowIso = new Date().toISOString();
       const body = parseJsonBody(req);
       const eventType = typeof body.eventType === 'string' ? body.eventType : 'page';
+      const clientId = sanitizeText(body.clientId, 64) || 'legacy-br';
+      const sessionKey = `ext:${clientId}`;
+      const browserName = sanitizeText(body.browserName, 40) || 'Browser';
+      const browserKey = normalizeBrowserKey(typeof body.browserKey === 'string' ? body.browserKey : browserName);
+      const windowFocused = body.windowFocused !== undefined ? body.windowFocused === true : true;
+      const windowBounds = sanitizeWindowBounds(body.windowBounds);
+      const seq = Number.isFinite(Number(body.seq)) ? Number(body.seq) : Date.now();
 
-      // Lightweight keep-alive ping (updates device reachability without logging URL or disturbing active Hub/Desktop card!)
+      // Lightweight keep-alive ping (updates device reachability & drops focus cleanly if unfocused!)
       if (!profile.monitoring_enabled || eventType === 'keep_alive') {
-        const currentStatus = computeEffectiveLiveStatus(profile);
-        const keepStatus: LiveStatus =
-          currentStatus === 'offline' ? 'online' : profile.live_status;
+        const prevMap = pruneStaleSessions(profile.active_sessions);
+        if (eventType === 'keep_alive' && body.windowFocused === false && prevMap[sessionKey]) {
+          prevMap[sessionKey] = { ...prevMap[sessionKey], windowFocused: false };
+        }
+        const resolvedKeep = resolveVisibleSessions(prevMap);
         await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
           method: 'PATCH',
           prefer: 'return=minimal',
           body: {
             ext_last_connected_at: nowIso,
             device_online_at: nowIso,
-            ...(currentStatus === 'offline' ? { live_status: keepStatus } : {}),
+            ...(eventType === 'keep_alive' && body.windowFocused === false ? { active_sessions: prevMap } : {}),
+            ...(!resolvedKeep.primarySession && profile.live_status === 'offline' ? { live_status: 'online' } : {}),
           },
         });
         res.status(200).json({
@@ -1718,14 +1880,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
       // Server-side privacy/self-exclusion double check — still keep device_online_at fresh!
       if (cls.excluded) {
-        const curEff = computeEffectiveLiveStatus(profile);
+        const prevMap = pruneStaleSessions(profile.active_sessions);
+        if (prevMap[sessionKey] && windowFocused) {
+          // User switched THIS browser to an excluded tab (Gmail / Hub), so clear this browser's stale card!
+          delete prevMap[sessionKey];
+        } else if (prevMap[sessionKey]) {
+          prevMap[sessionKey] = { ...prevMap[sessionKey], windowFocused: false };
+        }
+        const resolvedEx = resolveVisibleSessions(prevMap);
         await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
           method: 'PATCH',
           prefer: 'return=minimal',
           body: {
+            active_sessions: prevMap,
+            currently_watching: resolvedEx.visibleSessions[0] ?? null,
+            live_status: resolvedEx.primarySession ? resolvedEx.effectiveStatus : 'online',
             ext_last_connected_at: nowIso,
             device_online_at: nowIso,
-            ...(curEff === 'offline' ? { live_status: 'online' } : {}),
           },
         });
         res.status(200).json({
@@ -1737,85 +1908,114 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         return;
       }
 
-      const currentSrc = profile.currently_watching?.source;
-      const currentPageKey = profile.currently_watching?.pageKey;
-      const isIdleOrAway = liveStatus === 'away';
-      const skipClear =
-        (liveStatus === 'offline' || isIdleOrAway || liveStatus === 'online') &&
-        (currentSrc !== 'browser' ||
-          (body.ifPageKeyMatches === true &&
-            Boolean(currentPageKey) &&
-            currentPageKey !== cls.pageKey));
+      const prevSessions = pruneStaleSessions(profile.active_sessions);
+      const prevExt = prevSessions[sessionKey];
+      let nextSessions = prevSessions;
 
-      if (skipClear) {
-        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
-          method: 'PATCH',
-          prefer: 'return=minimal',
-          body: {
-            ext_last_connected_at: nowIso,
-            device_online_at: nowIso,
-          },
-        });
-      } else {
-        let currentlyWatching: CurrentlyWatchingPayload | null = profile.currently_watching;
-        if (liveStatus === 'watching' || liveStatus === 'paused') {
-          const sessionStarted =
-            typeof body.sessionStartedAt === 'string' && !Number.isNaN(Date.parse(body.sessionStartedAt))
-              ? body.sessionStartedAt
-              : nowIso;
-          const pos = cls.contextMeta.positionSeconds ?? 0;
-          const dur = cls.contextMeta.durationSeconds ?? null;
-          const rate = cls.contextMeta.playbackRate ?? 1;
-          const isPlaying =
-            cls.contextMeta.videoId
-              ? liveStatus === 'watching' && cls.contextMeta.isPlaying !== false
-              : liveStatus === 'watching';
-
-          currentlyWatching = {
-            source: 'browser',
-            sourceBucket: cls.sourceBucket,
-            classification: cls.classification,
-            isShort: false,
-            youtubeCategoryName: null,
-            classificationReason: cls.contextMeta.section || cls.sourceBucket,
-            domain: cls.domain,
-            pageKey: cls.pageKey,
-            contextMeta: cls.contextMeta,
-            url: cls.sanitizedUrl,
-            videoId: cls.contextMeta.videoId ?? '',
-            title: cls.safeTitle,
-            channelName: cls.contextMeta.courseName || cls.contextMeta.repo || cls.domain,
-            subjectName: cls.contextMeta.section || cls.domain,
-            playlistTitle: null,
-            thumbnailUrl: cls.contextMeta.thumbnailUrl ?? null,
-            positionSeconds: pos,
-            durationSeconds: dur,
-            isPlaying,
-            playbackRate: rate,
-            sessionStartedAt: sessionStarted,
-            startedAt: sessionStarted,
-            syncedAt: nowIso,
-          };
-        } else if (liveStatus === 'offline' || liveStatus === 'online') {
-          currentlyWatching = null;
+      if (liveStatus === 'offline' || liveStatus === 'online') {
+        const matchesPage =
+          body.ifPageKeyMatches !== true ||
+          !prevExt?.payload?.pageKey ||
+          prevExt.payload.pageKey === cls.pageKey;
+        if (matchesPage) {
+          delete nextSessions[sessionKey];
         }
+      } else if (liveStatus === 'away') {
+        if (prevExt) {
+          nextSessions[sessionKey] = {
+            ...prevExt,
+            windowFocused: false,
+            windowBounds: windowBounds ?? prevExt.windowBounds,
+            status: prevExt.payload?.isPlaying && prevExt.isBackgroundMedia ? prevExt.status : 'away',
+            updatedAt: nowIso,
+          };
+        }
+      } else {
+        const sessionStarted =
+          typeof body.sessionStartedAt === 'string' && !Number.isNaN(Date.parse(body.sessionStartedAt))
+            ? body.sessionStartedAt
+            : nowIso;
+        const pos = cls.contextMeta.positionSeconds ?? 0;
+        const dur = cls.contextMeta.durationSeconds ?? null;
+        const rate = cls.contextMeta.playbackRate ?? 1;
+        const isPlaying =
+          cls.contextMeta.videoId
+            ? liveStatus === 'watching' && cls.contextMeta.isPlaying !== false
+            : liveStatus === 'watching';
+        const isBackgroundMedia = Boolean(
+          body.isBackgroundMedia === true ||
+            (Boolean(cls.contextMeta.videoId) && !windowFocused && isPlaying)
+        );
 
-        await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
-          method: 'PATCH',
-          prefer: 'return=minimal',
-          body: {
-            live_status: liveStatus,
-            currently_watching: currentlyWatching,
-            device_online_at: nowIso,
-            ext_last_connected_at: nowIso,
-            ...(liveStatus === 'watching' || liveStatus === 'paused'
-              ? { last_active_at: nowIso, active_device_source: 'browser' }
-              : liveStatus === 'offline'
-                ? { last_active_at: nowIso }
-                : {}),
-          },
-        });
+        const brPayload: CurrentlyWatchingPayload = {
+          source: 'browser',
+          sourceBucket: cls.sourceBucket,
+          classification: cls.classification,
+          isShort: false,
+          youtubeCategoryName: null,
+          classificationReason: cls.contextMeta.section || cls.sourceBucket,
+          domain: cls.domain,
+          pageKey: cls.pageKey,
+          contextMeta: cls.contextMeta,
+          url: cls.sanitizedUrl,
+          videoId: cls.contextMeta.videoId ?? '',
+          title: cls.safeTitle,
+          channelName: cls.contextMeta.courseName || cls.contextMeta.repo || cls.domain,
+          subjectName: cls.contextMeta.section || cls.domain,
+          playlistTitle: null,
+          thumbnailUrl: cls.contextMeta.thumbnailUrl ?? null,
+          positionSeconds: pos,
+          durationSeconds: dur,
+          isPlaying,
+          playbackRate: rate,
+          sessionStartedAt: sessionStarted,
+          startedAt: sessionStarted,
+          syncedAt: nowIso,
+          clientId,
+          browserName,
+          browserKey,
+        };
+
+        const entry: ActiveSessionEntry = {
+          sessionKey,
+          clientId,
+          source: 'browser',
+          browserName,
+          browserKey,
+          status: liveStatus,
+          windowFocused,
+          isBackgroundMedia,
+          windowBounds: windowBounds ?? prevExt?.windowBounds ?? null,
+          seq,
+          lastFocusedAt: windowFocused ? nowIso : prevExt?.lastFocusedAt ?? null,
+          updatedAt: nowIso,
+          payload: brPayload,
+        };
+        nextSessions = upsertActiveSession(prevSessions, entry).map;
       }
+
+      const resolvedBr = resolveVisibleSessions(nextSessions);
+      const nextPrimary = resolvedBr.visibleSessions[0] ?? null;
+      const nextStatus: LiveStatus = resolvedBr.primarySession
+        ? resolvedBr.effectiveStatus
+        : liveStatus === 'away'
+          ? 'away'
+          : 'online';
+
+      await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: {
+          active_sessions: nextSessions,
+          live_status: nextStatus,
+          currently_watching: nextPrimary,
+          device_online_at: nowIso,
+          ext_last_connected_at: nowIso,
+          ...(windowFocused && (liveStatus === 'watching' || liveStatus === 'paused')
+            ? { last_active_at: nowIso, active_device_source: 'browser' }
+            : {}),
+        },
+      });
 
       // Accumulate active watch time in browser_activity_logs
       const studyDate = isValidDateKey(body.studyDate)
@@ -1908,6 +2108,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const body = parseJsonBody(req);
       const eventType = typeof body.eventType === 'string' ? body.eventType : 'window';
       const rawStatus = typeof body.liveStatus === 'string' ? body.liveStatus : 'active';
+      const visibleWindows = sanitizeOsVisibleWindows(body.visibleWindows);
+      const focusedWin = visibleWindows?.find((w) => w.focused) ?? null;
+      const focusedBrowserKey = focusedWin
+        ? focusedWin.browserKey || normalizeBrowserKey(focusedWin.wmClass)
+        : normalizeBrowserKey(typeof body.appClass === 'string' ? body.appClass : null);
+      const desktopSeq = Number.isFinite(Number(body.seq)) ? Number(body.seq) : Date.now();
+      const prevSessions = pruneStaleSessions(profile.active_sessions);
+      const prevDesktop = prevSessions.desktop;
 
       if (!profile.monitoring_enabled) {
         await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
@@ -1920,17 +2128,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       }
 
       if (eventType === 'offline' || rawStatus === 'offline') {
-        const isDesktopActive = profile.currently_watching?.source === 'desktop';
+        delete prevSessions.desktop;
+        const resolvedOff = resolveVisibleSessions(prevSessions);
         const extMs = profile.ext_last_connected_at ? Date.parse(profile.ext_last_connected_at) : 0;
         const extRecentlyAlive = extMs > 0 && Date.now() - extMs <= 45_000;
         await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
           method: 'PATCH',
           prefer: 'return=minimal',
           body: {
+            active_sessions: prevSessions,
             desktop_last_connected_at: nowIso,
-            ...(isDesktopActive && !extRecentlyAlive
-              ? { live_status: 'offline', currently_watching: null, last_active_at: nowIso }
-              : {}),
+            currently_watching: resolvedOff.visibleSessions[0] ?? null,
+            live_status: resolvedOff.primarySession
+              ? resolvedOff.effectiveStatus
+              : extRecentlyAlive
+                ? 'online'
+                : 'offline',
+            ...(!resolvedOff.primarySession && !extRecentlyAlive ? { last_active_at: nowIso } : {}),
           },
         });
         res.status(200).json({ ok: true, offline: true, serverNow: nowIso });
@@ -1939,20 +2153,48 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
       if (eventType === 'keep_alive' || eventType === 'away' || rawStatus === 'away' || rawStatus === 'idle') {
         const isAway = eventType === 'away' || rawStatus === 'away' || rawStatus === 'idle';
-        const curEff = computeEffectiveLiveStatus(profile);
-        const curSource = profile.currently_watching?.source;
-        const canFlipAway = isAway && (curSource === 'desktop' || curEff === 'offline' || curEff === 'online');
+        // Keep previous native desktop payload ONLY if that native window is STILL visibly tiled on screen!
+        const prevAppClass = prevDesktop?.payload?.contextMeta?.appClass ?? '';
+        const prevDesktopStillVisible = Boolean(
+          prevDesktop?.payload &&
+            visibleWindows &&
+            visibleWindows.some(
+              (w) =>
+                !w.browserKey &&
+                !normalizeBrowserKey(w.wmClass) &&
+                (!prevAppClass || w.wmClass.toLowerCase() === prevAppClass.toLowerCase())
+            )
+        );
+        prevSessions.desktop = {
+          sessionKey: 'desktop',
+          clientId: 'desktop',
+          source: 'desktop',
+          browserName: prevDesktop?.browserName ?? null,
+          browserKey: null,
+          status: isAway ? 'away' : prevDesktopStillVisible ? 'watching' : 'online',
+          windowFocused: false,
+          visibleWindows: visibleWindows ?? prevDesktop?.visibleWindows ?? null,
+          focusedAppClass: focusedWin?.wmClass ?? null,
+          focusedBrowserKey,
+          seq: desktopSeq,
+          lastFocusedAt: prevDesktop?.lastFocusedAt ?? null,
+          updatedAt: nowIso,
+          payload: prevDesktopStillVisible ? prevDesktop!.payload : null,
+        };
+        const resolvedKeep = resolveVisibleSessions(prevSessions);
         await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
           method: 'PATCH',
           prefer: 'return=minimal',
           body: {
+            active_sessions: prevSessions,
             desktop_last_connected_at: nowIso,
             device_online_at: nowIso,
-            ...(canFlipAway
-              ? { live_status: 'away' }
-              : curEff === 'offline'
-                ? { live_status: 'online' }
-                : {}),
+            currently_watching: resolvedKeep.visibleSessions[0] ?? null,
+            live_status: resolvedKeep.primarySession
+              ? resolvedKeep.effectiveStatus
+              : isAway
+                ? 'away'
+                : 'online',
           },
         });
         res.status(200).json({
@@ -1971,14 +2213,43 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       });
 
       if (cls.action === 'keep_alive' || cls.action === 'skip') {
-        const curEff = computeEffectiveLiveStatus(profile);
+        const prevAppClass = prevDesktop?.payload?.contextMeta?.appClass ?? '';
+        const prevDesktopStillVisible = Boolean(
+          prevDesktop?.payload &&
+            visibleWindows &&
+            visibleWindows.some(
+              (w) =>
+                !w.browserKey &&
+                !normalizeBrowserKey(w.wmClass) &&
+                (!prevAppClass || w.wmClass.toLowerCase() === prevAppClass.toLowerCase())
+            )
+        );
+        prevSessions.desktop = {
+          sessionKey: 'desktop',
+          clientId: 'desktop',
+          source: 'desktop',
+          browserName: prevDesktop?.browserName ?? null,
+          browserKey: null,
+          status: prevDesktopStillVisible ? 'watching' : 'online',
+          windowFocused: false,
+          visibleWindows: visibleWindows ?? prevDesktop?.visibleWindows ?? null,
+          focusedAppClass: focusedWin?.wmClass ?? (typeof body.appClass === 'string' ? body.appClass : null),
+          focusedBrowserKey,
+          seq: desktopSeq,
+          lastFocusedAt: prevDesktop?.lastFocusedAt ?? null,
+          updatedAt: nowIso,
+          payload: prevDesktopStillVisible ? prevDesktop!.payload : null,
+        };
+        const resolvedArb = resolveVisibleSessions(prevSessions);
         await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
           method: 'PATCH',
           prefer: 'return=minimal',
           body: {
+            active_sessions: prevSessions,
             desktop_last_connected_at: nowIso,
             device_online_at: nowIso,
-            ...(curEff === 'offline' ? { live_status: 'online' } : {}),
+            currently_watching: resolvedArb.visibleSessions[0] ?? null,
+            live_status: resolvedArb.primarySession ? resolvedArb.effectiveStatus : 'online',
           },
         });
         res.status(200).json({
@@ -2018,14 +2289,36 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         sessionStartedAt: sessionStarted,
         startedAt: sessionStarted,
         syncedAt: nowIso,
+        clientId: 'desktop',
+        browserName: cls.appLabel,
       };
+
+      const desktopEntry: ActiveSessionEntry = {
+        sessionKey: 'desktop',
+        clientId: 'desktop',
+        source: 'desktop',
+        browserName: cls.appLabel,
+        browserKey: null,
+        status: 'watching',
+        windowFocused: true,
+        visibleWindows: visibleWindows ?? prevDesktop?.visibleWindows ?? null,
+        focusedAppClass: cls.contextMeta.appClass ?? focusedWin?.wmClass ?? null,
+        focusedBrowserKey: null,
+        seq: desktopSeq,
+        lastFocusedAt: nowIso,
+        updatedAt: nowIso,
+        payload: currentlyWatching,
+      };
+      const nextSessions = upsertActiveSession(prevSessions, desktopEntry).map;
+      const resolvedDesk = resolveVisibleSessions(nextSessions);
 
       await supabaseRest(`monitored_profiles?id=eq.${encodeURIComponent(profile.id)}`, {
         method: 'PATCH',
         prefer: 'return=minimal',
         body: {
-          live_status: 'watching',
-          currently_watching: currentlyWatching,
+          active_sessions: nextSessions,
+          live_status: resolvedDesk.primarySession ? resolvedDesk.effectiveStatus : 'watching',
+          currently_watching: resolvedDesk.visibleSessions[0] ?? currentlyWatching,
           active_device_source: 'desktop',
           last_active_at: nowIso,
           device_online_at: nowIso,
@@ -2372,11 +2665,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       const lecturesCountToday = Math.max(todayLogs.length, completedCountToday);
 
       const showTitles = access.isOwner || profile.share_lecture_titles;
-      const effectiveStatus = getEffectiveLiveStatus(profile);
+      const resolvedLive = buildResolvedLiveView(profile, showTitles);
 
       res.status(200).json({
-        effectiveStatus,
-        currentlyWatching: buildSafeCurrentlyWatching(profile, effectiveStatus, showTitles),
+        effectiveStatus: resolvedLive.effectiveStatus,
+        currentlyWatching: resolvedLive.currentlyWatching,
+        visibleSessions: resolvedLive.visibleSessions,
+        backgroundMedia: resolvedLive.backgroundMedia,
         lastActiveAt: profile.last_active_at,
         deviceOnlineAt: profile.device_online_at ?? null,
         extLastConnectedAt: profile.ext_last_connected_at ?? null,
@@ -3035,8 +3330,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         }))
         .sort((a, b) => b.minutes - a.minutes || b.lectures - a.lectures);
 
-      // Mask currentlyWatching title if shareLectureTitles is disabled for viewers
-      const safeCurrentlyWatching = buildSafeCurrentlyWatching(
+      // Multi-session arbitration respecting shareLectureTitles privacy toggle
+      const resolvedView = buildResolvedLiveView(profile, showTitles);
+      const safeCurrentlyWatching = resolvedView.currentlyWatching ?? buildSafeCurrentlyWatching(
         profile,
         effectiveLiveStatus,
         showTitles
@@ -3073,8 +3369,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           bio: profile.bio,
           dailyGoalMinutes: profile.daily_goal_minutes,
           shareLectureTitles: profile.share_lecture_titles,
-          liveStatus: effectiveLiveStatus,
+          liveStatus: resolvedView.effectiveStatus,
           currentlyWatching: safeCurrentlyWatching,
+          visibleSessions: resolvedView.visibleSessions,
+          backgroundMedia: resolvedView.backgroundMedia,
           currentStreak: profile.current_streak,
           longestStreak: profile.longest_streak,
           lastActiveAt: profile.last_active_at,

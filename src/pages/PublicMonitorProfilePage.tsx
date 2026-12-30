@@ -275,6 +275,8 @@ export function PublicMonitorProfilePage() {
               ...prev.profile,
               liveStatus: live.effectiveStatus,
               currentlyWatching: live.currentlyWatching,
+              visibleSessions: live.visibleSessions ?? (live.currentlyWatching ? [live.currentlyWatching] : []),
+              backgroundMedia: live.backgroundMedia ?? [],
               lastActiveAt: live.lastActiveAt,
               deviceOnlineAt: live.deviceOnlineAt ?? prev.profile.deviceOnlineAt,
               extLastConnectedAt: live.extLastConnectedAt ?? prev.profile.extLastConnectedAt,
@@ -306,7 +308,8 @@ export function PublicMonitorProfilePage() {
         });
 
         // Silently refresh full report when state changes meaningfully
-        const sig = `${live.effectiveStatus}|${live.currentlyWatching?.source ?? ''}|${live.currentlyWatching?.pageKey ?? live.currentlyWatching?.videoId ?? ''}|${live.lecturesCountToday}|${live.completedCountToday}|${Math.floor(live.totalSecondsToday / 15)}|${Math.floor((live.ytDistractionSecondsToday ?? 0) / 15)}|${Math.floor((live.browserDistractionSecondsToday ?? 0) / 15)}`;
+        const visSig = (live.visibleSessions ?? []).map((s) => `${s.clientId ?? s.source}:${s.pageKey ?? s.videoId}`).join(',');
+        const sig = `${live.effectiveStatus}|${visSig}|${live.lecturesCountToday}|${live.completedCountToday}|${Math.floor(live.totalSecondsToday / 15)}|${Math.floor((live.ytDistractionSecondsToday ?? 0) / 15)}|${Math.floor((live.browserDistractionSecondsToday ?? 0) / 15)}`;
         if (lastLiveSigRef.current && sig !== lastLiveSigRef.current) {
           void loadReport({ silent: true });
         }
@@ -742,7 +745,8 @@ export function PublicMonitorProfilePage() {
                       (report.profile.liveStatus === 'watching' ||
                         report.profile.liveStatus === 'active' ||
                         report.profile.liveStatus === 'paused') &&
-                      report.profile.currentlyWatching
+                      ((report.profile.visibleSessions && report.profile.visibleSessions.length > 0) ||
+                        report.profile.currentlyWatching)
                     ) && (() => {
                       const ls = report.profile.liveStatus;
                       const isAway = ls === 'away' || ls === 'idle';
@@ -835,14 +839,17 @@ export function PublicMonitorProfilePage() {
                 )}
               </div>
 
-              {/* Dedicated Broadcast-Grade LIVE / PAUSED / DESKTOP Card */}
+              {/* Dedicated Broadcast-Grade LIVE / PAUSED / Multi-Window Split-Screen Card */}
               {(report.profile.liveStatus === 'watching' ||
                 report.profile.liveStatus === 'active' ||
                 report.profile.liveStatus === 'paused') &&
-                report.profile.currentlyWatching && (
+                ((report.profile.visibleSessions && report.profile.visibleSessions.length > 0) ||
+                  report.profile.currentlyWatching) && (
                   <LiveWatchingCard
                     status={report.profile.liveStatus}
                     watching={report.profile.currentlyWatching}
+                    visibleSessions={report.profile.visibleSessions}
+                    backgroundMedia={report.profile.backgroundMedia}
                     serverNow={report.serverNow}
                   />
                 )}

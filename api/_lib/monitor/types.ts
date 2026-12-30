@@ -76,6 +76,24 @@ export interface BrowserActivityContextMeta {
   thumbnailUrl?: string | null;
 }
 
+export interface WindowBounds {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  state?: 'normal' | 'maximized' | 'fullscreen' | 'minimized';
+}
+
+export interface OsVisibleWindow {
+  wmClass: string;
+  title?: string | null;
+  rect: { x: number; y: number; width: number; height: number };
+  maximized?: boolean;
+  fullscreen?: boolean;
+  focused?: boolean;
+  browserKey?: string | null;
+}
+
 export interface CurrentlyWatchingPayload {
   source?: WatchSource;
   sourceBucket?: BrowserSourceBucket | 'hub' | 'yt_study' | 'yt_entertainment' | 'yt_shorts';
@@ -100,7 +118,36 @@ export interface CurrentlyWatchingPayload {
   sessionStartedAt: string;
   startedAt: string;
   syncedAt: string;
+  // Phase 17.5 multi-client & split-screen metadata
+  clientId?: string | null;
+  browserName?: string | null;
+  browserKey?: string | null;
+  isFocused?: boolean;
+  isSideBySide?: boolean;
+  isBackgroundMedia?: boolean;
+  sessionStatus?: LiveStatus;
 }
+
+export interface ActiveSessionEntry {
+  sessionKey: string;
+  clientId: string;
+  source: WatchSource;
+  browserName?: string | null;
+  browserKey?: string | null;
+  status: LiveStatus;
+  windowFocused: boolean;
+  isBackgroundMedia?: boolean;
+  windowBounds?: WindowBounds | null;
+  visibleWindows?: OsVisibleWindow[] | null;
+  focusedAppClass?: string | null;
+  focusedBrowserKey?: string | null;
+  seq: number;
+  lastFocusedAt: string | null;
+  updatedAt: string;
+  payload: CurrentlyWatchingPayload | null;
+}
+
+export type ActiveSessionsMap = Record<string, ActiveSessionEntry>;
 
 export interface MonitoredProfileRow {
   id: string;
@@ -127,6 +174,7 @@ export interface MonitoredProfileRow {
   codolio_username: string | null;
   live_status: LiveStatus;
   currently_watching: CurrentlyWatchingPayload | null;
+  active_sessions?: ActiveSessionsMap | null;
   current_streak: number;
   longest_streak: number;
   last_active_at: string | null;

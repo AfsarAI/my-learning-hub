@@ -3,7 +3,8 @@
 
 Pure Python 3 stdlib (zero pip dependencies, ~10-20 MB RAM, Nice=19 CPU).
 Tracks native apps (AntiGravity IDE, VS Code, IntelliJ, Terminal, PDF viewers,
-Obsidian, etc.) and keeps honest Online / Away / Offline presence synced to
+Obsidian, etc.), exposes OS-level visibleWindows layout for accurate split-screen
+live view, and keeps honest Online / Away / Offline presence synced to
 /api/monitor?action=desktop-heartbeat using the existing mlh_ext_... token.
 
 Privacy guarantees:
@@ -25,7 +26,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 CONFIG_PATH = Path.home() / ".config" / "mlh-monitor" / "config.json"
 DEFAULT_API_BASE = "https://my-learning-hub-steel.vercel.app"
@@ -33,7 +34,7 @@ DEFAULT_API_BASE = "https://my-learning-hub-steel.vercel.app"
 POLL_INTERVAL_SEC = 2.0
 SWITCH_DEBOUNCE_SEC = 0.8
 STEADY_FLUSH_SEC = 25.0
-KEEPALIVE_FLUSH_SEC = 25.0
+KEEPALIVE_FLUSH_SEC = 8.0  # Keep OS visibleWindows layout <15s fresh on the server!
 IDLE_AWAY_THRESHOLD_MS = 180_000  # 3 minutes -> 'away' (still Online!)
 SUSPEND_DRIFT_THRESHOLD_SEC = 15.0
 
@@ -51,6 +52,14 @@ BROWSER_RE = re.compile(
 )
 
 _stop_requested = False
+_seq_counter = int(time.time() * 1000)
+
+
+def _next_seq() -> int:
+    global _seq_counter
+    now_ms = int(time.time() * 1000)
+    _seq_counter = max(_seq_counter + 1, now_ms)
+    return _seq_counter
 
 
 def _handle_signal(_signum: int, _frame: Any) -> None:
@@ -79,7 +88,6 @@ def get_local_date_and_tz() -> Tuple[str, int]:
     now = _dt.datetime.now().astimezone()
     date_key = now.strftime("%Y-%m-%d")
     offset = now.utcoffset() or _dt.timedelta(0)
-    # Match JS Date.prototype.getTimezoneOffset() (minutes behind UTC; IST = -330)
     tz_offset = int(-offset.total_seconds() // 60)
     return date_key, tz_offset
 
@@ -92,17 +100,42 @@ def _run_cmd(cmd: list[str], timeout: float = 1.5) -> Optional[str]:
         return None
 
 
-def _read_x11_focused() -> Optional[Tuple[str, str]]:
+def _detect_browser_key(wm_class: str) -> Optional[str]:
+    s = wm_class.lower()
+    if "brave" in s:
+        return "brave"
+    if "edg" in s or "microsoft-edge" in s:
+        return "edge"
+    if "chromium" in s:
+        return "chromium"
+    if "chrome" in s:
+        return "chrome"
+    if "librewolf" in s:
+        return "librewolf"
+    if "firefox" in s:
+        return "firefox"
+    if "vivaldi" in s:
+        return "vivaldi"
+    if "opera" in s:
+        return "opera"
+    if "thorium" in s:
+        return "thorium"
+    if re.search(r"\bzen\b", s):
+        return "zen"
+    return None
+
+
+def _read_x11_focused() -> Tuple[Optional[Tuple[str, str]], List[Dict[str, Any]]]:
     root = _run_cmd(["xprop", "-root", "_NET_ACTIVE_WINDOW"])
     if not root:
-        return None
+        return None, []
     m = re.search(r"0x[0-9a-fA-F]+", root)
     if not m or m.group(0) in ("0x0", "0x00"):
-        return None
+        return None, []
     wid = m.group(0)
     info = _run_cmd(["xprop", "-id", wid, "WM_CLASS", "_NET_WM_NAME", "WM_NAME"])
     if not info:
-        return None
+        return None, []
     wm_class = ""
     title = ""
     cls_m = re.search(r'WM_CLASS\(STRING\)\s*=\s*"([^"]*)"(?:\s*,\s*"([^"]*)")?', info)
@@ -113,10 +146,23 @@ def _read_x11_focused() -> Optional[Tuple[str, str]]:
         t_m = re.search(r'WM_NAME\([^)]*\)\s*=\s*"(.*)"', info)
     if t_m:
         title = t_m.group(1)
-    return wm_class.strip(), title.strip()
+    wm_class = wm_class.strip()
+    title = title.strip()
+    if not wm_class:
+        return None, []
+    vis = [
+        {
+            "wmClass": wm_class,
+            "title": None if _detect_browser_key(wm_class) else title[:120],
+            "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+            "focused": True,
+            "browserKey": _detect_browser_key(wm_class),
+        }
+    ]
+    return (wm_class, title), vis
 
 
-def _parse_gdbus_json_tuple(raw: Optional[str]) -> Optional[Dict[str, Any]]:
+def _parse_gdbus_json_tuple(raw: Optional[str]) -> Optional[Any]:
     if not raw:
         return None
     m = re.search(r"\('(.*)',\)", raw, re.DOTALL)
@@ -124,14 +170,61 @@ def _parse_gdbus_json_tuple(raw: Optional[str]) -> Optional[Dict[str, Any]]:
         return None
     payload = m.group(1).replace("\\'", "'").replace("\\\\", "\\")
     try:
-        data = json.loads(payload)
-        return data if isinstance(data, dict) else None
+        return json.loads(payload)
     except Exception:
         return None
 
 
-def _read_wayland_focused() -> Tuple[Optional[Tuple[str, str]], str]:
-    # 1) Preferred: tiny local session-bus bridge from desktop-agent/gnome-window-bridge
+def _read_wayland_layout() -> Tuple[Optional[Tuple[str, str]], List[Dict[str, Any]], str]:
+    # 1) Preferred: GNOME bridge v2 GetVisibleLayout (returns focused + OS z-order visibleWindows!)
+    raw_layout = _run_cmd(
+        [
+            "gdbus",
+            "call",
+            "--session",
+            "--dest",
+            "org.gnome.Shell.Extensions.MlhFocus",
+            "--object-path",
+            "/org/gnome/Shell/Extensions/MlhFocus",
+            "--method",
+            "org.gnome.Shell.Extensions.MlhFocus.GetVisibleLayout",
+        ],
+        timeout=1.2,
+    )
+    layout = _parse_gdbus_json_tuple(raw_layout)
+    if isinstance(layout, dict):
+        foc = layout.get("focused")
+        vis = layout.get("visibleWindows")
+        safe_vis: List[Dict[str, Any]] = []
+        if isinstance(vis, list):
+            for w in vis[:8]:
+                if not isinstance(w, dict):
+                    continue
+                wc = str(w.get("wmClass") or w.get("wm_class") or "").strip()
+                if not wc:
+                    continue
+                wt = str(w.get("title") or "").strip()
+                if PRIVACY_SKIP_RE.search(f"{wc} {wt}"):
+                    continue
+                b_key = w.get("browserKey") or _detect_browser_key(wc)
+                safe_vis.append(
+                    {
+                        "wmClass": wc[:80],
+                        "title": None if b_key else wt[:120],
+                        "rect": w.get("rect") if isinstance(w.get("rect"), dict) else {"x": 0, "y": 0, "width": 800, "height": 600},
+                        "maximized": bool(w.get("maximized")),
+                        "fullscreen": bool(w.get("fullscreen")),
+                        "focused": bool(w.get("focused")),
+                        "browserKey": b_key,
+                    }
+                )
+        if isinstance(foc, dict):
+            wc = str(foc.get("wm_class") or foc.get("wmClass") or "").strip()
+            wt = str(foc.get("title") or "").strip()
+            return ((wc, wt) if wc or wt else None), safe_vis, "gnome_mlh_bridge_v2"
+        return None, safe_vis, "gnome_mlh_bridge_v2"
+
+    # 2) Fallback: GNOME bridge v1 GetFocusedWindow
     raw = _run_cmd(
         [
             "gdbus",
@@ -147,14 +240,14 @@ def _read_wayland_focused() -> Tuple[Optional[Tuple[str, str]], str]:
         timeout=1.2,
     )
     data = _parse_gdbus_json_tuple(raw)
-    if data is not None:
-        wm_class = str(data.get("wm_class") or "").strip()
-        title = str(data.get("title") or "").strip()
-        if wm_class or title:
-            return (wm_class, title), "gnome_mlh_bridge"
-        return None, "gnome_mlh_bridge"
+    if isinstance(data, dict):
+        wc = str(data.get("wm_class") or "").strip()
+        wt = str(data.get("title") or "").strip()
+        if wc or wt:
+            return (wc, wt), [], "gnome_mlh_bridge_v1"
+        return None, [], "gnome_mlh_bridge_v1"
 
-    # 2) Optional fallback: popular window-calls GNOME extension if already installed
+    # 3) Fallback: window-calls GNOME extension if present
     win_list_raw = _run_cmd(
         [
             "gdbus",
@@ -176,23 +269,19 @@ def _read_wayland_focused() -> Tuple[Optional[Tuple[str, str]], str]:
             return (
                 str(focused.get("wm_class") or "").strip(),
                 str(focused.get("title") or "").strip(),
-            ), "window_calls"
+            ), [], "window_calls"
 
-    return None, "wayland_no_bridge"
+    return None, [], "wayland_no_bridge"
 
 
-def get_focused_window(session_type: str) -> Tuple[Optional[Tuple[str, str]], str]:
+def get_layout(session_type: str) -> Tuple[Optional[Tuple[str, str]], List[Dict[str, Any]], str]:
     if session_type == "x11":
-        return _read_x11_focused(), "x11"
-    # Wayland: try GNOME bridge first, then XWayland fallback only if bridge missing
-    win, backend = _read_wayland_focused()
-    if backend != "wayland_no_bridge":
-        return win, backend
-    return None, backend
+        win, vis = _read_x11_focused()
+        return win, vis, "x11"
+    return _read_wayland_layout()
 
 
 def get_idle_ms(session_type: str) -> int:
-    # Works natively on GNOME Wayland and X11 with zero extensions!
     raw = _run_cmd(
         [
             "gdbus",
@@ -228,7 +317,7 @@ def post_desktop_heartbeat(api_base: str, token: str, payload: Dict[str, Any]) -
         headers={
             "Content-Type": "application/json",
             "X-Extension-Token": token,
-            "User-Agent": "MLH-Desktop-Agent/1.0",
+            "User-Agent": "MLH-Desktop-Agent/1.1",
         },
     )
     try:
@@ -256,7 +345,7 @@ def main() -> int:
         return 1
 
     session_type = (os.environ.get("XDG_SESSION_TYPE") or "x11").strip().lower()
-    print(f"[mlh-desktop] Starting agent (session={session_type}, server={api_base})", flush=True)
+    print(f"[mlh-desktop] Starting agent v1.1 (session={session_type}, server={api_base})", flush=True)
 
     current_key: Optional[Tuple[str, str]] = None
     pending_key: Optional[Tuple[str, str]] = None
@@ -265,16 +354,26 @@ def main() -> int:
     last_mono = time.monotonic()
     last_wall = time.time()
     last_flush_mono = 0.0
+    last_layout_sig = ""
     warned_no_bridge = False
 
-    def flush(event_type: str, app_class: str = "", title: str = "", secs: int = 0) -> None:
+    def flush(
+        event_type: str,
+        app_class: str = "",
+        title: str = "",
+        secs: int = 0,
+        vis_windows: Optional[List[Dict[str, Any]]] = None,
+    ) -> None:
         nonlocal last_flush_mono
         date_key, tz_offset = get_local_date_and_tz()
         payload: Dict[str, Any] = {
             "eventType": event_type,
             "studyDate": date_key,
             "tzOffset": tz_offset,
+            "seq": _next_seq(),
         }
+        if vis_windows is not None:
+            payload["visibleWindows"] = vis_windows
         if event_type == "window":
             payload.update(
                 {
@@ -290,6 +389,8 @@ def main() -> int:
             payload["liveStatus"] = "away"
         elif event_type == "keep_alive":
             payload["liveStatus"] = "online"
+            if app_class:
+                payload["appClass"] = app_class[:120]
         elif event_type == "offline":
             payload["liveStatus"] = "offline"
         post_desktop_heartbeat(api_base, token, payload)
@@ -304,7 +405,6 @@ def main() -> int:
             last_mono = now_mono
             last_wall = now_wall
 
-            # Laptop suspend / wake guard: discard fake sleep seconds immediately!
             if abs(dt_wall - dt_mono) > SUSPEND_DRIFT_THRESHOLD_SEC or dt_mono > 60.0:
                 current_key = None
                 pending_key = None
@@ -313,13 +413,19 @@ def main() -> int:
                 continue
 
             idle_ms = get_idle_ms(session_type)
+            win, vis_windows, backend = get_layout(session_type)
+            layout_sig = "|".join(
+                f"{w.get('wmClass')}:{'1' if w.get('focused') else '0'}" for w in vis_windows
+            )
+            layout_changed = layout_sig != last_layout_sig
+            last_layout_sig = layout_sig
+
             if idle_ms >= IDLE_AWAY_THRESHOLD_MS:
-                if now_mono - last_flush_mono >= KEEPALIVE_FLUSH_SEC:
-                    flush("away")
+                if layout_changed or now_mono - last_flush_mono >= KEEPALIVE_FLUSH_SEC:
+                    flush("away", vis_windows=vis_windows)
                 time.sleep(POLL_INTERVAL_SEC)
                 continue
 
-            win, backend = get_focused_window(session_type)
             if backend == "wayland_no_bridge":
                 if not warned_no_bridge:
                     warned_no_bridge = True
@@ -327,7 +433,7 @@ def main() -> int:
                         "[mlh-desktop] Wayland detected without GNOME focus bridge enabled. "
                         "Sending Online/Away presence keep-alives cleanly. "
                         "Enable mlh-focus-bridge@mylearninghub.local (see desktop-agent/README.md) "
-                        "or log in with Ubuntu on Xorg for active-window tracking.",
+                        "or log in with Ubuntu on Xorg for active-window & split-screen tracking.",
                         flush=True,
                     )
                 if now_mono - last_flush_mono >= KEEPALIVE_FLUSH_SEC:
@@ -336,37 +442,34 @@ def main() -> int:
                 continue
 
             if not win:
-                if now_mono - last_flush_mono >= KEEPALIVE_FLUSH_SEC:
-                    flush("keep_alive")
+                if layout_changed or now_mono - last_flush_mono >= KEEPALIVE_FLUSH_SEC:
+                    flush("keep_alive", vis_windows=vis_windows)
                 time.sleep(POLL_INTERVAL_SEC)
                 continue
 
             app_class, title = win
             combined = f"{app_class} {title}"
 
-            # Privacy skip list: password managers, polkit, lock screen, incognito
             if PRIVACY_SKIP_RE.search(combined):
                 current_key = None
                 pending_key = None
-                if now_mono - last_flush_mono >= KEEPALIVE_FLUSH_SEC:
-                    flush("keep_alive")
+                if layout_changed or now_mono - last_flush_mono >= KEEPALIVE_FLUSH_SEC:
+                    flush("keep_alive", vis_windows=vis_windows)
                 time.sleep(POLL_INTERVAL_SEC)
                 continue
 
-            # Browser arbitration: Browser Extension owns tab/URL/YouTube/IITM tracking!
+            # Browser focused -> flush OS visibleWindows immediately on layout change, zero duplicate study time!
             if BROWSER_RE.search(app_class):
                 if current_key is not None:
-                    # Flush remaining native app seconds before handing back to browser
                     secs = int(round(max(0.0, min(60.0, now_mono - last_flush_mono))))
-                    flush("window", current_key[0], current_key[1], secs)
+                    flush("window", current_key[0], current_key[1], secs, vis_windows=vis_windows)
                     current_key = None
                 pending_key = None
-                if now_mono - last_flush_mono >= KEEPALIVE_FLUSH_SEC:
-                    flush("keep_alive")
+                if layout_changed or now_mono - last_flush_mono >= KEEPALIVE_FLUSH_SEC:
+                    flush("keep_alive", app_class=app_class, vis_windows=vis_windows)
                 time.sleep(POLL_INTERVAL_SEC)
                 continue
 
-            # Native desktop app (AntiGravity IDE, VS Code, Terminal, PDF Viewer, Obsidian, etc.)
             next_key = (app_class, title)
             if next_key != current_key:
                 if pending_key != next_key:
@@ -375,16 +478,16 @@ def main() -> int:
                 elif now_mono - pending_since_mono >= SWITCH_DEBOUNCE_SEC:
                     if current_key is not None:
                         secs = int(round(max(0.0, min(60.0, now_mono - last_flush_mono))))
-                        flush("window", current_key[0], current_key[1], secs)
+                        flush("window", current_key[0], current_key[1], secs, vis_windows=vis_windows)
                     current_key = next_key
                     pending_key = None
                     session_started_iso = _dt.datetime.now(_dt.timezone.utc).isoformat()
-                    flush("window", current_key[0], current_key[1], 0)
+                    flush("window", current_key[0], current_key[1], 0, vis_windows=vis_windows)
             else:
                 pending_key = None
-                if now_mono - last_flush_mono >= STEADY_FLUSH_SEC:
+                if layout_changed or now_mono - last_flush_mono >= STEADY_FLUSH_SEC:
                     secs = int(round(max(0.0, min(60.0, now_mono - last_flush_mono))))
-                    flush("window", current_key[0], current_key[1], secs)
+                    flush("window", current_key[0], current_key[1], secs, vis_windows=vis_windows)
 
             time.sleep(POLL_INTERVAL_SEC)
     finally:

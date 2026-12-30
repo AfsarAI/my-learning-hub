@@ -1,19 +1,11 @@
 import {
   AlertTriangle,
-  Bot,
   Clock,
-  Code2,
   ExternalLink,
-  FileText,
   Film,
-  GitBranch,
   Globe,
   GraduationCap,
   Laptop,
-  Monitor,
-  Sparkles,
-  Terminal,
-  Tv,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
@@ -30,6 +22,7 @@ import type {
   BrowserActivityLogView,
 } from '../../services/monitorService';
 import { formatRelativeTime, formatStudyMinutes, formatTimestamp } from '../../utils/format';
+import { PlatformLogo } from './PlatformLogo';
 
 interface BrowserActivityTabProps {
   data: BrowserActivityData | undefined;
@@ -94,17 +87,14 @@ const BUCKET_META: Record<string, { label: string; badgeClass: string }> = {
 };
 
 function renderItemIcon(log: BrowserActivityLogView) {
-  if (log.sourceKind === 'youtube_com') return <Tv className="h-4 w-4 text-red-500" />;
-  if (log.sourceBucket === 'iitm') return <GraduationCap className="h-4 w-4 text-indigo-400" />;
-  if (log.sourceBucket === 'leetcode' || log.sourceBucket === 'coding_other' || log.sourceBucket === 'desktop_ide') return <Code2 className="h-4 w-4 text-emerald-500" />;
-  if (log.sourceBucket === 'desktop_dev') return <Terminal className="h-4 w-4 text-sky-400" />;
-  if (log.sourceBucket === 'desktop_docs') return <FileText className="h-4 w-4 text-violet-400" />;
-  if (log.sourceBucket === 'desktop_other') return <Monitor className="h-4 w-4 text-zinc-400" />;
-  if (log.sourceBucket === 'github') return <GitBranch className="h-4 w-4 text-violet-400" />;
-  if (log.sourceBucket === 'chatgpt') return <Bot className="h-4 w-4 text-teal-400" />;
-  if (log.sourceBucket === 'gemini' || log.sourceBucket === 'other_ai') return <Sparkles className="h-4 w-4 text-sky-400" />;
-  if (log.sourceBucket === 'distraction') return <AlertTriangle className="h-4 w-4 text-amber-500" />;
-  return <Globe className="h-4 w-4 opacity-70" style={{ color: 'var(--text-muted)' }} />;
+  return (
+    <PlatformLogo
+      sourceBucket={log.sourceBucket}
+      domain={log.domain}
+      source={log.sourceKind}
+      size="sm"
+    />
+  );
 }
 
 export function BrowserActivityTab({
@@ -205,7 +195,7 @@ export function BrowserActivityTab({
               Laptop Activity (Browser + Desktop Apps)
             </h2>
             <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              Unified accountability feed for Browser Extension v2.1 (YouTube, IITM, LeetCode, GitHub, AI tools) and Ubuntu Desktop Agent (AntiGravity, VS Code, Terminal, PDFs).
+              Unified accountability feed for Browser Extension v2.2 (multi-browser aware: YouTube, IITM, LeetCode, GitHub, AI tools) and Ubuntu Desktop Agent (AntiGravity, VS Code, Terminal, PDFs).
             </p>
           </div>
         </div>
@@ -506,12 +496,7 @@ export function BrowserActivityTab({
                         style={{ borderColor: 'var(--border-subtle)' }}
                       />
                     ) : (
-                      <div
-                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border"
-                        style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-canvas)' }}
-                      >
-                        {renderItemIcon(log)}
-                      </div>
+                      renderItemIcon(log)
                     )}
 
                     <div className="min-w-0 space-y-0.5">

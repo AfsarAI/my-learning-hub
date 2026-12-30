@@ -43,6 +43,8 @@ async function render() {
     'lastBucketLabel',
     'lastClassification',
     'lastCategoryName',
+    'clientId',
+    'browserName',
     'idleState',
     'lastError',
   ]);
@@ -58,7 +60,9 @@ async function render() {
     connectedView.classList.remove('hidden');
     const isIdle = data.idleState && data.idleState !== 'active';
     statusDot.classList.toggle('connected', !isIdle);
-    statePill.textContent = isIdle ? 'Away' : 'Online';
+    statePill.textContent = isIdle
+      ? `${data.browserName || 'Browser'} • Away`
+      : `${data.browserName || 'Browser'} • Online`;
     handleText.textContent = `@${data.connectedHandle}`;
     lastSyncText.textContent = formatRelTime(data.lastSyncedAt);
 

@@ -98,6 +98,13 @@ export interface CurrentlyWatchingInfo {
   sessionStartedAt: string;
   startedAt: string;
   syncedAt?: string;
+  clientId?: string | null;
+  browserName?: string | null;
+  browserKey?: string | null;
+  isFocused?: boolean;
+  isSideBySide?: boolean;
+  isBackgroundMedia?: boolean;
+  sessionStatus?: LiveStatus;
 }
 
 export interface MonitorOwnerProfile {
@@ -192,11 +199,16 @@ export interface HeartbeatPayload {
   ifVideoIdMatches?: boolean;
   currentStreak?: number;
   longestStreak?: number;
+  windowFocused?: boolean;
+  seq?: number;
+  clientId?: string;
 }
 
 export interface MonitorLiveResponse {
   effectiveStatus: LiveStatus;
   currentlyWatching: CurrentlyWatchingInfo | null;
+  visibleSessions?: CurrentlyWatchingInfo[];
+  backgroundMedia?: CurrentlyWatchingInfo[];
   lastActiveAt: string | null;
   deviceOnlineAt?: string | null;
   extLastConnectedAt?: string | null;
@@ -457,6 +469,8 @@ export interface MonitorViewResponse {
     shareLectureTitles: boolean;
     liveStatus: LiveStatus;
     currentlyWatching: CurrentlyWatchingInfo | null;
+    visibleSessions?: CurrentlyWatchingInfo[];
+    backgroundMedia?: CurrentlyWatchingInfo[];
     currentStreak: number;
     longestStreak: number;
     lastActiveAt: string | null;

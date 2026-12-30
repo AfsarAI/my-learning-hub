@@ -6,8 +6,9 @@
   const host = location.hostname.toLowerCase();
   let lastMetaKey = '';
 
-  function sendMeta(meta) {
-    const key = JSON.stringify(meta);
+  function sendMeta(meta, titleOverride) {
+    const title = (titleOverride || document.title || '').trim().slice(0, 200);
+    const key = JSON.stringify({ meta, title, href: location.href });
     if (key === lastMetaKey) return;
     lastMetaKey = key;
     try {
@@ -15,7 +16,7 @@
         {
           type: 'BROWSER_CONTEXT_META',
           url: location.href,
-          title: document.title,
+          title,
           contextMeta: meta,
         },
         () => {
@@ -25,6 +26,14 @@
     } catch {
       // Ignore invalidated extension context after reload
     }
+  }
+
+  function titleCaseSlug(slug) {
+    return slug
+      .split('-')
+      .filter(Boolean)
+      .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+      .join(' ');
   }
 
   function extractIitmMeta() {
@@ -57,18 +66,46 @@
   }
 
   function extractLeetCodeMeta() {
-    const probMatch = location.pathname.match(/^\/problems\/([a-z0-9-]+)/i);
+    const probMatch = location.pathname.match(/^\/problems\/([a-z0-9-]+)(?:\/([a-z0-9-]+))?/i);
     if (!probMatch) {
+      const contestMatch = location.pathname.match(/^\/contest\/([a-z0-9-]+)/i);
+      if (contestMatch) {
+        sendMeta({ activityType: 'quiz', section: 'Contest' });
+        return;
+      }
       sendMeta({ activityType: 'page', section: 'Practice' });
       return;
     }
 
-    // Look only for the small difficulty badge text ("Easy" | "Medium" | "Hard")
+    const slug = probMatch[1].toLowerCase();
+    const subSeg = (probMatch[2] || '').toLowerCase();
+    let section = 'Description';
+    if (subSeg === 'editorial') section = 'Editorial';
+    else if (subSeg === 'solutions' || subSeg === 'solution') section = 'Solutions';
+    else if (subSeg === 'submissions') section = 'Submissions';
+    else if (subSeg === 'discuss') section = 'Discuss';
+    else if (subSeg === 'testcase') section = 'Testcase';
+
+    // Extract clean problem title (e.g., "2053. Kth Distinct String in an Array")
+    let title = '';
+    const titleEl =
+      document.querySelector(`a[href^="/problems/${slug}"]`) ||
+      document.querySelector('[data-cy="question-title"]') ||
+      document.querySelector('div.text-title-large a, div.text-title-large');
+    if (titleEl) {
+      title = (titleEl.textContent || '').trim().replace(/\s+/g, ' ');
+    }
+    if (!title || title.length < 2) {
+      title = (document.title || '').replace(/\s*-\s*LeetCode$/i, '').trim() || titleCaseSlug(slug);
+    }
+
+    // Resilient difficulty detection across LeetCode DOM variants
     let difficulty = null;
     const diffCandidates = document.querySelectorAll(
-      'div[class*="text-difficulty"], div[class*="text-olive"], div[class*="text-yellow"], div[class*="text-pink"], span[class*="text-difficulty"]'
+      'div[class*="text-difficulty"], span[class*="text-difficulty"], div[class*="text-olive"], div[class*="text-yellow"], div[class*="text-pink"], div[class*="rounded-full"], span[class*="rounded-full"]'
     );
     for (const el of diffCandidates) {
+      if (el.children.length > 0) continue;
       const txt = (el.textContent || '').trim();
       if (txt === 'Easy' || txt === 'Medium' || txt === 'Hard') {
         difficulty = txt;
@@ -76,11 +113,14 @@
       }
     }
 
-    sendMeta({
-      activityType: 'problem',
-      difficulty,
-      section: difficulty || 'Problem',
-    });
+    sendMeta(
+      {
+        activityType: 'problem',
+        difficulty,
+        section,
+      },
+      title
+    );
   }
 
   function extractGitHubMeta() {
@@ -116,14 +156,38 @@
     }
   }
 
+  function onRouteChange() {
+    window.setTimeout(runExtractor, 350);
+    window.setTimeout(runExtractor, 1400);
+  }
+
+  // Hook SPA History API so switching problems inside LeetCode updates immediately!
+  try {
+    const origPush = history.pushState;
+    const origReplace = history.replaceState;
+    history.pushState = function (...args) {
+      const ret = origPush.apply(this, args);
+      onRouteChange();
+      return ret;
+    };
+    history.replaceState = function (...args) {
+      const ret = origReplace.apply(this, args);
+      onRouteChange();
+      return ret;
+    };
+  } catch {
+    // Ignore read-only history edge cases
+  }
+  window.addEventListener('popstate', onRouteChange);
+
   runExtractor();
-  window.setTimeout(runExtractor, 1800);
+  window.setTimeout(runExtractor, 1500);
 
   let lastHref = location.href;
   window.setInterval(() => {
     if (location.href !== lastHref) {
       lastHref = location.href;
-      window.setTimeout(runExtractor, 1000);
+      onRouteChange();
     }
-  }, 1500);
+  }, 1000);
 })();

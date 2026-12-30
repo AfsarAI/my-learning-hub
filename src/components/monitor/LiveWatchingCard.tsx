@@ -1,33 +1,28 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
-  Bot,
-  Code2,
   ExternalLink,
-  FileText,
   Film,
-  GitBranch,
-  Globe,
   GraduationCap,
-  Monitor,
   Pause,
   Radio,
-  Sparkles,
-  Terminal,
-  Tv,
+  Volume2,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { CurrentlyWatchingInfo, LiveStatus } from '../../services/monitorService';
 import { formatStudyMinutes, formatTimestamp } from '../../utils/format';
+import { PlatformLogo } from './PlatformLogo';
 
 interface LiveWatchingCardProps {
   status: LiveStatus;
-  watching: CurrentlyWatchingInfo;
+  watching?: CurrentlyWatchingInfo | null;
+  visibleSessions?: CurrentlyWatchingInfo[];
+  backgroundMedia?: CurrentlyWatchingInfo[];
   serverNow?: string;
 }
 
 const BUCKET_LABELS: Record<string, string> = {
-  hub: 'On My Learning Hub',
+  hub: 'My Learning Hub',
   iitm: 'IITM BS Portal',
   leetcode: 'LeetCode',
   coding_other: 'Coding Practice',
@@ -42,9 +37,9 @@ const BUCKET_LABELS: Record<string, string> = {
   desktop_other: 'Desktop App',
   mobile_study: 'Mobile Study',
   mobile_other: 'Mobile App',
-  yt_study: 'On YouTube.com',
-  yt_entertainment: 'On YouTube.com',
-  yt_shorts: 'On YouTube.com',
+  yt_study: 'YouTube.com',
+  yt_entertainment: 'YouTube.com',
+  yt_shorts: 'YouTube.com',
   distraction: 'Distraction',
   other: 'Browser',
 };
@@ -55,7 +50,20 @@ const DIFF_BADGE: Record<'Easy' | 'Medium' | 'Hard', string> = {
   Hard: 'border-rose-500/35 bg-rose-500/12 text-rose-500',
 };
 
-export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCardProps) {
+function SingleSessionCard({
+  status,
+  watching,
+  serverNow,
+  compact = false,
+  showSideBySideBadge = false,
+}: {
+  status: LiveStatus;
+  watching: CurrentlyWatchingInfo;
+  serverNow?: string;
+  compact?: boolean;
+  showSideBySideBadge?: boolean;
+}) {
+  const effectiveItemStatus = watching.sessionStatus ?? status;
   const isBrowser = watching.source === 'browser';
   const isDesktop = watching.source === 'desktop';
   const isYouTubeCom = watching.source === 'youtube_com';
@@ -78,11 +86,11 @@ export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCa
   const isVideoLike = (!isBrowser && !isDesktop) || hasEmbeddedVideo;
 
   const isWatching =
-    (status === 'watching' || status === 'active') &&
+    (effectiveItemStatus === 'watching' || effectiveItemStatus === 'active') &&
     (!isVideoLike || watching.isPlaying !== false);
   const isPaused =
-    status === 'paused' ||
-    (isVideoLike && (status === 'watching' || status === 'active') && watching.isPlaying === false);
+    effectiveItemStatus === 'paused' ||
+    (isVideoLike && (effectiveItemStatus === 'watching' || effectiveItemStatus === 'active') && watching.isPlaying === false);
 
   const isDistraction =
     (isYouTubeCom && (watching.classification === 'entertainment' || watching.classification === 'shorts')) ||
@@ -99,15 +107,9 @@ export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCa
       : 1;
   const basePosition = Math.max(0, Number(watching.positionSeconds) || 0);
 
-  const anchorKey = `${watching.source ?? 'hub'}:${watching.pageKey ?? watching.videoId}:${watching.syncedAt ?? ''}:${basePosition}:${isWatching ? 1 : 0}`;
+  const anchorKey = `${watching.clientId ?? watching.source ?? 'hub'}:${watching.pageKey ?? watching.videoId}:${watching.syncedAt ?? ''}:${basePosition}:${isWatching ? 1 : 0}`;
 
-  const [anchor, setAnchor] = useState<{
-    key: string;
-    localAtMs: number;
-    basePos: number;
-    elapsedOffsetSec: number;
-    sessionStartMs: number;
-  }>(() => {
+  const [anchor, setAnchor] = useState(() => {
     const serverMs = serverNow ? Date.parse(serverNow) : Date.now();
     const syncedMs = watching.syncedAt ? Date.parse(watching.syncedAt) : serverMs;
     const sessionMs = Date.parse(watching.sessionStartedAt || watching.startedAt);
@@ -180,331 +182,397 @@ export function LiveWatchingCard({ status, watching, serverNow }: LiveWatchingCa
     ? isShortsAlert
       ? 'border-rose-500/45 bg-rose-500/[0.06] dark:bg-rose-500/[0.08]'
       : 'border-amber-500/45 bg-amber-500/[0.06] dark:bg-amber-500/[0.08]'
-    : isBrowser && sourceBucket === 'iitm'
+    : sourceBucket === 'iitm'
       ? 'border-indigo-500/35 bg-indigo-500/[0.05] dark:bg-indigo-500/[0.07]'
-      : isWatching
-        ? 'border-red-500/35 bg-red-500/[0.04] dark:bg-red-500/[0.06]'
-        : 'border-amber-500/35 bg-amber-500/[0.04] dark:bg-amber-500/[0.05]';
-
-  const renderPlatformIcon = () => {
-    if (sourceBucket === 'iitm') return <GraduationCap className="h-7 w-7 text-indigo-400" />;
-    if (sourceBucket === 'leetcode' || sourceBucket === 'coding_other' || sourceBucket === 'desktop_ide') return <Code2 className="h-7 w-7 text-emerald-400" />;
-    if (sourceBucket === 'desktop_dev') return <Terminal className="h-7 w-7 text-sky-400" />;
-    if (sourceBucket === 'desktop_docs') return <FileText className="h-7 w-7 text-violet-400" />;
-    if (sourceBucket === 'desktop_other') return <Monitor className="h-7 w-7 text-zinc-300" />;
-    if (sourceBucket === 'github') return <GitBranch className="h-7 w-7 text-zinc-200" />;
-    if (sourceBucket === 'chatgpt') return <Bot className="h-7 w-7 text-teal-400" />;
-    if (sourceBucket === 'gemini' || sourceBucket === 'other_ai') return <Sparkles className="h-7 w-7 text-sky-400" />;
-    if (sourceBucket === 'distraction') return <AlertTriangle className="h-7 w-7 text-amber-400" />;
-    if (isYouTubeCom) return <Tv className="h-7 w-7 text-red-400" />;
-    return <Globe className="h-7 w-7 text-cyan-400" />;
-  };
+      : showSideBySideBadge && watching.isFocused
+        ? 'border-emerald-500/45 bg-emerald-500/[0.04] ring-1 ring-emerald-500/20'
+        : isWatching
+          ? 'border-red-500/35 bg-red-500/[0.04] dark:bg-red-500/[0.06]'
+          : 'border-amber-500/35 bg-amber-500/[0.04] dark:bg-amber-500/[0.05]';
 
   const diff = watching.contextMeta?.difficulty;
+  const browserTag =
+    watching.browserName &&
+    watching.browserName !== 'Browser' &&
+    watching.source !== 'desktop'
+      ? watching.browserName
+      : null;
 
   return (
-    <AnimatePresence mode="wait">
-      <motion.div
-        key={`${watching.source ?? 'hub'}:${(watching.pageKey ?? watching.videoId) || watching.title}`}
-        initial={{ opacity: 0, y: 6 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: -4 }}
-        transition={{ duration: 0.2 }}
-        className={`rounded-2xl border p-3.5 sm:p-4 transition-colors ${cardSurfaceClass}`}
-      >
-        <div className="flex flex-col gap-4 md:flex-row md:items-center">
-          {/* Left: Video Thumbnail (Hub / YouTube / IITM iframe) OR Compact Platform Card */}
-          {thumbUrl && isVideoLike ? (
-            <div
-              className="relative aspect-video w-full md:w-64 lg:w-72 shrink-0 overflow-hidden rounded-xl border bg-black"
-              style={{ borderColor: 'var(--border-strong)' }}
-            >
-              <img src={thumbUrl} alt={watching.title} className="h-full w-full object-cover" />
+    <motion.div
+      key={`${watching.clientId ?? watching.source ?? 'hub'}:${(watching.pageKey ?? watching.videoId) || watching.title}`}
+      initial={{ opacity: 0, y: 4 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: -3 }}
+      transition={{ duration: 0.16 }}
+      className={`rounded-2xl border p-3.5 sm:p-4 transition-colors ${cardSurfaceClass}`}
+    >
+      <div className={`flex flex-col gap-3.5 ${compact ? 'sm:flex-row sm:items-center' : 'md:flex-row md:items-center md:gap-4'}`}>
+        {/* Left: Real Video Thumbnail OR Crisp Brand Logo Tile */}
+        {thumbUrl && isVideoLike ? (
+          <div
+            className={`relative aspect-video shrink-0 overflow-hidden rounded-xl border bg-black ${
+              compact ? 'w-full sm:w-44' : 'w-full md:w-64 lg:w-72'
+            }`}
+            style={{ borderColor: 'var(--border-strong)' }}
+          >
+            <img src={thumbUrl} alt={watching.title} className="h-full w-full object-cover" />
 
-              <div className="absolute left-2.5 top-2.5 flex items-center gap-1.5">
-                {isWatching ? (
-                  <span className="inline-flex items-center gap-1.5 rounded-md border border-red-500/50 bg-black/80 px-2 py-0.5 text-[10px] font-bold tracking-wider text-red-400 uppercase">
-                    <span className="live-dot-blink h-1.5 w-1.5 rounded-full bg-red-500" />
-                    LIVE
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/45 bg-black/80 px-2 py-0.5 text-[10px] font-bold tracking-wider text-amber-400 uppercase">
-                    <Pause className="h-2.5 w-2.5 fill-current" />
-                    PAUSED
-                  </span>
-                )}
-                {isShort && (
-                  <span className="rounded-md bg-rose-600/90 px-1.5 py-0.5 text-[10px] font-bold text-white uppercase">
-                    Short
-                  </span>
-                )}
-                {playbackRate !== 1 && (
-                  <span className="font-mono-stats rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                    {playbackRate}x
-                  </span>
-                )}
-              </div>
-
-              <span className="font-mono-stats absolute right-2 bottom-2.5 rounded bg-black/85 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                {formatTimestamp(livePos)}
-                {duration ? ` / ${formatTimestamp(duration)}` : ''}
-              </span>
-
-              {duration && (
-                <div className="absolute inset-x-0 bottom-0 h-1 bg-white/25">
-                  <div
-                    className={`h-full transition-[width] duration-700 ease-linear ${
-                      isWatching
-                        ? isDistraction
-                          ? isShortsAlert
-                            ? 'bg-rose-500'
-                            : 'bg-amber-500'
-                          : sourceBucket === 'iitm'
-                            ? 'bg-indigo-500'
-                            : 'bg-red-500'
-                        : 'bg-amber-400'
-                    }`}
-                    style={{ width: `${progressPct}%` }}
-                  />
-                </div>
+            <div className="absolute left-2 top-2 flex items-center gap-1.5">
+              {isWatching ? (
+                <span className="inline-flex items-center gap-1 rounded-md border border-red-500/50 bg-black/80 px-2 py-0.5 text-[10px] font-bold tracking-wider text-red-400 uppercase">
+                  <span className="live-dot-blink h-1.5 w-1.5 rounded-full bg-red-500" />
+                  LIVE
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/45 bg-black/80 px-2 py-0.5 text-[10px] font-bold tracking-wider text-amber-400 uppercase">
+                  <Pause className="h-2.5 w-2.5 fill-current" />
+                  PAUSED
+                </span>
+              )}
+              {isShort && (
+                <span className="rounded-md bg-rose-600/90 px-1.5 py-0.5 text-[10px] font-bold text-white uppercase">
+                  Short
+                </span>
               )}
             </div>
-          ) : (
-            <div
-              className="relative flex h-24 w-full md:h-28 md:w-44 shrink-0 flex-col items-center justify-center gap-1.5 rounded-xl border bg-zinc-950/90"
-              style={{ borderColor: 'var(--border-strong)' }}
-            >
-              <div className="absolute left-2.5 top-2">
+
+            <span className="font-mono-stats absolute right-2 bottom-2.5 rounded bg-black/85 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+              {formatTimestamp(livePos)}
+              {duration ? ` / ${formatTimestamp(duration)}` : ''}
+            </span>
+
+            {duration && (
+              <div className="absolute inset-x-0 bottom-0 h-1 bg-white/25">
+                <div
+                  className={`h-full transition-[width] duration-700 ease-linear ${
+                    isWatching
+                      ? isDistraction
+                        ? isShortsAlert
+                          ? 'bg-rose-500'
+                          : 'bg-amber-500'
+                        : sourceBucket === 'iitm'
+                          ? 'bg-indigo-500'
+                          : 'bg-red-500'
+                      : 'bg-amber-400'
+                  }`}
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="relative shrink-0">
+            <PlatformLogo
+              sourceBucket={sourceBucket}
+              domain={watching.domain}
+              source={watching.source}
+              appKey={watching.contextMeta?.appClass ?? watching.domain}
+              size="hero"
+              difficulty={diff}
+              label={
+                isDesktop
+                  ? watching.contextMeta?.appName || watching.channelName || BUCKET_LABELS[sourceBucket]
+                  : BUCKET_LABELS[sourceBucket] || watching.domain || 'Browser'
+              }
+            />
+            <div className="absolute left-2 top-2">
+              {isWatching ? (
                 <span className="inline-flex items-center gap-1 rounded-md border border-red-500/45 bg-black/80 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-red-400 uppercase">
                   <span className="live-dot-blink h-1.5 w-1.5 rounded-full bg-red-500" />
                   LIVE
                 </span>
-              </div>
-              {renderPlatformIcon()}
-              <span className="font-mono text-[10px] text-zinc-400 truncate max-w-[140px]">
-                {watching.domain || BUCKET_LABELS[sourceBucket] || 'Active'}
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/45 bg-black/80 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-amber-400 uppercase">
+                  <Pause className="h-2.5 w-2.5 fill-current" />
+                  PAUSED
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Right: Metadata + Source Badges + Browser Tag + Live Timer */}
+        <div className="flex flex-1 flex-col justify-between gap-2.5 min-w-0">
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {isWatching ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-red-500/35 bg-red-500/12 px-2 py-0.5 text-[10px] font-bold tracking-wide text-red-500 dark:text-red-400 uppercase">
+                  <span className="live-dot-blink h-1.5 w-1.5 rounded-full bg-red-500" />
+                  <Radio className="h-2.5 w-2.5" />
+                  {isVideoLike ? 'Watching' : 'Active'}
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10px] font-bold tracking-wide text-amber-600 dark:text-amber-400 uppercase">
+                  <Pause className="h-2.5 w-2.5" />
+                  {isPaused ? 'Paused' : 'Away'}
+                </span>
+              )}
+
+              {showSideBySideBadge && (
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                    watching.isFocused
+                      ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-500'
+                      : 'border-zinc-500/30 bg-zinc-500/10 text-zinc-400'
+                  }`}
+                >
+                  {watching.isFocused ? 'Focused' : 'Side-by-side'}
+                </span>
+              )}
+
+              {browserTag && (
+                <span
+                  className="rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+                  style={{
+                    borderColor: 'var(--border-strong)',
+                    backgroundColor: 'var(--bg-surface)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  {browserTag}
+                </span>
+              )}
+
+              {isDistraction && isBrowser && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                  <AlertTriangle className="h-2.5 w-2.5" />
+                  Distraction
+                </span>
+              )}
+
+              {isYouTubeCom && watching.classification === 'study' && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                  <GraduationCap className="h-2.5 w-2.5" />
+                  Study{watching.youtubeCategoryName ? ` • ${watching.youtubeCategoryName}` : ''}
+                </span>
+              )}
+              {isYouTubeCom && watching.classification === 'entertainment' && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                  <AlertTriangle className="h-2.5 w-2.5" />
+                  Entertainment
+                </span>
+              )}
+              {isShortsAlert && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/45 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-500">
+                  <Film className="h-2.5 w-2.5" />
+                  Short
+                </span>
+              )}
+
+              {diff && (
+                <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${DIFF_BADGE[diff]}`}>
+                  {diff}
+                </span>
+              )}
+              {(isBrowser || isDesktop) && watching.contextMeta?.section && watching.contextMeta.section !== diff && (
+                <span
+                  className="rounded-md border px-2 py-0.5 text-[10px] font-semibold"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    backgroundColor: 'var(--bg-surface)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  {watching.contextMeta.section}
+                </span>
+              )}
+
+              <span className="font-mono-stats text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                {isWatching
+                  ? sessionElapsedSec < 60
+                    ? `Live for ${sessionElapsedSec}s`
+                    : `Live for ${formatStudyMinutes(sessionElapsedMin)}`
+                  : isVideoLike
+                    ? `Paused at ${formatTimestamp(livePos)}`
+                    : 'Away'}
               </span>
             </div>
-          )}
 
-          {/* Right: Metadata + Source Badges + Live Ticker / Session Timer */}
-          <div className="flex flex-1 flex-col justify-between gap-3 min-w-0">
-            <div className="space-y-2 min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                {isWatching ? (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-red-500/35 bg-red-500/12 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-red-500 dark:text-red-400 uppercase">
-                    <span className="live-dot-blink h-2 w-2 rounded-full bg-red-500" />
-                    <Radio className="h-3 w-3" />
-                    {isWatching ? (isVideoLike ? 'Now Watching' : 'Active Now') : isPaused ? 'Paused' : 'Away'}
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-amber-600 dark:text-amber-400 uppercase">
-                    <Pause className="h-3 w-3" />
-                    {isPaused ? 'Paused' : 'Idle'}
-                  </span>
-                )}
-
-                {/* Platform Source Badge */}
-                {isDistraction && isBrowser ? (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-600 dark:text-amber-400">
-                    <AlertTriangle className="h-3 w-3" />
-                    Distraction • {watching.domain || 'Site'}
-                  </span>
-                ) : (
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                      sourceBucket === 'iitm'
-                        ? 'border-indigo-500/35 bg-indigo-500/12 text-indigo-500 dark:text-indigo-300'
-                        : sourceBucket === 'leetcode'
-                          ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
-                          : sourceBucket === 'chatgpt'
-                            ? 'border-teal-500/35 bg-teal-500/12 text-teal-600 dark:text-teal-400'
-                            : sourceBucket === 'gemini'
-                              ? 'border-sky-500/35 bg-sky-500/12 text-sky-600 dark:text-sky-400'
-                              : !isBrowser && !isYouTubeCom
-                                ? 'border-rose-500/30 bg-rose-500/10 text-rose-500'
-                                : ''
-                    }`}
-                    style={
-                      sourceBucket === 'iitm' ||
-                      sourceBucket === 'leetcode' ||
-                      sourceBucket === 'chatgpt' ||
-                      sourceBucket === 'gemini' ||
-                      (!isBrowser && !isYouTubeCom)
-                        ? undefined
-                        : {
-                            borderColor: 'var(--border-strong)',
-                            backgroundColor: 'var(--bg-surface)',
-                            color: 'var(--text-primary)',
-                          }
-                    }
-                  >
-                    {isDesktop
-                      ? `LIVE • ${watching.contextMeta?.appName || watching.channelName || BUCKET_LABELS[sourceBucket]}`
-                      : BUCKET_LABELS[sourceBucket] || watching.domain || 'Browser'}
-                  </span>
-                )}
-
-                {/* Extra Context Badges */}
-                {isYouTubeCom && watching.classification === 'study' && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-0.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
-                    <GraduationCap className="h-3 w-3" />
-                    Study{watching.youtubeCategoryName ? ` • ${watching.youtubeCategoryName}` : ''}
-                  </span>
-                )}
-                {isYouTubeCom && watching.classification === 'entertainment' && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-600 dark:text-amber-400">
-                    <AlertTriangle className="h-3 w-3" />
-                    Entertainment
-                  </span>
-                )}
-                {isShortsAlert && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/45 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-bold text-rose-500">
-                    <Film className="h-3 w-3" />
-                    YouTube Short
-                  </span>
-                )}
-                {diff && (
-                  <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${DIFF_BADGE[diff]}`}>
-                    {diff}
-                  </span>
-                )}
-                {(isBrowser || isDesktop) && watching.contextMeta?.section && watching.contextMeta.section !== diff && (
-                  <span
-                    className="rounded-md border px-2 py-0.5 text-[10px] font-semibold"
-                    style={{
-                      borderColor: 'var(--border-subtle)',
-                      backgroundColor: 'var(--bg-surface)',
-                      color: 'var(--text-secondary)',
-                    }}
-                  >
-                    {watching.contextMeta.section}
-                  </span>
-                )}
-
-                <span className="font-mono-stats text-xs" style={{ color: 'var(--text-muted)' }}>
-                  {isWatching
-                    ? sessionElapsedSec < 60
-                      ? `Live for ${sessionElapsedSec}s`
-                      : `Live for ${formatStudyMinutes(sessionElapsedMin)}`
-                    : isVideoLike
-                      ? `Paused at ${formatTimestamp(livePos)}`
-                      : 'Idle'}
-                </span>
-              </div>
-
-              {targetUrl ? (
-                <a
-                  href={targetUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="group inline-flex max-w-full items-start gap-1.5 text-left"
-                >
-                  <h2
-                    className="line-clamp-2 text-base sm:text-lg font-bold tracking-tight leading-snug group-hover:text-rose-500 transition-colors"
-                    style={{ color: 'var(--text-primary)' }}
-                  >
-                    {watching.title}
-                  </h2>
-                  <ExternalLink
-                    className="mt-1 h-3.5 w-3.5 shrink-0 opacity-60 group-hover:text-rose-500 group-hover:opacity-100"
-                    style={{ color: 'var(--text-muted)' }}
-                  />
-                </a>
-              ) : (
+            {targetUrl ? (
+              <a
+                href={targetUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="group inline-flex max-w-full items-start gap-1.5 text-left"
+              >
                 <h2
-                  className="line-clamp-2 text-base sm:text-lg font-bold tracking-tight leading-snug"
+                  className={`line-clamp-2 font-bold tracking-tight leading-snug group-hover:text-rose-500 transition-colors ${
+                    compact ? 'text-sm sm:text-base' : 'text-base sm:text-lg'
+                  }`}
                   style={{ color: 'var(--text-primary)' }}
                 >
                   {watching.title}
                 </h2>
-              )}
+                <ExternalLink
+                  className="mt-1 h-3.5 w-3.5 shrink-0 opacity-60 group-hover:text-rose-500 group-hover:opacity-100"
+                  style={{ color: 'var(--text-muted)' }}
+                />
+              </a>
+            ) : (
+              <h2
+                className={`line-clamp-2 font-bold tracking-tight leading-snug ${
+                  compact ? 'text-sm sm:text-base' : 'text-base sm:text-lg'
+                }`}
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {watching.title}
+              </h2>
+            )}
 
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                {watching.subjectName && !isBrowser && !isDesktop && (
-                  <span
-                    className="rounded-md border px-2 py-0.5 text-[11px] font-semibold"
-                    style={{
-                      borderColor: 'var(--border-subtle)',
-                      backgroundColor: 'var(--bg-surface)',
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    {watching.subjectName}
-                  </span>
-                )}
-                {watching.channelName && <span className="font-medium">{watching.channelName}</span>}
-                {watching.playlistTitle && (
-                  <span className="truncate max-w-[260px]" style={{ color: 'var(--text-muted)' }}>
-                    • {watching.playlistTitle}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* Bottom Progress Bar (for video sessions with duration) */}
-            {isVideoLike && duration && (
-              <div className="space-y-1.5 pt-1">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="font-mono-stats flex items-center gap-2">
-                    <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
-                      {formatTimestamp(livePos)}
-                    </span>
-                    <span style={{ color: 'var(--text-muted)' }}>/ {formatTimestamp(duration)}</span>
-                    <span
-                      className={`font-semibold ${
-                        isWatching
-                          ? isDistraction
-                            ? isShortsAlert
-                              ? 'text-rose-500'
-                              : 'text-amber-500'
-                            : sourceBucket === 'iitm'
-                              ? 'text-indigo-500'
-                              : 'text-red-500'
-                          : 'text-amber-500'
-                      }`}
-                    >
-                      ({Math.round(progressPct)}%)
-                    </span>
-                  </div>
-
-                  {targetUrl && (
-                    <a
-                      href={targetUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 hover:underline"
-                    >
-                      {isShort ? 'Open Short' : isBrowser ? 'Open Lecture' : `Open at ${formatTimestamp(livePos)}`}
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
-                </div>
-
-                <div
-                  className="h-1.5 w-full overflow-hidden rounded-full"
-                  style={{ backgroundColor: 'var(--bg-surface)' }}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
+              {watching.subjectName && !isBrowser && !isDesktop && (
+                <span
+                  className="rounded-md border px-2 py-0.5 text-[11px] font-semibold"
+                  style={{
+                    borderColor: 'var(--border-subtle)',
+                    backgroundColor: 'var(--bg-surface)',
+                    color: 'var(--text-primary)',
+                  }}
                 >
-                  <div
-                    className={`h-full rounded-full transition-[width] duration-700 ease-linear ${
+                  {watching.subjectName}
+                </span>
+              )}
+              {watching.channelName &&
+                watching.channelName.toLowerCase() !== 'leetcode.com' &&
+                watching.channelName.toLowerCase() !== 'gemini.google.com' &&
+                watching.channelName.toLowerCase() !== 'chatgpt.com' && (
+                  <span className="font-medium">{watching.channelName}</span>
+                )}
+              {watching.playlistTitle && (
+                <span className="truncate max-w-[240px]" style={{ color: 'var(--text-muted)' }}>
+                  • {watching.playlistTitle}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {isVideoLike && duration && (
+            <div className="space-y-1.5 pt-0.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="font-mono-stats flex items-center gap-1.5">
+                  <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
+                    {formatTimestamp(livePos)}
+                  </span>
+                  <span style={{ color: 'var(--text-muted)' }}>/ {formatTimestamp(duration)}</span>
+                  <span
+                    className={`font-semibold ${
                       isWatching
                         ? isDistraction
                           ? isShortsAlert
-                            ? 'bg-rose-500'
-                            : 'bg-amber-500'
+                            ? 'text-rose-500'
+                            : 'text-amber-500'
                           : sourceBucket === 'iitm'
-                            ? 'bg-indigo-500'
-                            : 'bg-red-500'
-                        : 'bg-amber-400'
+                            ? 'text-indigo-500'
+                            : 'text-red-500'
+                        : 'text-amber-500'
                     }`}
-                    style={{ width: `${progressPct}%` }}
-                  />
+                  >
+                    ({Math.round(progressPct)}%)
+                  </span>
                 </div>
+
+                {targetUrl && (
+                  <a
+                    href={targetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 hover:underline"
+                  >
+                    {isShort ? 'Open Short' : isBrowser ? 'Open Lecture' : `Open at ${formatTimestamp(livePos)}`}
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
               </div>
-            )}
-          </div>
+
+              <div
+                className="h-1.5 w-full overflow-hidden rounded-full"
+                style={{ backgroundColor: 'var(--bg-surface)' }}
+              >
+                <div
+                  className={`h-full rounded-full transition-[width] duration-700 ease-linear ${
+                    isWatching
+                      ? isDistraction
+                        ? isShortsAlert
+                          ? 'bg-rose-500'
+                          : 'bg-amber-500'
+                        : sourceBucket === 'iitm'
+                          ? 'bg-indigo-500'
+                          : 'bg-red-500'
+                      : 'bg-amber-400'
+                  }`}
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+            </div>
+          )}
         </div>
-      </motion.div>
-    </AnimatePresence>
+      </div>
+    </motion.div>
+  );
+}
+
+export function LiveWatchingCard({
+  status,
+  watching,
+  visibleSessions,
+  backgroundMedia,
+  serverNow,
+}: LiveWatchingCardProps) {
+  const sessions =
+    visibleSessions && visibleSessions.length > 0
+      ? visibleSessions
+      : watching
+        ? [watching]
+        : [];
+
+  if (sessions.length === 0) return null;
+  const isSplitScreen = sessions.length > 1;
+
+  return (
+    <div className="space-y-2.5">
+      {isSplitScreen && (
+        <div className="flex items-center gap-2 text-[11px] font-bold tracking-wide uppercase text-red-500 dark:text-red-400">
+          <span className="live-dot-blink h-2 w-2 rounded-full bg-red-500" />
+          <span>LIVE • {sessions.length} windows side-by-side</span>
+        </div>
+      )}
+
+      <AnimatePresence mode="popLayout">
+        <div className={isSplitScreen ? 'grid grid-cols-1 gap-3.5 lg:grid-cols-2' : ''}>
+          {sessions.map((session) => (
+            <SingleSessionCard
+              key={session.clientId ? `${session.clientId}:${session.pageKey ?? session.videoId}` : `${session.source ?? 'hub'}:${session.title}`}
+              status={session.sessionStatus ?? status}
+              watching={session}
+              serverNow={serverNow}
+              compact={isSplitScreen}
+              showSideBySideBadge={isSplitScreen}
+            />
+          ))}
+        </div>
+      </AnimatePresence>
+
+      {backgroundMedia && backgroundMedia.length > 0 && (
+        <div
+          className="flex flex-wrap items-center gap-2 rounded-xl border px-3.5 py-2 text-xs"
+          style={{
+            borderColor: 'var(--border-subtle)',
+            backgroundColor: 'var(--bg-canvas)',
+            color: 'var(--text-secondary)',
+          }}
+        >
+          <Volume2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+          <span className="font-semibold">Also playing in background:</span>
+          {backgroundMedia.map((bg, i) => (
+            <span key={`${bg.clientId ?? i}:${bg.videoId}`} className="truncate max-w-[320px]">
+              {bg.title}
+              {bg.browserName ? ` • ${bg.browserName}` : ''}
+              {i < backgroundMedia.length - 1 ? ',' : ''}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
