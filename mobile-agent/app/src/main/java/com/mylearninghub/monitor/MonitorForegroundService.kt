@@ -38,6 +38,10 @@ class MonitorForegroundService : Service() {
         const val CHANNEL_ID = "mlh_monitor_channel"
         const val NOTIF_ID = 1801
         const val ACTION_STOP = "com.mylearninghub.monitor.STOP"
+        private const val ACTIVE_POLL_MS = 2_500L
+        private const val DELTA_FLUSH_MS = 20_000L
+        private const val KEEPALIVE_SCREEN_ON_MS = 30_000L
+        private const val KEEPALIVE_SCREEN_OFF_MS = 90_000L
 
         @Volatile
         var isRunning = false
@@ -62,6 +66,13 @@ class MonitorForegroundService : Service() {
     private var tickFuture: ScheduledFuture<*>? = null
     private val pendingSeconds = ConcurrentHashMap<String, Int>()
     private val labelCache = ConcurrentHashMap<String, String>()
+
+    private val transientSystemPackages = setOf(
+        "com.android.systemui",
+        "com.google.android.inputmethod.latin",
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller"
+    )
 
     @Volatile
     private var screenOn = true
@@ -124,14 +135,14 @@ class MonitorForegroundService : Service() {
             executor.execute { sendSnapshot(forceFlushDeltas = false) }
         }
 
-        // Poll every 4s while screen is unlocked; sleeps cleanly when screen is off (90s keepalive)
+        // Poll every 2.5s while unlocked; sleeps cleanly to 90s keepalive when screen is off
         tickFuture = executor.scheduleWithFixedDelay({
             try {
                 onTick()
             } catch (_: Exception) {
                 // Keep service resilient
             }
-        }, 1, 4, TimeUnit.SECONDS)
+        }, 600L, ACTIVE_POLL_MS, TimeUnit.MILLISECONDS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -160,7 +171,6 @@ class MonitorForegroundService : Service() {
         } catch (_: Exception) {
         }
         unregisterPhoneStateObserver()
-        // Send offline ping best-effort
         val url = MonitorPrefs.getServerUrl(this)
         val token = MonitorPrefs.getToken(this)
         if (token.startsWith("mlh_ext_")) {
@@ -168,6 +178,8 @@ class MonitorForegroundService : Service() {
                 val payload = JSONObject().apply {
                     put("liveStatus", "offline")
                     put("screenOn", false)
+                    put("usageAccessGranted", PermissionHelper.hasUsageAccess(this@MonitorForegroundService))
+                    put("notificationAccessGranted", PermissionHelper.hasNotificationAccess(this@MonitorForegroundService))
                 }
                 MonitorApiClient.sendMobileHeartbeat(url, token, payload)
             }
@@ -184,29 +196,42 @@ class MonitorForegroundService : Service() {
         lastTickMs = now
 
         if (!screenOn && LiveSignalBus.currentCall() == null) {
-            // Minimal battery drain when locked: 1 keepalive every 90s
-            if (now - lastKeepAliveMs >= 90_000L) {
+            if (now - lastKeepAliveMs >= KEEPALIVE_SCREEN_OFF_MS) {
                 sendSnapshot(forceFlushDeltas = true)
             }
             return
         }
 
+        val usageGranted = PermissionHelper.hasUsageAccess(this)
+        if (!usageGranted) {
+            lastPackage = null
+            lastAppName = null
+            if (now - lastKeepAliveMs >= KEEPALIVE_SCREEN_ON_MS) {
+                sendSnapshot(forceFlushDeltas = false)
+            }
+            return
+        }
+
         val fgPkg = queryForegroundPackage(now)
-        if (!fgPkg.isNullOrBlank() && fgPkg != packageName) {
+        if (!fgPkg.isNullOrBlank()) {
             if (dtSec > 0 && lastPackage == fgPkg) {
                 pendingSeconds[fgPkg] = (pendingSeconds[fgPkg] ?: 0) + dtSec
             }
             val changed = fgPkg != lastPackage
-            lastPackage = fgPkg
-            lastAppName = resolveAppName(fgPkg)
             if (changed) {
-                sendSnapshot(forceFlushDeltas = false)
+                val prevPkg = lastPackage
+                if (prevPkg != null && dtSec > 0) {
+                    pendingSeconds[prevPkg] = (pendingSeconds[prevPkg] ?: 0) + dtSec
+                }
+                lastPackage = fgPkg
+                lastAppName = resolveAppName(fgPkg)
+                sendSnapshot(forceFlushDeltas = pendingSeconds.isNotEmpty())
                 return
             }
         }
 
-        val deltaDue = now - lastDeltaFlushMs >= 40_000L && pendingSeconds.isNotEmpty()
-        val keepDue = now - lastKeepAliveMs >= 45_000L
+        val deltaDue = now - lastDeltaFlushMs >= DELTA_FLUSH_MS && pendingSeconds.isNotEmpty()
+        val keepDue = now - lastKeepAliveMs >= KEEPALIVE_SCREEN_ON_MS
         if (deltaDue || keepDue) {
             sendSnapshot(forceFlushDeltas = deltaDue)
         }
@@ -218,16 +243,21 @@ class MonitorForegroundService : Service() {
         if (!token.startsWith("mlh_ext_")) return
 
         val now = System.currentTimeMillis()
+        val usageGranted = PermissionHelper.hasUsageAccess(this)
+        val notifGranted = PermissionHelper.hasNotificationAccess(this)
         val call = LiveSignalBus.currentCall()
         val inc = LiveSignalBus.incognitoOpen.get()
         val media = LiveSignalBus.activeMedia.get()
         val domain = LiveSignalBus.browserDomain.get()
         val isShort = LiveSignalBus.youtubeShortVisible.get()
 
-        val sig = "$screenOn|${lastPackage.orEmpty()}|${call?.type.orEmpty()}|${call?.app.orEmpty()}|$inc|${media?.title.orEmpty()}|${domain.orEmpty()}|$isShort"
-        val shouldFlushDeltas = forceFlushDeltas || (now - lastDeltaFlushMs >= 40_000L)
+        val effectivePkg = if (usageGranted) lastPackage else null
+        val effectiveApp = if (usageGranted) lastAppName else null
 
-        if (!shouldFlushDeltas && sig == lastSentSig && now - lastKeepAliveMs < 25_000L) {
+        val sig = "$screenOn|$usageGranted|$notifGranted|${effectivePkg.orEmpty()}|${call?.type.orEmpty()}|${call?.app.orEmpty()}|$inc|${media?.title.orEmpty()}|${domain.orEmpty()}|$isShort"
+        val shouldFlushDeltas = forceFlushDeltas || (now - lastDeltaFlushMs >= DELTA_FLUSH_MS)
+
+        if (!shouldFlushDeltas && sig == lastSentSig && now - lastKeepAliveMs < 20_000L) {
             return
         }
 
@@ -235,11 +265,20 @@ class MonitorForegroundService : Service() {
         val studyDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(now))
         val tzOffsetMin = -(TimeZone.getDefault().getOffset(now) / 60_000)
 
+        val liveStatus = when {
+            call != null -> "call"
+            !screenOn -> "screen_off"
+            !effectivePkg.isNullOrBlank() || !effectiveApp.isNullOrBlank() -> "active"
+            else -> "idle"
+        }
+
         val body = JSONObject().apply {
-            put("liveStatus", if (call != null) "call" else if (!screenOn) "screen_off" else "active")
+            put("liveStatus", liveStatus)
             put("screenOn", screenOn)
-            put("packageName", lastPackage ?: JSONObject.NULL)
-            put("appName", lastAppName ?: JSONObject.NULL)
+            put("usageAccessGranted", usageGranted)
+            put("notificationAccessGranted", notifGranted)
+            put("packageName", effectivePkg ?: JSONObject.NULL)
+            put("appName", effectiveApp ?: JSONObject.NULL)
             put("incognitoOpen", inc)
             if (domain != null) put("browserDomain", domain)
             if (batteryPct != null) put("batteryPercent", batteryPct)
@@ -293,41 +332,63 @@ class MonitorForegroundService : Service() {
             lastKeepAliveMs = now
             val statusLabel = when {
                 call != null -> "On ${call.app} ${call.type} call"
-                !screenOn -> "Screen locked"
-                else -> lastAppName ?: "Active"
+                !screenOn -> "Screen locked • Idle"
+                !usageGranted -> "Grant Usage Access below to detect active apps (WhatsApp, YouTube, etc.)"
+                !effectiveApp.isNullOrBlank() -> "$effectiveApp • Active"
+                else -> "Waiting for first app switch..."
             }
             val incTag = if (inc) " • Incognito" else ""
             LiveSignalBus.lastPreview.set("$statusLabel$incTag")
             MonitorPrefs.recordSync(this, "$statusLabel$incTag")
-            updateNotification("$statusLabel$incTag")
+            LiveSignalBus.notifyUiOnly()
+            updateNotification(if (!usageGranted && call == null && screenOn) "Grant Usage Access to detect apps" else "$statusLabel$incTag")
         }
     }
 
     private fun queryForegroundPackage(nowMs: Long): String? {
         val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
         return try {
-            val events = usm.queryEvents(nowMs - 15_000L, nowMs)
+            // 1. Primary: queryEvents over last 5 minutes for instant foreground transitions
+            val events = usm.queryEvents(nowMs - 300_000L, nowMs)
             val event = UsageEvents.Event()
             var latestPkg: String? = null
             var latestTs = 0L
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
+                val pkg = event.packageName ?: continue
+                if (pkg == packageName || pkg in transientSystemPackages) continue
                 val isForeground =
                     event.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
                     @Suppress("DEPRECATION")
                     (event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND)
                 if (isForeground && event.timeStamp >= latestTs) {
                     latestTs = event.timeStamp
-                    latestPkg = event.packageName
+                    latestPkg = pkg
                 }
             }
-            latestPkg ?: lastPackage
+            if (!latestPkg.isNullOrBlank()) return latestPkg
+
+            // 2. Fallback: queryUsageStats (daily) if user stayed in the same app >5 min with no switch event
+            val stats = usm.queryUsageStats(
+                UsageStatsManager.INTERVAL_DAILY,
+                nowMs - 86_400_000L,
+                nowMs
+            )
+            val best = stats
+                ?.filter { it.packageName != packageName && it.packageName !in transientSystemPackages && it.lastTimeUsed > 0L }
+                ?.maxByOrNull { it.lastTimeUsed }
+            best?.packageName ?: lastPackage
         } catch (_: SecurityException) {
+            null
+        } catch (_: Exception) {
             null
         }
     }
 
     private fun resolveAppName(pkg: String): String {
+        if (pkg.contains("launcher", ignoreCase = true) || pkg.contains("home", ignoreCase = true)) {
+            return "Home Screen"
+        }
         labelCache[pkg]?.let { return it }
         val resolved = try {
             val pm = packageManager
@@ -364,9 +425,7 @@ class MonitorForegroundService : Service() {
 
     private fun registerPhoneStateObserver() {
         val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
-        val hasPerm = checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) ==
-            PackageManager.PERMISSION_GRANTED
-        if (!hasPerm) return
+        if (!PermissionHelper.hasPhoneState(this)) return
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

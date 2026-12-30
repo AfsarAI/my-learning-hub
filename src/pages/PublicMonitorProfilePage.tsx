@@ -849,7 +849,7 @@ export function PublicMonitorProfilePage() {
                       </p>
                     )}
 
-                    {/* Online / Away / Offline Status Pill (Live/Active/Paused expands dedicated card below!) */}
+                    {/* Dual-Device Online / Away / Offline Status Pill */}
                     {!(
                       (report.profile.liveStatus === 'watching' ||
                         report.profile.liveStatus === 'active' ||
@@ -858,21 +858,57 @@ export function PublicMonitorProfilePage() {
                         report.profile.currentlyWatching)
                     ) && (() => {
                       const ls = report.profile.liveStatus;
-                      const isAway = ls === 'away' || ls === 'idle';
-                      const isOnline = ls === 'online';
+                      const ms = report.profile.mobileState;
+                      const laptopOnline = ls === 'online';
+                      const laptopAway = ls === 'away' || ls === 'idle';
+                      const mobileStatus = ms?.status ?? 'offline';
+                      const mobileActive =
+                        mobileStatus === 'active' ||
+                        mobileStatus === 'call' ||
+                        mobileStatus === 'video_call' ||
+                        mobileStatus === 'incoming_call';
+                      const mobileIdleOrLocked =
+                        mobileStatus === 'idle' || mobileStatus === 'screen_off';
+                      const mobileConnected = mobileActive || mobileIdleOrLocked;
+
+                      const anyOnline = laptopOnline || mobileActive;
+                      const anyAwayOnly = !anyOnline && (laptopAway || mobileIdleOrLocked);
                       const lastRef = report.profile.lastSeenAt || report.profile.lastActiveAt;
+
+                      let pillText: string;
+                      if (laptopOnline && mobileActive) {
+                        pillText = 'Online • Laptop & Mobile active';
+                      } else if (laptopOnline && mobileIdleOrLocked) {
+                        pillText = 'Online • Laptop active • Mobile idle';
+                      } else if (!laptopOnline && !laptopAway && mobileActive) {
+                        pillText = 'Online • Mobile active';
+                      } else if (laptopOnline && !mobileConnected) {
+                        pillText = 'Online • Laptop active';
+                      } else if (laptopAway && mobileActive) {
+                        pillText = 'Online • Mobile active • Laptop away';
+                      } else if (anyAwayOnly) {
+                        pillText =
+                          !laptopOnline && !laptopAway && mobileIdleOrLocked
+                            ? 'Online • Mobile connected (Idle)'
+                            : `Online • Away / Idle${report.profile.lastActiveAt ? ` • Active ${formatRelativeTime(report.profile.lastActiveAt)}` : ''}`;
+                      } else if (lastRef) {
+                        pillText = `Offline • Last seen ${formatRelativeTime(lastRef)}`;
+                      } else {
+                        pillText = 'Offline • No recent activity yet';
+                      }
+
                       return (
                         <div className="flex flex-wrap items-center gap-2 pt-0.5">
                           <span
                             className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium ${
-                              isAway
+                              anyAwayOnly
                                 ? 'border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-300'
-                                : isOnline
+                                : anyOnline
                                   ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
                                   : ''
                             }`}
                             style={
-                              isAway || isOnline
+                              anyAwayOnly || anyOnline
                                 ? undefined
                                 : {
                                     borderColor: 'var(--border-subtle)',
@@ -883,20 +919,14 @@ export function PublicMonitorProfilePage() {
                           >
                             <span
                               className={`h-2 w-2 shrink-0 rounded-full ${
-                                isAway
+                                anyAwayOnly
                                   ? 'bg-amber-500'
-                                  : isOnline
+                                  : anyOnline
                                     ? 'bg-emerald-500'
                                     : 'bg-zinc-400'
                               }`}
                             />
-                            {isAway
-                              ? `Online • Away from keyboard (Idle)${report.profile.lastActiveAt ? ` • Active ${formatRelativeTime(report.profile.lastActiveAt)}` : ''}`
-                              : isOnline
-                                ? 'Online • Laptop active'
-                                : lastRef
-                                  ? `Offline • Last seen ${formatRelativeTime(lastRef)}`
-                                  : 'Offline • No recent activity yet'}
+                            {pillText}
                           </span>
                         </div>
                       );

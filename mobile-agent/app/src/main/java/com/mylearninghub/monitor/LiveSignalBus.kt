@@ -18,7 +18,8 @@ data class MediaSignal(
 
 /**
  * Thread-safe in-memory state bridge between NotificationListener,
- * AccessibilityService (optional), Telephony callback, and MonitorForegroundService.
+ * AccessibilityService (optional), Telephony callback, MonitorForegroundService,
+ * and MainActivity live preview.
  * Never persists raw notification text or caller names/numbers.
  */
 object LiveSignalBus {
@@ -33,12 +34,24 @@ object LiveSignalBus {
     @Volatile
     private var changeListener: (() -> Unit)? = null
 
+    @Volatile
+    private var uiListener: (() -> Unit)? = null
+
     fun setChangeListener(listener: (() -> Unit)?) {
         changeListener = listener
     }
 
+    fun setUiListener(listener: (() -> Unit)?) {
+        uiListener = listener
+    }
+
     fun notifyChanged() {
         changeListener?.invoke()
+        uiListener?.invoke()
+    }
+
+    fun notifyUiOnly() {
+        uiListener?.invoke()
     }
 
     fun currentCall(): CallSignal? {

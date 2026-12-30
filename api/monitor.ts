@@ -2898,11 +2898,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         prevMob.packageName === packageName &&
         prevMob.callType === (parsedCall?.type ?? null);
 
+      const usageAccessGranted =
+        typeof body.usageAccessGranted === 'boolean' ? body.usageAccessGranted : null;
+      const notificationAccessGranted =
+        typeof body.notificationAccessGranted === 'boolean' ? body.notificationAccessGranted : null;
+
       const mobileState: MobileLiveState = {
         status: mobileStatus,
-        appName: parsedCall ? parsedCall.label : !screenOn ? 'Screen locked' : appCls.safeLabel,
+        appName: parsedCall
+          ? parsedCall.label
+          : !screenOn
+            ? 'Screen locked'
+            : mobileStatus === 'idle'
+              ? null
+              : appCls.safeLabel,
         packageName: packageName ?? null,
-        category: parsedCall ? 'Calls' : !screenOn ? 'Idle' : appCls.appCategory,
+        category: parsedCall ? 'Calls' : !screenOn ? 'Idle' : mobileStatus === 'idle' ? 'Idle' : appCls.appCategory,
         sourceBucket: appCls.sourceBucket as 'mobile_study' | 'mobile_other',
         classification: !screenOn && !parsedCall ? 'other' : appCls.classification,
         callType: parsedCall?.type ?? null,
@@ -2913,6 +2924,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         activeMediaApp,
         currentDomain: isSensitivePkg ? null : browserDomain ? browserDomain.toLowerCase().replace(/^www\./, '') : null,
         screenOn,
+        usageAccessGranted,
+        notificationAccessGranted,
         batteryPercent,
         isCharging,
         sessionStartedAt: sameSession && prevMob?.sessionStartedAt ? prevMob.sessionStartedAt : nowIso,

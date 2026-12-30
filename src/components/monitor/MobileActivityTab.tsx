@@ -137,9 +137,13 @@ export function MobileActivityTab({
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
               {mobileState?.status === 'screen_off'
                 ? 'Connected • Screen locked'
-                : mobileState?.status === 'call' || mobileState?.status === 'video_call' || mobileState?.status === 'incoming_call'
-                  ? `Live • ${mobileState.callLabel || 'On Call'}`
-                  : `Live • ${mobileState?.appName || 'Active'}`}
+                : mobileState?.status === 'idle'
+                  ? mobileState.usageAccessGranted === false
+                    ? 'Connected • Needs Usage Access'
+                    : 'Connected • Idle'
+                  : mobileState?.status === 'call' || mobileState?.status === 'video_call' || mobileState?.status === 'incoming_call'
+                    ? `Live • ${mobileState.callLabel || 'On Call'}`
+                    : `Live • ${mobileState?.appName || 'Active'}`}
             </span>
           ) : data?.connected && data.lastConnectedAt ? (
             <span
@@ -158,6 +162,25 @@ export function MobileActivityTab({
           )}
         </div>
       </div>
+
+      {/* Honest Usage Access Diagnostic Banner */}
+      {isMobileOnline &&
+        (mobileState?.usageAccessGranted === false ||
+          (summary.totalScreenSeconds === 0 &&
+            (!mobileState?.appName || mobileState.appName === 'Android App') &&
+            mobileState?.status !== 'screen_off')) && (
+          <div className="flex flex-wrap items-start gap-2.5 rounded-2xl border border-amber-500/40 bg-amber-500/[0.07] px-4 py-3 text-xs">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+            <div className="min-w-0 space-y-0.5">
+              <p className="font-semibold text-amber-600 dark:text-amber-300">
+                Connected to Android App — waiting for Usage Access permission or first app switch
+              </p>
+              <p style={{ color: 'var(--text-secondary)' }}>
+                On Android 14/15: open <strong>App Info → ⋮ → Allow restricted settings</strong>, then enable <strong>Usage Access</strong> in MLH Monitor v1.1 to track WhatsApp, YouTube, apps &amp; screen time.
+              </p>
+            </div>
+          </div>
+        )}
 
       {/* Incognito / Shorts Alert Summary Banner */}
       {(summary.incognitoAlerts > 0 || summary.shortsCount > 0 || mobileState?.incognitoOpen) && (

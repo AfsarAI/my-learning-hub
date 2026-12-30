@@ -71,6 +71,8 @@ export interface MobileLiveState {
   activeMediaApp?: string | null;
   currentDomain?: string | null;
   screenOn: boolean;
+  usageAccessGranted?: boolean | null;
+  notificationAccessGranted?: boolean | null;
   batteryPercent?: number | null;
   isCharging?: boolean | null;
   sessionStartedAt?: string | null;

@@ -796,10 +796,12 @@ export function LiveWatchingCard({
         ? [watching]
         : [];
   const showMobileHero = isMobileActivelyLive(mobileState);
-  const showMobileLockedPill =
-    Boolean(mobileState) && mobileState?.status === 'screen_off';
+  const showMobileCompactPill =
+    Boolean(mobileState) &&
+    (mobileState?.status === 'screen_off' ||
+      (mobileState?.status === 'idle' && sessions.length > 0));
 
-  if (sessions.length === 0 && !showMobileHero && !showMobileLockedPill && (!backgroundMedia || backgroundMedia.length === 0)) {
+  if (sessions.length === 0 && !showMobileHero && !showMobileCompactPill && (!backgroundMedia || backgroundMedia.length === 0)) {
     return null;
   }
 
@@ -841,8 +843,8 @@ export function LiveWatchingCard({
         </AnimatePresence>
       )}
 
-      {/* Calm Mobile Screen-Off Pill when paired and locked */}
-      {showMobileLockedPill && mobileState && (
+      {/* Calm Mobile Screen-Off / Idle Pill when paired alongside Laptop */}
+      {showMobileCompactPill && mobileState && (
         <div
           className="inline-flex flex-wrap items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-medium"
           style={{
@@ -851,8 +853,20 @@ export function LiveWatchingCard({
             color: 'var(--text-secondary)',
           }}
         >
-          <Smartphone className="h-3.5 w-3.5 text-zinc-400" />
-          <span>Mobile • Screen locked (Idle)</span>
+          <Smartphone
+            className={`h-3.5 w-3.5 ${
+              mobileState.status === 'idle' && mobileState.usageAccessGranted === false
+                ? 'text-amber-500'
+                : 'text-zinc-400'
+            }`}
+          />
+          <span>
+            {mobileState.status === 'screen_off'
+              ? 'Mobile • Screen locked (Idle)'
+              : mobileState.usageAccessGranted === false
+                ? 'Mobile • Connected (Grant Usage Access)'
+                : 'Mobile • Connected (Idle)'}
+          </span>
           {mobileState.incognitoOpen && (
             <span className="inline-flex items-center gap-1 font-semibold text-rose-500">
               • <EyeOff className="h-3 w-3" /> Incognito open
